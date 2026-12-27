@@ -76,7 +76,7 @@ import java.text.DateFormat
 import java.util.Date
 
 class MainActivity : ComponentActivity() {
-    /** An invite this activity was opened with (a weft:// link), not yet shown. */
+    /** An invite this activity was opened with (a weft:// or peerlark:// link), not yet shown. */
     private var invite by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,7 +102,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun inviteOf(intent: Intent?): String? =
-        intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString?.takeIf { it.startsWith("weft://") }
+        intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
+            ?.takeIf { it.startsWith("weft://") || it.startsWith("peerlark://") }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

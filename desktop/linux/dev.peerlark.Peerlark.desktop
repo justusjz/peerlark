@@ -10,6 +10,6 @@ Icon=dev.peerlark.Peerlark
 Terminal=false
 Categories=Network;
 Keywords=VPN;Peerlark;Weft;Network;Overlay;
-MimeType=x-scheme-handler/weft;
+MimeType=x-scheme-handler/peerlark;x-scheme-handler/weft;
 StartupNotify=true
 StartupWMClass=dev.peerlark.Peerlark

@@ -48,7 +48,7 @@ service must be in a place only administrators can write to, and refuses to be i
 
 **FreeBSD:** build it as on Linux (without `install.sh`), and run `peerlark service run` as root.
 
-Links with invites (`weft://…`) open the app on Linux and Windows. On macOS, paste the invite.
+Links with invites (`weft://…` or `peerlark://…`) open the app on Linux and Windows. On macOS, paste the invite.
 If the window is open already, the link goes to it, over a socket (Windows: a named pipe) that only
 the same user can open; a join that was waiting for a sign-in there is cancelled for the new one.
 

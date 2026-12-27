@@ -1,5 +1,6 @@
 // The join page (/join): hands the invite in the link's fragment to the
-// Weft app, as weft://enroll?..., and shows it for `weft enroll`. The
+// app, as weft://enroll?... (which older versions know, too), and shows it
+// for `peerlark enroll`. The
 // fragment never reaches the server; it's dropped from the address bar
 // (and so the history) once read.
 (function () {

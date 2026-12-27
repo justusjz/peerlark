@@ -103,6 +103,10 @@ An entry leaves this list when a release makes the change; the release notes say
   `weft-server-lighthouse` get their new names (new networks have `\\.\pipe\peerlark-<name>`
   already).
 
+- **Invites start with `peerlark://`.** Clients take both since the rename, but servers and join pages
+  still make `weft://` ones, because clients up to 0.3.3 know no others. Servers would switch, and
+  clients keep taking `weft://` for the invites that are around.
+
 ## Files
 
 - **Networks' configurations only in `/var/lib/peerlark/<name>`.** Today `peerlark run --network home`

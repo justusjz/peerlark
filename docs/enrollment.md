@@ -82,6 +82,9 @@ weft://enroll?server=https%3A%2F%2Fweft.example.com&ca=sha256:4f0c…e1&code=…
 | `code`    | Optional: a one-time enrollment code, made by an admin or by tooling, which the server already tied to a name, groups and possibly addresses. Without it, the user signs in |
 | `machine` | Optional, only `1`: the device enrolls as a machine, which the server manages (see Machines). Only with a `code` |
 
+Since Weft was renamed to Peerlark, clients take `peerlark://enroll?…` too, with the same meaning.
+Servers should still make `weft://` ones, the only ones clients up to 0.3.3 know.
+
 Clients ignore parameters they don't know. They always ask the user before they enroll, showing
 the server's host name: an invite decides which network the device joins.
 

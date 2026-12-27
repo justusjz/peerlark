@@ -159,6 +159,7 @@ final class WeftTests: XCTestCase {
 
     func testErrors() {
         XCTAssertThrowsError(try Weft.readInvite("weft://nothing"))
+        XCTAssertNoThrow(try Weft.readInvite("peerlark://enroll?server=https%3A%2F%2Fa.example"))
         XCTAssertThrowsError(try Weft.summary(state: "{}"))
         XCTAssertThrowsError(try Weft.collect(999, code: nil))
         XCTAssertThrowsError(try Weft.start(profile: "", state: nil, routes: nil, dnsServers: []))

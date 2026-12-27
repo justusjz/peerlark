@@ -62,7 +62,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
         CFBundleURLTypes:
           - CFBundleURLName: $(WEFT_BUNDLE_ID)
-            CFBundleURLSchemes: [weft]
+            CFBundleURLSchemes: [weft, peerlark]
         NSLocalNetworkUsageDescription: >-
           Weft connects directly to your network's devices when they are nearby.
     entitlements:

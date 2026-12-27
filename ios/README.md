@@ -120,6 +120,6 @@ To try on a device, as nothing above covers it:
 - Changing between Wi-Fi and cellular, and waking up after a longer sleep.
 - Connect On Demand, also right after the device starts.
 - The profiles' key in the keychain, shared through the app group.
-- Joining and signing in in Safari, and `weft://` links.
+- Joining and signing in in Safari, and `weft://` and `peerlark://` links.
 - The battery: a profile with lighthouses reports every `report_interval`
   seconds (10 by default).

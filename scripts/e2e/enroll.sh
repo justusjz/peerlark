@@ -372,9 +372,10 @@ if [ -n "$SIGNS_IN" ]; then
   wait $ENROLL || fail "enrolling by signing in: $(cat enroll.out)"
   grep -q "groups: staff\." enroll.out || fail "not the provider's groups: $(cat enroll.out)"
 else
-  # the invite on standard input, not in argv (where local users see it)
+  # the invite on standard input, not in argv (where local users see it),
+  # and with the scheme of the new name
   if [ -n "$NETWORKS" ]; then
-    echo "$INVITE" | inb "$BIN" enroll --yes >enroll.out
+    echo "$INVITE" | sed "s,^weft:,peerlark:," | inb "$BIN" enroll --yes >enroll.out
     cat enroll.out
     grep -q "peerlark@e2e-ca" enroll.out || fail "peerlark enroll didn't name the network"
     # the generated configuration, for running here

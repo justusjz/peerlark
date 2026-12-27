@@ -56,7 +56,7 @@ shows the server and the CA's fingerprint for the user to confirm, then
 enrolls with the invite's code (the device's name comes from the server: the
 invite's, or one it makes for a user who signs in), or has the user sign in in a browser (on
 the phone or elsewhere) and type in the code the page shows. Any app can
-claim `weft://` links: send invites with codes only to the person they're
+claim `weft://` and `peerlark://` links: send invites with codes only to the person they're
 for.
 
 An enrolled profile starts without firewall rules (everything outbound, inbound

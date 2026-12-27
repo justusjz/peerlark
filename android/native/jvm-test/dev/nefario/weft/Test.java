@@ -81,6 +81,8 @@ public class Test {
         InviteInfo info = Weft.readInvite(invite);
         check(info.server.startsWith("http://127.0.0.1:") && info.ca != null && info.code && !info.machine, "invite " + info.server);
 
+        check(Weft.readInvite(invite.replace("weft://", "peerlark://")).server.equals(info.server), "an invite with peerlark://");
+
         Progress p = Weft.enroll(invite, "phone", false);
         check(p.state != null && p.url == null && p.error == null, "enrolled with the code");
         Summary s = Weft.summary(p.state);

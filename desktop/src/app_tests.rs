@@ -193,7 +193,7 @@ fn another_invite_cancels_the_join() {
     window.button("Join");
     window.wait("Code");
     assert!(window.demo.cancelled().is_empty());
-    let other = "weft://enroll?server=https://others.example.net";
+    let other = "peerlark://enroll?server=https://others.example.net";
     window.harness.state().inbox().raise(Some(other.into()));
     window.until(|d| *d.cancelled() == ["1"]);
     window.wait("Join this network?");

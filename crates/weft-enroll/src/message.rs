@@ -1487,8 +1487,8 @@ pub struct Invite {
 }
 
 impl Invite {
-    /// Parse `weft://enroll?server=…&ca=sha256:…&code=…`, or the same
-    /// fields in a link to a server's join page, `https://…/join#server=…`
+    /// Parse `weft://enroll?server=…&ca=sha256:…&code=…`, the same with
+    /// `peerlark://` (Weft's new name), or the same fields in a link to a server's join page, `https://…/join#server=…`
     /// (what QR codes hold: cameras open https links). A join page's link
     /// must be at the server it names: one on a trusted site mustn't lead
     /// elsewhere.
@@ -1508,12 +1508,15 @@ impl Invite {
             let after = url.find("://").map_or(0, |i| i + 3);
             url[after..].find('/').map_or(url, |i| &url[..after + i])
         }
-        let (page, query) = match text.strip_prefix("weft://enroll?") {
+        let app = ["peerlark://enroll?", "weft://enroll?"]
+            .into_iter()
+            .find_map(|start| text.strip_prefix(start));
+        let (page, query) = match app {
             Some(query) => (None, query),
             None => {
                 let (page, query) = join(text).ok_or(
-                    "an invite starts with weft://enroll? (or is a link to a join page, \
-                     https://…/join#…)",
+                    "an invite starts with weft://enroll? or peerlark://enroll? (or is a \
+                     link to a join page, https://…/join#…)",
                 )?;
                 (Some(page), query)
             }
@@ -1568,6 +1571,7 @@ impl Invite {
         Ok(invite)
     }
 
+    /// Still with `weft://`: until 0.3.3, devices only know that.
     pub fn encode(&self) -> String {
         let mut text = format!("weft://enroll?server={}", percent_encode(&self.server));
         if let Some(ca) = &self.ca {
@@ -2500,6 +2504,10 @@ mod tests {
         assert!(Invite::parse("weft://enroll?server=http%3A%2F%2Fweft.example.com").is_err());
         assert!(Invite::parse("weft://enroll?server=http%3A%2F%2F127.0.0.1%3A8080").is_ok());
         assert!(Invite::parse("weft://enroll?ca=sha256:00").is_err());
+        // the new name
+        let new = text.replace("weft://enroll?", "peerlark://enroll?");
+        assert_eq!(Invite::parse(&new), Invite::parse(&text));
+        assert!(Invite::parse("peerlark://join?server=https%3A%2F%2Fa.example").is_err());
         // a join page's link holds the same fields
         let join = text.replace("weft://enroll?", "https://weft.example.com/net/join#");
         assert_eq!(Invite::parse(&join), Invite::parse(&text));

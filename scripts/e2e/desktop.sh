@@ -23,7 +23,7 @@ WINDOW=$!
 wait_for "no window" xdotool search --name '^Peerlark$'
 sleep 2
 kill -0 $WINDOW || fail "the window ended"
-timeout 5 "$APP" --demo 'weft://enroll?server=https://friends.example.net' ||
+timeout 5 "$APP" --demo 'peerlark://enroll?server=https://friends.example.net' ||
   fail "a second start doesn't end"
 [ "$(xdotool search --name '^Peerlark$' | wc -l)" = 1 ] || fail "a second window"
 kill -0 $WINDOW || fail "the window ended with an invite"

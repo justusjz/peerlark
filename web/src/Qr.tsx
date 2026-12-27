@@ -32,7 +32,7 @@ export default function Qr(props: { text: string; label: string }) {
 // fields go after `#`, so the code reaches no server's log, and the CA
 // fingerprint comes from the link, not from the page.
 export function joinLink(invite: string): string | null {
-  const query = invite.startsWith("weft://enroll?") ? invite.slice("weft://enroll?".length) : null;
+  const query = /^(?:weft|peerlark):\/\/enroll\?(.*)$/.exec(invite)?.[1];
   const server = query && new URLSearchParams(query).get("server");
   return server ? `${server.replace(/\/+$/, "")}/join#${query}` : null;
 }

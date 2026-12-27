@@ -14,7 +14,7 @@ struct WeftApp: App {
         WindowGroup {
             MainView()
                 .environment(model)
-                // weft://enroll?... (project.yml registers the scheme)
+                // weft:// or peerlark://enroll?... (project.yml registers both)
                 .onOpenURL { model.sheet = .join(Invite(text: $0.absoluteString)) }
         }
     }

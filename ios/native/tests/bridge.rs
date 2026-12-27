@@ -146,6 +146,12 @@ fn errors() {
         let nonsense = weft_inspect(c"nonsense".as_ptr(), ptr::null(), ptr::null());
         assert!(result(nonsense).is_err());
         assert!(result(weft_read_invite(c"weft://nothing".as_ptr())).is_err());
+        for invite in [
+            c"weft://enroll?server=https%3A%2F%2Fa.example",
+            c"peerlark://enroll?server=https%3A%2F%2Fa.example",
+        ] {
+            assert!(result(weft_read_invite(invite.as_ptr())).is_ok());
+        }
         assert!(result(weft_summary(ptr::null())).is_err());
         assert!(result(weft_collect(999, ptr::null())).is_err());
         assert!(result(weft_reauth(999)).is_err());

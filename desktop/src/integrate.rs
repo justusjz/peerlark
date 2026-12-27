@@ -21,11 +21,13 @@ pub fn set_up() -> io::Result<()> {
         return Ok(());
     }
     let program = program.display();
-    let class = CURRENT_USER.create(r"Software\Classes\weft")?;
-    class.set_string("", "URL:Peerlark invite")?;
-    class.set_string("URL Protocol", "")?;
-    let open = class.create(r"shell\open\command")?;
-    open.set_string("", format!("\"{program}\" \"%1\""))?;
+    for scheme in ["peerlark", "weft"] {
+        let class = CURRENT_USER.create(format!(r"Software\Classes\{scheme}"))?;
+        class.set_string("", "URL:Peerlark invite")?;
+        class.set_string("URL Protocol", "")?;
+        let open = class.create(r"shell\open\command")?;
+        open.set_string("", format!("\"{program}\" \"%1\""))?;
+    }
     let id = CURRENT_USER.create(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
     id.set_string("DisplayName", "Peerlark")?;
     let run = CURRENT_USER.create(RUN)?;
