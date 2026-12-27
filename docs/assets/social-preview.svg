@@ -1,24 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
 <rect width="1280" height="640" fill="#fdfdfc"/>
-<g transform="translate(170 192) scale(4)" fill="none" stroke-width="8">
-<path d="M2 16H26" stroke="#2a5db0"/>
-<path d="M38 16H62" stroke="#2a5db0"/>
-<path d="M2 32H10" stroke="#2a5db0"/>
-<path d="M22 32H42" stroke="#2a5db0"/>
-<path d="M54 32H62" stroke="#2a5db0"/>
-<path d="M2 48H26" stroke="#2a5db0"/>
-<path d="M38 48H62" stroke="#2a5db0"/>
-<path d="M16 2V10" stroke="#7fa8ec"/>
-<path d="M16 22V42" stroke="#7fa8ec"/>
-<path d="M16 54V62" stroke="#7fa8ec"/>
-<path d="M32 2V26" stroke="#7fa8ec"/>
-<path d="M32 38V62" stroke="#7fa8ec"/>
-<path d="M48 2V10" stroke="#7fa8ec"/>
-<path d="M48 22V42" stroke="#7fa8ec"/>
-<path d="M48 54V62" stroke="#7fa8ec"/>
+<g transform="translate(150 184) scale(4.25)">
+<path d="M46 12L63 24L46 36Z" fill="#7fa8ec"/>
+<path fill-rule="evenodd" d="M12 26V62C20 58 25 52 26 44H32A20 20 0 0 0 32 4C23 4 15 4 7 1C9 6 12 9 16 12C11 13 6 13 1 11C8 15 12 19 12 26ZM39 21A5 5 0 1 0 29 21A5 5 0 1 0 39 21Z" fill="#2a5db0"/>
 </g>
 <g font-family="Adwaita Sans, Inter, system-ui, sans-serif">
-<text x="500" y="320" font-size="150" font-weight="700" fill="#1d1f23">Weft</text>
+<text x="500" y="320" font-size="150" font-weight="700" fill="#1d1f23">Peerlark</text>
 <text x="504" y="400" font-size="44" fill="#5b6270">A post-quantum overlay network</text>
 </g>
 </svg>

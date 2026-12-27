@@ -1,4 +1,4 @@
-# <img src="docs/assets/logo.svg" alt="" width="40" height="40" align="top"> Peerlark
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/peerlark-dark.svg"><img src="docs/assets/peerlark.svg" alt="" width="40" height="40" align="top"></picture> Peerlark
 
 Peerlark is an overlay network, similar to [Nebula](https://github.com/slackhq/nebula).
 It establishes encrypted and authenticated connections between all peers in the network.

@@ -971,9 +971,20 @@ enum Style {
     Color,
 }
 
-/// What `peerlark version` prints: the logo is the one in docs/assets/logo.svg,
-/// a plain weave of three weft threads (dark) and three warp threads
-/// (light), each two characters wide so that it comes out square.
+/// The logo (docs/assets/peerlark.svg) in half blocks: the body, and the beak
+/// right of it, which has a lighter colour.
+const LOGO: [(&str, &str); 8] = [
+    (" ▀▄▄▄▄▄▄▄▄", ""),
+    ("   ▀████████▄", ""),
+    (" ▀▀████  ████", "█▄"),
+    ("   ████▄▄████", "█▀"),
+    ("   █████████▀", ""),
+    ("   ████▀▀▀", ""),
+    ("   ███", ""),
+    ("   ▀▀", ""),
+];
+
+/// What `peerlark version` prints.
 fn version(style: Style) -> String {
     let text = [
         format!("Peerlark {}", env!("CARGO_PKG_VERSION")),
@@ -989,44 +1000,25 @@ fn version(style: Style) -> String {
             .map(|l| format!("{l}\n"))
             .collect();
     }
-    let (weft, warp, reset, bold) = match style {
-        Style::Color => ("\x1b[38;5;25m██", "\x1b[38;5;111m██", "\x1b[0m", "\x1b[1m"),
-        _ => ("██", "░░", "", ""),
+    let (body, beak, reset, bold) = match style {
+        Style::Color => ("\x1b[38;5;25m", "\x1b[38;5;111m", "\x1b[0m", "\x1b[1m"),
+        _ => ("", "", "", ""),
     };
     let mut out = String::new();
-    for row in 0..7usize {
-        let mut line = String::new();
-        let mut last = "";
-        for column in 0..7usize {
-            // Odd rows are weft threads, odd columns warp threads; where they
-            // cross, the weft is on top when the thread numbers' sum is even.
-            let cell = match (row % 2, column % 2) {
-                (1, 1) if (row / 2 + column / 2) % 2 == 0 => weft,
-                (1, 1) => warp,
-                (1, 0) => weft,
-                (0, 1) => warp,
-                _ => "  ",
-            };
-            // the colour code only where it changes
-            line.push_str(if style == Style::Color && cell == last {
-                "██"
-            } else {
-                cell
-            });
-            last = cell;
+    for (row, (bird, bill)) in LOGO.iter().enumerate() {
+        out.push_str(&format!("{body}{bird}"));
+        if !bill.is_empty() {
+            out.push_str(&format!("{beak}{bill}"));
         }
+        out.push_str(reset);
         let right = match row {
             1 => format!("{bold}{}{reset}", text[0]),
             2..=5 => text[row - 1].clone(),
             _ => String::new(),
         };
-        if right.is_empty() {
-            out.push_str(line.trim_end());
-            out.push_str(reset);
-        } else {
-            out.push_str(&line);
-            out.push_str(reset);
-            out.push_str("    ");
+        if !right.is_empty() {
+            let width = bird.chars().count() + bill.chars().count();
+            out.push_str(&" ".repeat(19 - width));
             out.push_str(&right);
         }
         out.push('\n');
@@ -1084,16 +1076,20 @@ mod tests {
         assert!(plain.starts_with(&format!("Peerlark {}\n", env!("CARGO_PKG_VERSION"))));
         assert!(!plain.contains('█') && !plain.contains('\x1b'));
         let logo = version(Style::Logo);
-        assert_eq!(logo.lines().count(), 7);
+        assert_eq!(logo.lines().count(), 8);
         assert!(!logo.contains('\x1b'));
-        // the middle weft thread goes under the outer warp threads, over the middle one
-        assert_eq!(logo.lines().nth(3).unwrap(), "██░░██████░░██");
         assert_eq!(
             logo.lines().nth(2).unwrap(),
-            "  ░░  ░░  ░░      A post-quantum overlay network"
+            " ▀▀████  █████▄    A post-quantum overlay network"
         );
+        // the texts are in one column
+        let columns = logo.lines().skip(1).take(2).map(|l| {
+            let text = l.find(['P', 'A']).unwrap();
+            l[..text].chars().count()
+        });
+        assert_eq!(columns.collect::<Vec<_>>(), [19, 19]);
         let color = version(Style::Color);
-        assert_eq!(color.lines().count(), 7);
+        assert_eq!(color.lines().count(), 8);
         assert!(color.contains("\x1b[38;5;25m"));
     }
 

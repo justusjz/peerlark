@@ -1434,10 +1434,10 @@ pub fn escape(text: &str) -> String {
     out
 }
 
-/// Weft's logo (docs/assets/logo.svg) as the pages' icon, inline: the
+/// The logo (docs/assets/peerlark-favicon.svg) as the pages' icon, inline: the
 /// Content-Security-Policy allows `data:` images. web/index.html has the
 /// same.
-pub const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke-width='8'%3E%3Cpath stroke='%232a5db0' d='M2 16H26M38 16H62M2 32H10M22 32H42M54 32H62M2 48H26M38 48H62'/%3E%3Cpath stroke='%237fa8ec' d='M16 2V10M16 22V42M16 54V62M32 2V26M32 38V62M48 2V10M48 22V42M48 54V62'/%3E%3C/g%3E%3C/svg%3E";
+pub const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M46 12L63 24L46 36Z' fill='%237fa8ec'/%3E%3Cpath fill-rule='evenodd' d='M12 26V62C20 58 25 52 26 44H32A20 20 0 0 0 32 4C22 4 13 4 4 1C7 7 11 11 17 14C11 16 6 16 1 15C8 19 12 22 12 28ZM40.5 21A6.5 6.5 0 1 0 27.5 21A6.5 6.5 0 1 0 40.5 21Z' fill='%232a5db0'/%3E%3C/svg%3E";
 
 /// A page; `body` must be escaped already.
 pub fn page(status: u16, title: &str, body: &str) -> Response {
