@@ -23,7 +23,7 @@ weft = { path = "..", version = "0.3.3" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 # the icon in the panel (StatusNotifierItem) and notifications, over D-Bus
-ksni = { version = "0.3.9", default-features = false, features = ["blocking", "async-io"] }
+ksni = { version = "0.4.0", default-features = false, features = ["blocking", "zruntime"] }
 notify-rust = "4.19.1"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]

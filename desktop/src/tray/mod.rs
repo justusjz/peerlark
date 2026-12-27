@@ -44,7 +44,9 @@ pub struct Item {
 
 /// What a click in it wants.
 pub enum Click {
-    Open,
+    /// With the token that lets the window come to the front under Wayland,
+    /// if the panel gave one.
+    Open(Option<String>),
     Switch {
         network: String,
         on: bool,
@@ -136,7 +138,7 @@ fn follow(
             }
         }
         match clicked.recv_timeout(REFRESH) {
-            Ok(Click::Open) => open_window(),
+            Ok(Click::Open(token)) => open_window(token),
             Ok(Click::Switch { network, on }) => {
                 let request = match on {
                     true => Request::Connect { network },
@@ -161,18 +163,24 @@ fn follow(
     }
 }
 
-pub fn open_window() {
-    start(&[]);
+pub fn open_window(token: Option<String>) {
+    run_app(&[], token);
 }
 
 /// Another process of this app.
 pub fn start(args: &[&str]) {
+    run_app(args, None);
+}
+
+fn run_app(args: &[&str], token: Option<String>) {
     let Ok(program) = std::env::current_exe() else {
         return;
     };
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
-    imp::prepare(&mut command);
+    if let Some(token) = token {
+        command.env("XDG_ACTIVATION_TOKEN", token);
+    }
     if let Ok(mut child) = command.spawn() {
         std::thread::spawn(move || child.wait());
     }

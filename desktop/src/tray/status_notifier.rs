@@ -3,14 +3,13 @@
 //! distributions ship.
 
 use std::{
-    process::Command,
     sync::mpsc::Sender,
     thread::{park, sleep},
     time::Duration,
 };
 
 use ksni::{
-    Category, Icon, MenuItem, OfflineReason, Status, ToolTip, Tray,
+    Category, Error, Icon, MenuItem, Status, ToolTip, Tray,
     blocking::TrayMethods,
     menu::{CheckmarkItem, StandardItem},
 };
@@ -73,8 +72,8 @@ impl Tray for Item {
         }
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
-        self.click(Click::Open);
+    fn activate(&mut self, _x: i32, _y: i32, token: Option<String>) {
+        self.click(Click::Open(token));
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -85,7 +84,7 @@ impl Tray for Item {
         };
         let networks = self.menu.networks.iter().map(|network| {
             let (name, on) = (network.name.clone(), network.on);
-            let activate = move |item: &mut Item| {
+            let activate = move |item: &mut Item, _| {
                 item.click(Click::Switch {
                     network: name.clone(),
                     on: !on,
@@ -102,12 +101,12 @@ impl Tray for Item {
         });
         let open = StandardItem {
             label: "Open Weft".into(),
-            activate: Box::new(|item: &mut Item| item.click(Click::Open)),
+            activate: Box::new(|item: &mut Item, token| item.click(Click::Open(token))),
             ..StandardItem::default()
         };
         let quit = StandardItem {
             label: "Quit".into(),
-            activate: Box::new(|_| std::process::exit(0)),
+            activate: Box::new(|_, _| std::process::exit(0)),
             ..StandardItem::default()
         };
         std::iter::once(summary.into())
@@ -123,7 +122,7 @@ impl Tray for Item {
 
     /// No panel that shows it, or not anymore: maybe later. Until then
     /// there are the notifications.
-    fn watcher_offline(&self, _reason: OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: Error) -> bool {
         true
     }
 }
@@ -154,13 +153,6 @@ pub fn run(
     }
 }
 
-pub fn prepare(command: &mut Command) {
-    // lets the window come to the front under Wayland
-    if let Some(token) = ksni::current_xdg_activation_token() {
-        command.env("XDG_ACTIVATION_TOKEN", token);
-    }
-}
-
 /// `text` for a notification's body, which is markup to the servers that
 /// say so (KDE's, with links): what the network says (a new device's name)
 /// stays the text it is.
@@ -186,7 +178,7 @@ pub fn show(mut notification: Notification) {
     if let Ok(shown) = notification.show() {
         shown.wait_for_action(|action| {
             if action == "default" {
-                super::open_window();
+                super::open_window(None);
             }
         });
     }

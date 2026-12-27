@@ -1,9 +1,6 @@
 //! macOS' menu bar and Windows' notification area.
 
-use std::{
-    process::Command,
-    sync::{Arc, mpsc::Sender},
-};
+use std::sync::{Arc, mpsc::Sender};
 
 use notify_rust::Notification;
 use tray_icon::{
@@ -106,7 +103,7 @@ impl ApplicationHandler<Event> for Tray {
             Event::Menu(event) => {
                 let click = match event.id.0.as_str() {
                     QUIT => return event_loop.exit(),
-                    OPEN => Click::Open,
+                    OPEN => Click::Open(None),
                     id => {
                         let name = id.strip_prefix("network:").unwrap_or_default();
                         let network = self.menu.networks.iter().find(|n| n.name == name);
@@ -148,7 +145,7 @@ pub fn run(
         } = event
             && !cfg!(target_os = "macos")
         {
-            let _ = open.send(Click::Open);
+            let _ = open.send(Click::Open(None));
         }
     }));
     let proxy = events.create_proxy();
@@ -164,8 +161,6 @@ pub fn run(
     events.run_app(&mut tray).map_err(|e| e.to_string())?;
     tray.failed.map_or(Ok(()), Err)
 }
-
-pub fn prepare(_command: &mut Command) {}
 
 pub fn show(#[allow(unused_mut)] mut notification: Notification) {
     #[cfg(windows)]

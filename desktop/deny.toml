@@ -24,9 +24,13 @@ ignore = [
     # unmaintained, without a known vulnerability or an upgrade. The GUI runs
     # with the user's rights only, and Weft itself has none of these
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads the fonts we ship and those of X11's window frames" },
-    { id = "RUSTSEC-2026-0370", reason = "zvariant is part of zbus 6 now; ksni and accesskit still use zbus 5" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant is part of zbus 6 now; accesskit still uses zbus 5" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names: the same" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: the same" },
+    # a vulnerability, fixed in zbus 6.9, which the icon and the notifications
+    # use: only accesskit still uses zbus 5, on the user's own accessibility
+    # bus, where another program of theirs could cut screen readers off
+    { id = "RUSTSEC-2026-0724", reason = "accesskit still uses zbus 5; no version with zbus 6 yet" },
 ]
 
 [licenses]
