@@ -41,7 +41,7 @@ pub fn may(user: &User, operators: &[String], level: Level, ask: bool) -> bool {
     }
     #[cfg(target_os = "linux")]
     return polkit::authorized(user, level, ask).unwrap_or_else(|e| {
-        crate::limited!(log::Level::Warn, error:% = e; "can't ask polkit who may use Weft");
+        crate::limited!(log::Level::Warn, error:% = e; "can't ask polkit who may use Peerlark");
         false
     });
     #[cfg(not(target_os = "linux"))]
@@ -62,8 +62,8 @@ pub fn can_ask() -> bool {
 /// The error for a user who may not.
 pub fn denied(level: Level) -> io::Error {
     let text = match level {
-        Level::Use => "you aren't allowed to use Weft on this computer",
-        Level::Manage => "you aren't allowed to change Weft's networks on this computer",
+        Level::Use => "you aren't allowed to use Peerlark on this computer",
+        Level::Manage => "you aren't allowed to change Peerlark's networks on this computer",
         Level::Administer => "only administrators may do this",
     };
     io::Error::new(io::ErrorKind::PermissionDenied, text)

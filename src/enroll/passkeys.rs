@@ -51,7 +51,7 @@ fn relying_party(site: &Site) -> Option<Webauthn> {
     let origin = Url::parse(&url.origin().ascii_serialization()).ok()?;
     WebauthnBuilder::new(&host, &origin)
         .ok()?
-        .rp_name("Weft")
+        .rp_name("Peerlark")
         .build()
         .ok()
 }

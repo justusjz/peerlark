@@ -208,7 +208,7 @@ export default function Invite() {
           {(link) => (
             <div class="qr-box">
               <Qr text={link()} label={`QR code of the invite for ${name()}`} />
-              <small>Scan it with the phone's camera: it opens the invite in the Weft app.</small>
+              <small>Scan it with the phone's camera: it opens the invite in the Peerlark app.</small>
             </div>
           )}
         </Show>
@@ -222,11 +222,11 @@ export default function Invite() {
         <h2>Enrolling</h2>
         <p>
           On Android: scan the QR code, or paste the invite in the app, or open it as a link. On
-          Linux, macOS, Windows or FreeBSD: <code>weft enroll</code>, which asks for the invite.
+          Linux, macOS, Windows or FreeBSD: <code>peerlark enroll</code>, which asks for the invite.
         </p>
         <Show when={machine()}>
           <p>
-            In a script: <code>weft enroll --machine --yes</code>, with the invite on standard
+            In a script: <code>peerlark enroll --machine --yes</code>, with the invite on standard
             input.
           </p>
         </Show>

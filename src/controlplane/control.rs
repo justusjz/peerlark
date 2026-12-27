@@ -1381,7 +1381,7 @@ impl<'n, 'a> Control<'n, 'a> {
         };
         let how = match cfg!(any(target_os = "android", target_os = "ios")) {
             true => "in the app",
-            false => "weft accept (or weft reject)",
+            false => "peerlark accept (or peerlark reject)",
         };
         let new = |mut now: Vec<String>, before: Vec<String>| {
             now.retain(|p| !before.contains(p));

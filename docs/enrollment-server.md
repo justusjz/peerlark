@@ -1,14 +1,14 @@
 # The Reference Enrollment Server
 
-`weft-server` is a small server for the [enrollment protocol](enrollment.md): it holds the
+`peerlark-server` is a small server for the [enrollment protocol](enrollment.md): it holds the
 network's online CA, enrolls devices with enrollment codes, renews their certificates, and sends
 them the network's configuration (see "Enrollment" in [configuration.md](configuration.md) for
 the device's side). It's meant for small networks, and as a reference for other servers: anyone
 can implement the protocol in their own server instead.
 
-It's a binary of its own, apart from `weft`, so that devices don't carry the server, its web
+It's a binary of its own, apart from `peerlark`, so that devices don't carry the server, its web
 interface and its database. Releases publish it only as an image, for Linux on x86-64 and arm64:
-`ghcr.io/justusjz/weft-server` (`/weft-server` in it; see the
+`ghcr.io/justusjz/weft-server` (`/peerlark-server` in it; see the
 [quick start](quick-start.md)). To build it yourself, with Node.js 20.19 or later and npm for the
 web interface (see "Building" in the [README](../README.md)):
 
@@ -39,32 +39,32 @@ interface (see "The Web Interface"):
 ```
 # the secret for the database (any text; its first line counts)
 head -c 32 /dev/urandom | base64 > /etc/weft/server.secret
-weft-server run --secret-file /etc/weft/server.secret --listen '[::]:443' \
+peerlark-server run --secret-file /etc/weft/server.secret --listen '[::]:443' \
   --tls-certificate /etc/weft/tls/fullchain.pem --tls-key /etc/weft/tls/privkey.pem \
   --lighthouse --lighthouse-endpoint weft.example.com:4242
 # on the same machine: a link to the web interface
-weft-server login --name alice
+peerlark-server login --name alice
 ```
 
 Until the network is set up, the server answers only its web interface, where the first page
 asks for the network's name (the CA's), the server's URL (as devices reach it) and the address
 ranges (random private ones suggested: a unique local IPv6 /64 and an IPv4 /24 in 10.0.0.0/8).
-The server makes the CA then (`mldsa65-p384`, as `weft ca` by default), and starts serving the
+The server makes the CA then (`mldsa65-p384`, as `peerlark ca` by default), and starts serving the
 network; other replicas waiting on the same database follow within seconds. The other settings
 get their defaults.
 
-Alternatively, the settings come from a configuration file, which `weft-server import` takes into
-a new database once (its keys are below), e.g. to keep a CA made with `weft ca`, or for settings
+Alternatively, the settings come from a configuration file, which `peerlark-server import` takes into
+a new database once (its keys are below), e.g. to keep a CA made with `peerlark ca`, or for settings
 the web interface doesn't have yet (lighthouses and relays of your own, `[hosts]`, `extra_cas`,
 `[oidc]`, `[[dns.forward]]`):
 
 ```
 # the CA (asks for a passphrase to encrypt its key; put it into a file for passphrase_file)
-weft ca --name "example online CA" --out ca
+peerlark ca --name "example online CA" --out ca
 # the secret for the database (any text; its first line counts)
 head -c 32 /dev/urandom | base64 > /etc/weft/server.secret
-weft-server import --config server.toml --secret-file /etc/weft/server.secret
-weft-server run --secret-file /etc/weft/server.secret --listen '[::]:443' \
+peerlark-server import --config server.toml --secret-file /etc/weft/server.secret
+peerlark-server run --secret-file /etc/weft/server.secret --listen '[::]:443' \
   --tls-certificate /etc/weft/tls/fullchain.pem --tls-key /etc/weft/tls/privkey.pem \
   --lighthouse --lighthouse-endpoint weft.example.com:4242
 ```
@@ -86,8 +86,8 @@ with certificates from the same CA or from another one (`extra_cas`, so that dev
 too):
 
 ```
-weft keygen --out lighthouse
-weft sign --ca-key ca.key --public-key lighthouse.pub --name lighthouse --addresses fd00::1/64 --groups infra --valid-for 365d
+peerlark keygen --out lighthouse
+peerlark sign --ca-key ca.key --public-key lighthouse.pub --name lighthouse --addresses fd00::1/64 --groups infra --valid-for 365d
 ```
 
 ```toml
@@ -97,7 +97,7 @@ lighthouses = ["fd00::1"]
 "fd00::1" = ["lighthouse.example.com:4242"]
 ```
 
-### Options of `weft-server run`
+### Options of `peerlark-server run`
 
 Each option can also be an environment variable, e.g. `WEFT_SERVER_SECRET_FILE` for
 `--secret-file` (for switches, `true` or `false`).
@@ -110,16 +110,16 @@ Each option can also be an environment variable, e.g. `WEFT_SERVER_SECRET_FILE` 
 | `--listen` | `[::]:8080` | TCP address and port for HTTP(S). It takes 256 connections at once, 32 of one address (an IPv6 /64 counts as one) and 96 of an IPv6 /48; a request has 5 seconds for its head and 20 for all of it, and when all connections are taken, the oldest one without a head makes way for a new one |
 | `--tls-certificate`, `--tls-key` | none | The TLS certificate chain and key (PEM), e.g. from Let's Encrypt; TLS 1.3 only. Without them, plain HTTP: only behind a reverse proxy that does TLS |
 | `--forwarded` | off | Take the client's address from `X-Forwarded-For` (only behind a reverse proxy that sets it): for the audit log and the per-address limits (an IPv6 /64 counts as one address; at most 32 requests of one at a time, and 96 of an IPv6 /48, then 429). Then `--listen` must be reachable only by the proxy (e.g. `127.0.0.1:8080` with the proxy on the same machine, or a port that isn't published, as in the compose file): anyone who reaches it directly can claim any address. |
-| `--admin` | `/run/weft/server.sock`, on macOS `/var/run/weft/server.sock`, on Windows `\\.\pipe\weft-server` | The admin socket (named pipe), for `weft-server code`, `invite`, `devices`, `remove`, `login`, `logout` and `audit` (which take `--admin` too) |
+| `--admin` | `/run/weft/server.sock`, on macOS `/var/run/weft/server.sock`, on Windows `\\.\pipe\weft-server` | The admin socket (named pipe), for `peerlark-server code`, `invite`, `devices`, `remove`, `login`, `logout` and `audit` (which take `--admin` too) |
 | `--url` | none | The server's URL, as devices and browsers reach it (e.g. `https://weft.example.com`): in invites and sign-in links. The setup in the web interface doesn't ask for it then, and it takes the place of the URL a network was set up with (devices enrolled before keep using the old one, so it must keep working for them). Without it, the setup asks |
 | `--lighthouse` and `--lighthouse-...` | off | This replica's own lighthouse, see below |
 
 ### Importing a Configuration
 
-`weft-server import --config <file>` (with `--secret-file`, and `--state` or `--database` as for
+`peerlark-server import --config <file>` (with `--secret-file`, and `--state` or `--database` as for
 `run`) takes a configuration file into a new database: it refuses one that has a configuration
 already. The settings are read at a replica's start; changes need a restart (devices get them
-with their next bundle). Keys of the file that are options of `weft-server run` now (`listen`,
+with their next bundle). Keys of the file that are options of `peerlark-server run` now (`listen`,
 `tls_certificate`, `tls_key`, `forwarded`, `admin`, `[lighthouse]`) aren't imported: `import`
 prints them as options. With the key `state` (a server of v0.2.x), `import` also takes that
 directory's state files into the database: its devices, enrollment codes, users and audit log
@@ -129,7 +129,7 @@ upgrades so, with no change on the devices.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `url` | (required) | The server's URL, exactly as in invites: `https://`, or `http://` only to a loopback address (for tests). Devices accept no other origin from it |
-| `ca`, `ca_key` | (required) | The CA's certificate and key, from `weft ca` |
+| `ca`, `ca_key` | (required) | The CA's certificate and key, from `peerlark ca` |
 | `passphrase_file` | none | A file with the CA key's passphrase (first line), for an encrypted key; otherwise `import` asks for it |
 | `extra_cas` | none | Further CAs devices trust, e.g. the one of nodes configured by hand |
 | `networks` | (required) | Prefixes to allocate addresses from: each device gets one address in each, e.g. `["fd00::/64", "10.42.0.0/24"]`. A removed device's addresses are allocated again once its last certificate expired. A user may have at most 16 devices (removed ones don't count), so that no user can take all addresses. Devices only accept private ones (unique local IPv6, private or shared IPv4) unless their users allow others, and never accept a change later (see "Networks" in [enrollment.md](enrollment.md)) |
@@ -152,46 +152,46 @@ Durations are numbers with `s`, `m`, `h` or `d`, e.g. `90d` or `1h30m`.
 ## Enrolling Devices
 
 ```
-weft-server code --name phone --groups staff
+peerlark-server code --name phone --groups staff
 ```
 
 prints an invite with a new enrollment code, valid for 7 days (`--valid-for`, up to 30 days), for one device.
-`--addresses` gives the device fixed addresses instead of allocated ones. The user runs `weft
+`--addresses` gives the device fixed addresses instead of allocated ones. The user runs `peerlark
 enroll` with it.
 
 With `[oidc]` (see below), users can sign in instead:
 
 ```
-weft-server invite
+peerlark-server invite
 ```
 
-prints the invite without a code, the same for everyone. `weft enroll` with it shows a link; the
+prints the invite without a code, the same for everyone. `peerlark enroll` with it shows a link; the
 user signs in with the identity provider in a browser, and gets a code on the server's page to type
-into `weft enroll`. The page names the device's platform (if it's one Weft runs on: the device
+into `peerlark enroll`. The page names the device's platform (if it's one Peerlark runs on: the device
 says so itself) and address, and the time: so that
 nobody signs in for someone else's device. The audit log records each sign-in with the user's ID
 at the provider (`sub`) next to what the user is called, which can be the user's own choice there
 (the email address if the provider says it's verified, else the name). The device belongs to the
-user (in `weft-server devices` and the audit log), and gets the user's groups from the provider (only those in
+user (in `peerlark-server devices` and the audit log), and gets the user's groups from the provider (only those in
 `groups`). The server names it `<user>-<platform>-<n>`, e.g. `alice-android-2` for
 `alice@example.com` (the first `n` from 1 that no device has; `alice-device-2` if the platform
-isn't one Weft runs on): the name the device asks for is
+isn't one Peerlark runs on): the name the device asks for is
 left out, since it would end up in the certificate. Devices enrolled with a code get the code's
 name.
 
 ```
-weft-server devices
-weft-server remove phone
+peerlark-server devices
+peerlark-server remove phone
 ```
 
 list the devices, and remove one, by name or ID. A removed device learns that at its next poll,
 deletes its keys and stops; its keys go on every other device's blocklist with their next bundle.
 
-`weft-server login --name <you>` prints a link to the web interface, and `weft-server logout`
+`peerlark-server login --name <you>` prints a link to the web interface, and `peerlark-server logout`
 ends its sessions (see "The Web Interface").
 
 The admin commands talk to the running server through the admin socket (`--admin` or
-`WEFT_SERVER_ADMIN`, as for `weft-server run`). Only root can use it. `weft-server audit` prints
+`WEFT_SERVER_ADMIN`, as for `peerlark-server run`). Only root can use it. `peerlark-server audit` prints
 the last entries of the audit log (`--last`, default 100).
 
 ## Machines
@@ -201,11 +201,11 @@ server then manages their inbound firewall rules, the networks they serve and th
 Users' devices keep deciding all that for themselves.
 
 ```
-weft-server code --name nas --groups servers --machine
+peerlark-server code --name nas --groups servers --machine
 ```
 
 or "A machine, managed here" when inviting a device in the web interface makes an invite for one.
-`weft enroll` says what it means and asks; without a terminal, it takes both `--yes` and
+`peerlark enroll` says what it means and asks; without a terminal, it takes both `--yes` and
 `--machine`. The Android and iOS apps ask too. It can't be changed later: to turn a device into a
 machine, or a machine into an ordinary device, remove it and enroll it again.
 
@@ -221,7 +221,7 @@ machine, or a machine into an ordinary device, remove it and enroll it again.
 - **DNS zones** (see "Names" and `[[dns.forward]]`), a machine uses without anyone accepting them
   there, too.
 
-Changes arrive within a minute (`machine_poll_interval`), or at once with `weft refresh` on the
+Changes arrive within a minute (`machine_poll_interval`), or at once with `peerlark refresh` on the
 machine. The Devices page shows "changes not confirmed yet" until the machine has asked again with
 its newest configuration, so up to one interval after it took effect.
 
@@ -232,7 +232,7 @@ connected to. See "Machines" in [enrollment.md](enrollment.md) for the details.
 
 The server has a web interface at `<url>/admin/`: it sets the network up, and then shows its
 devices (removes them, and changes the groups of those enrolled with codes), makes invites with
-enrollment codes (valid for up to 30 days, as with `weft-server code`), edits the firewall rules
+enrollment codes (valid for up to 30 days, as with `peerlark-server code`), edits the firewall rules
 of machines (see "Machines"), the routes (see "Routes"), the segments and who is in them (see
 "Segments") and the devices' names (see "Names"), and shows the audit log and the server's status (see "The Server's Own Lighthouse").
 An invite comes with a QR code of a link to the server's join page (`<url>/join#...`, see
@@ -242,7 +242,7 @@ the groups of users' devices come from the identity provider. It's a small app (
 JSON API under `/admin/api/`. Signing in takes a link from the server's own machine:
 
 ```
-weft-server login --name alice
+peerlark-server login --name alice
 ```
 
 prints `https://weft.example.com/admin/login#...`, valid once, for 15 minutes (before the network
@@ -253,12 +253,12 @@ after `#`, which browsers don't send, so it shows up in no proxy's log; the app 
 server (`/admin/api/login`) when the button is pressed, so a chat app's link preview doesn't use
 it up. The name is for
 the audit log, which records each link, sign-in and sign-out. With the quick start's compose
-file, `docker compose exec weft /weft-server login --name alice`.
+file, `docker compose exec weft /peerlark-server login --name alice`.
 
 A sign-in starts a session: a cookie (`HttpOnly`, `SameSite=Strict`, and with an `https` URL
 `Secure`, named `__Host-weft-admin`; before the server has a URL, with TLS or `--forwarded`),
 which ends after 2 hours
-unused, or 12 hours at most, or when signing out. `weft-server logout --name alice` ends alice's
+unused, or 12 hours at most, or when signing out. `peerlark-server logout --name alice` ends alice's
 sessions, wherever she's signed in, and the links for her that nobody used yet; `--all` everyone's
 (passkeys stay: remove those on the "Passkeys" page). The database only keeps SHA-256 hashes of the
 links' and sessions' secrets, so a copy of it signs no one in. Requests that change something
@@ -285,7 +285,7 @@ audit log records added and removed passkeys and each sign-in with one.
 The web interface's "Signing in" page sets it up: the provider's issuer, the client ID and secret,
 and who may sign in. It shows the redirect URI to register at the provider, whether the server
 can use the provider, and the invite for everyone (without a code, with a QR code), which
-`weft-server invite` prints too. The page can change the settings and turn signing in off again;
+`peerlark-server invite` prints too. The page can change the settings and turn signing in off again;
 changes apply right away, and the audit log records them. A configuration to import takes the
 same settings as `[oidc]`:
 
@@ -323,7 +323,7 @@ the provider with TLS 1.3 only, trusting the system's roots.
 Every `check_interval`, the server refreshes each user's token with the provider and reads
 userinfo again: new groups go into the next certificates. If the provider refuses the refresh, or
 the user no longer passes `allowed_groups` and `allowed_domains`, the user's devices have to sign
-in again (`weft reauth` on the device), each one for itself: until then, they get no new
+in again (`peerlark reauth` on the device), each one for itself: until then, they get no new
 certificates and bundles, and drop out when their certificate expires. If the provider can't be reached, nothing changes. A
 provider that gives no refresh token can't be checked: then its users stay in until removed.
 
@@ -335,7 +335,7 @@ Devices enrolled with a code have no user: they aren't checked, and can't sign i
 ## The Server's Own Lighthouse
 
 With `--lighthouse`, the server runs the network's lighthouse itself: as a child process,
-`weft-server lighthouse`, the same node as `weft run`, with a configuration the server writes (`lighthouse.toml` in the state directory, with its
+`peerlark-server lighthouse`, the same node as `peerlark run`, with a configuration the server writes (`lighthouse.toml` in the state directory, with its
 key in `lighthouse.key`; changes to them are overwritten). The lighthouse is a device of the
 server's, called `lighthouse`, with the first free address in each of the `networks` (usually
 the first one, e.g. `fd00::1`) and no groups. Devices get it in their bundles as a lighthouse
@@ -353,11 +353,11 @@ error, and the web interface's Status page shows its last 200 lines, whether it 
 stopped last), and what it says through its local API every 15 seconds: its tunnels, and the
 devices that report to it with the addresses it sees them at (behind a NAT, the NAT's; if all of
 them are the same private address, something in front of the server, such as Docker's proxy,
-hides theirs). Every page warns while the lighthouse doesn't run. `weft-server remove` can't remove the lighthouse:
+hides theirs). Every page warns while the lighthouse doesn't run. `peerlark-server remove` can't remove the lighthouse:
 a start without `--lighthouse` removes it, like any device.
 
 ```
-weft-server run --secret-file /etc/weft/server.secret --lighthouse --lighthouse-endpoint weft.example.com:4242
+peerlark-server run --secret-file /etc/weft/server.secret --lighthouse --lighthouse-endpoint weft.example.com:4242
 ```
 
 | Option | Default | Meaning |
@@ -367,7 +367,7 @@ weft-server run --secret-file /etc/weft/server.secret --lighthouse --lighthouse-
 | `--lighthouse-listen` | `[::]:4242` | UDP address and port to listen on |
 | `--lighthouse-relay` | off | Also relay for the devices: every device gets it as a relay |
 | `--lighthouse-lock-memory` | `true` | As a node's `lock_memory` (see [configuration.md](configuration.md)) |
-| `--lighthouse-local-api` | `/run/weft/server-lighthouse.sock`, on macOS `/var/run/weft/server-lighthouse.sock`, on Windows `\\.\pipe\weft-server-lighthouse` | The lighthouse's local API, e.g. for `weft status hostmap --local-api ...`; the server reloads it through it |
+| `--lighthouse-local-api` | `/run/weft/server-lighthouse.sock`, on macOS `/var/run/weft/server-lighthouse.sock`, on Windows `\\.\pipe\weft-server-lighthouse` | The lighthouse's local API, e.g. for `peerlark status hostmap --local-api ...`; the server reloads it through it |
 
 As the other options, they can be environment variables too (`WEFT_SERVER_LIGHTHOUSE`,
 `WEFT_SERVER_LIGHTHOUSE_ENDPOINT`, ...).
@@ -404,12 +404,12 @@ Linux. What follows about the lighthouse's proxy and firewall goes for it too.
 With several machines, e.g. `gateway = ["<ID>", "<ID>"]`, or "Or else through" on the Routes page,
 the devices use the first one, and the others only while it doesn't respond (see "Several
 Gateways" in [configuration.md](configuration.md)). Each machine gets the firewall rules. Devices
-with an older version of Weft always use the first one.
+with an older version of Peerlark always use the first one.
 
 Devices get the routes their groups allow in their bundles, through the lighthouse's overlay
 address. With several replicas, that's all of their lighthouses, one taking over for the other in
 the same way: each replica's machine has to reach the networks, then. A device other than a machine only uses a route
-once its user accepted it: `weft enroll` asks, `weft accept` and `weft reject` decide later (see "Routes" in
+once its user accepted it: `peerlark enroll` asks, `peerlark accept` and `peerlark reject` decide later (see "Routes" in
 [enrollment.md](enrollment.md)). A route may not lie within the network's own addresses, but may cover them (devices still
 reach those directly). A default
 route (`0.0.0.0/0`, `::/0`) and public prefixes are allowed; devices point them out when asking.
@@ -430,7 +430,7 @@ behind Caddy either), to cloud metadata services (link-local addresses, and a fe
 
 The web interface's Routes page edits them (the audit log records each change): the server
 takes them at once, devices get them with their next bundle (at their next poll, or at once with
-`weft refresh` or the app's "Check for updates"), and the lighthouse reloads
+`peerlark refresh` or the app's "Check for updates"), and the lighthouse reloads
 (restarts, for its first route or after its last one, to turn its proxy on or off). Other
 replicas take them when they start again. `[[routes]]` of an imported configuration are only the
 first ones.
@@ -472,11 +472,11 @@ The names are in the certificates (`hostnames`, see "Names for Nodes" in
 connected to them. Bundles send the zone's queries to these lighthouses, as with
 `[[dns.forward]]`. If no lighthouse knows a name (e.g. its device is off), the query goes to the
 device's usual resolvers. As with routes, a device only uses the zone once its user accepted it:
-the apps ask when joining, and when a network they already joined gets a zone. On computers, `weft enroll` asks. A zone the configuration's own
+the apps ask when joining, and when a network they already joined gets a zone. On computers, `peerlark enroll` asks. A zone the configuration's own
 `[[dns.forward]]` already has stays as it's configured there, and without a lighthouse of the
 server's, bundles have no zone.
 
-A device's hostname is its name in lowercase. With a zone, `weft-server code` and the web
+A device's hostname is its name in lowercase. With a zone, `peerlark-server code` and the web
 interface therefore only take names that are hostnames (letters, digits and hyphens, at most 63)
 and that no other device has. Devices from before the zone keep their names, and are asked to
 renew at their next poll, for a certificate with the hostname. Those whose name isn't a hostname
@@ -498,7 +498,7 @@ The server keeps everything in a database, `server.db` (SQLite) in the state dir
 see "Setting Up"), devices, enrollment codes (their hashes: a copy of the database enrolls
 nothing) and enrollments in progress, users signed in with OIDC (with their refresh
 tokens, encrypted) and sign-ins in progress, and the audit log of what happened (enrollments,
-sign-ins, removals, conflicts), which `weft-server audit` shows. Every request is one transaction,
+sign-ins, removals, conflicts), which `peerlark-server audit` shows. Every request is one transaction,
 written to disk before the answer goes out. Back up the database, and the secret file
 separately (SQLite's `.backup` or `VACUUM INTO` copies the database while the server runs);
 without them, devices can't renew, and have to enroll again.

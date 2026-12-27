@@ -35,7 +35,7 @@ struct Cli {
 #[derive(Args)]
 struct AdminArgs {
     /// The server's admin socket (named pipe on Windows), as given to
-    /// weft-server run
+    /// peerlark-server run
     #[arg(long, env = "WEFT_SERVER_ADMIN", default_value = DEFAULT_ADMIN)]
     admin: String,
 }
@@ -117,7 +117,7 @@ enum ServerCommand {
         /// address
         #[arg(long, env = "WEFT_SERVER_FORWARDED", value_parser = FalseyValueParser::new())]
         forwarded: bool,
-        /// The admin socket (named pipe on Windows), for weft-server code,
+        /// The admin socket (named pipe on Windows), for peerlark-server code,
         /// devices, ...
         #[arg(long, env = "WEFT_SERVER_ADMIN", default_value = DEFAULT_ADMIN)]
         admin: String,
@@ -193,7 +193,7 @@ enum ServerCommand {
     Logout {
         #[command(flatten)]
         server: AdminArgs,
-        /// Whose, as given to weft-server login
+        /// Whose, as given to peerlark-server login
         #[arg(long, required_unless_present = "all", conflicts_with = "all")]
         name: Option<String>,
         /// Everyone's
@@ -208,7 +208,7 @@ enum ServerCommand {
         #[arg(long, default_value_t = 100)]
         last: usize,
     },
-    /// The replica's own lighthouse, a node like `weft run`: started by
+    /// The replica's own lighthouse, a node like `peerlark run`: started by
     /// `run` (see enroll::lighthouse), not by hand
     #[command(hide = true)]
     Lighthouse {
@@ -216,7 +216,7 @@ enum ServerCommand {
         config: PathBuf,
     },
     /// The lighthouse node's sandboxed process, which it starts as
-    /// `weft run` starts `weft node`: not for starting by hand
+    /// `peerlark run` starts `peerlark node`: not for starting by hand
     #[command(hide = true)]
     Node,
 }

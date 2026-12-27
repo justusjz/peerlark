@@ -49,7 +49,7 @@ struct Cli {
 #[derive(Args)]
 struct NodeArgs {
     /// The node's network (its configuration in /var/lib/weft/<name>, as
-    /// for `weft run --network`)
+    /// for `peerlark run --network`)
     #[arg(long, conflicts_with_all = ["config", "local_api"], global = true)]
     network: Option<String>,
     /// The node's configuration file, to find its local_api
@@ -110,7 +110,7 @@ impl NodeArgs {
 impl Node {
     /// The enrollment server, from the stored bundle: of the enrollment
     /// the configuration names, else of the default state directory if it
-    /// holds one (where `weft enroll --state` put it before networks had
+    /// holds one (where `peerlark enroll --state` put it before networks had
     /// directories of their own).
     fn enrollment_server(&self) -> io::Result<Option<(PathBuf, String)>> {
         let Some(dir) = self.enrollment()? else {
@@ -295,7 +295,7 @@ enum Command {
     /// broadcast to and from their members
     Accept {
         /// Routes' networks, DNS zones, segments, or
-        /// <segment>=<destination>, as `weft status` lists them
+        /// <segment>=<destination>, as `peerlark status` lists them
         #[arg(value_name = "ROUTE|ZONE|SEGMENT")]
         offers: Vec<String>,
         #[command(flatten)]
@@ -306,7 +306,7 @@ enum Command {
     /// arguments), through its local API
     Reject {
         /// Routes' networks, DNS zones, segments, or
-        /// <segment>=<destination>, as `weft status` lists them
+        /// <segment>=<destination>, as `peerlark status` lists them
         #[arg(value_name = "ROUTE|ZONE|SEGMENT")]
         offers: Vec<String>,
         #[command(flatten)]
@@ -336,7 +336,7 @@ enum Command {
     /// Enroll this device in a network, with an invite from its server
     Enroll(crate::enroll::cli::EnrollArgs),
     /// Show the version and platform, with the logo on a terminal (for
-    /// scripts: `weft --version`)
+    /// scripts: `peerlark --version`)
     Version,
     /// INSECURE static-key test mode for benchmarking the data plane
     #[cfg(all(feature = "insecure-test-mode", target_os = "linux"))]
@@ -527,7 +527,7 @@ pub fn load_ca_key(path: &Path, passphrase_file: Option<&Path>) -> io::Result<Si
     let text = files::read_secret(path)?;
     if !files::is_encrypted_key(&text) {
         eprintln!(
-            "warning: {} isn't encrypted; `weft encrypt-key --key {0} --out <new file>` encrypts it",
+            "warning: {} isn't encrypted; `peerlark encrypt-key --key {0} --out <new file>` encrypts it",
             path.display()
         );
     }
@@ -630,7 +630,7 @@ pub fn main() -> io::Result<()> {
             if args.valid_for == Validity::Forever {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "a CA-signed certificate must expire; only unsigned ones (`weft cert`) can be \
+                    "a CA-signed certificate must expire; only unsigned ones (`peerlark cert`) can be \
                      valid forever",
                 ));
             }
@@ -764,7 +764,7 @@ pub fn main() -> io::Result<()> {
             let encrypted = files::encrypt_key(&ca, &passphrase, KdfParams::DEFAULT)?;
             files::write_new(&out, &encrypted, true)?;
             safe_println!(
-                "wrote {}; delete {} once you've checked the new one with `weft sign`",
+                "wrote {}; delete {} once you've checked the new one with `peerlark sign`",
                 out.display(),
                 key.display()
             );
@@ -958,7 +958,7 @@ pub fn main() -> io::Result<()> {
     }
 }
 
-/// How `weft version` looks.
+/// How `peerlark version` looks.
 #[derive(Clone, Copy, PartialEq)]
 enum Style {
     /// Lines of text, for pipes and files.
@@ -971,12 +971,12 @@ enum Style {
     Color,
 }
 
-/// What `weft version` prints: the logo is the one in docs/assets/logo.svg,
+/// What `peerlark version` prints: the logo is the one in docs/assets/logo.svg,
 /// a plain weave of three weft threads (dark) and three warp threads
 /// (light), each two characters wide so that it comes out square.
 fn version(style: Style) -> String {
     let text = [
-        format!("Weft {}", env!("CARGO_PKG_VERSION")),
+        format!("Peerlark {}", env!("CARGO_PKG_VERSION")),
         "A post-quantum overlay network".to_string(),
         String::new(),
         format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
@@ -1081,7 +1081,7 @@ mod tests {
     fn version_styles() {
         let plain = version(Style::Plain);
         assert_eq!(plain.lines().count(), 4);
-        assert!(plain.starts_with(&format!("Weft {}\n", env!("CARGO_PKG_VERSION"))));
+        assert!(plain.starts_with(&format!("Peerlark {}\n", env!("CARGO_PKG_VERSION"))));
         assert!(!plain.contains('█') && !plain.contains('\x1b'));
         let logo = version(Style::Logo);
         assert_eq!(logo.lines().count(), 7);

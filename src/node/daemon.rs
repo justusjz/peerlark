@@ -73,11 +73,11 @@ pub(super) fn warn_if_readable(_path: &Path, _config: &Config) {}
 #[cfg(not(target_os = "linux"))]
 fn check_supported(config: &Config) -> io::Result<()> {
     #[cfg(windows)]
-    const NO_LOCK: &str = "lock_memory = true isn't supported on Windows yet: Weft can't keep its \
+    const NO_LOCK: &str = "lock_memory = true isn't supported on Windows yet: Peerlark can't keep its \
                            keys out of the page file here. Only if that's acceptable on this \
                            machine (no page file, or an encrypted disk), set lock_memory = false.";
     #[cfg(target_os = "macos")]
-    const NO_LOCK: &str = "lock_memory = true isn't supported on macOS yet: Weft can't keep its \
+    const NO_LOCK: &str = "lock_memory = true isn't supported on macOS yet: Peerlark can't keep its \
                            keys out of swap here. macOS encrypts its swap, so they aren't \
                            readable from the disk: set lock_memory = false.";
     #[cfg(not(target_os = "freebsd"))]
@@ -115,7 +115,7 @@ pub(super) fn protect_memory(lock: bool, quiet: bool) -> io::Result<()> {
     }
     sys::memory::lock_all().map_err(|reason| {
         invalid(format!(
-            "can't lock memory ({reason}). Weft locks its memory so that keys can't end up in swap. \
+            "can't lock memory ({reason}). Peerlark locks its memory so that keys can't end up in swap. \
              {} Only if swapping is acceptable on this machine (no swap, or encrypted swap), set \
              lock_memory = false.",
             sys::memory::LOCK_HINT

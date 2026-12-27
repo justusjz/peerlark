@@ -1,13 +1,13 @@
-# Configuring Weft
+# Configuring Peerlark
 
-A node is configured with a single TOML file, passed with `weft run --config <file>`. This
+A node is configured with a single TOML file, passed with `peerlark run --config <file>`. This
 document describes every setting. For keys and certificates, see the README; for what happens on
 the wire, see [wire-format.md](wire-format.md).
 
 ## Example
 
 ```toml
-# The node's identity, from `weft keygen` and `weft sign` (or `weft cert`, see "Without a CA")
+# The node's identity, from `peerlark keygen` and `peerlark sign` (or `peerlark cert`, see "Without a CA")
 certificate = "/etc/weft/web1.crt"
 key = "/etc/weft/web1.key"
 # Trusted CAs (several, e.g. while rotating CAs)
@@ -46,14 +46,14 @@ TOML.
 | `key` | (required) | The node's private key |
 | `ca` | none | Trusted CAs |
 | `trusted` | none | IDs of certificates trusted without a CA (see "Without a CA") |
-| `enrollment` | none | The directory `weft enroll` stored the enrollment in (e.g. `"/var/lib/weft/home"`): the node's certificate, key, CAs, blocklist, lighthouses and relays come from there, and from the enrollment server (see "Enrollment") |
+| `enrollment` | none | The directory `peerlark enroll` stored the enrollment in (e.g. `"/var/lib/weft/home"`): the node's certificate, key, CAs, blocklist, lighthouses and relays come from there, and from the enrollment server (see "Enrollment") |
 | `tun_name` | chosen by the kernel | Name of the TUN device, as the system takes them (on Linux, at most 15 bytes); not starting with `-`, and without `/`, `\` or control characters |
-| `mtu` | `1420` | MTU of the TUN device: the largest packet sent through any tunnel. 1420 fills a 1500-byte underlay MTU over IPv6 (40 bytes IPv6, 8 UDP, 32 Weft). Paths that take less (e.g. mobile networks) are detected, and get smaller packets automatically (see "Path MTU" in [wire-format.md](wire-format.md)): there's no need to lower it for them |
+| `mtu` | `1420` | MTU of the TUN device: the largest packet sent through any tunnel. 1420 fills a 1500-byte underlay MTU over IPv6 (40 bytes IPv6, 8 UDP, 32 Peerlark). Paths that take less (e.g. mobile networks) are detected, and get smaller packets automatically (see "Path MTU" in [wire-format.md](wire-format.md)): there's no need to lower it for them |
 | `tunnel_lifetime` | `900` | Seconds a tunnel lives before it's replaced by a new handshake (at least 10) |
 | `suite` | `"mlkem1024-p384"` | KEM suite for handshakes this node starts: `"mlkem768-x25519"`, `"mlkem1024-p384"`, `"efrodo976-p384"`, `"efrodo976-hqc192-p384"`, `"sntrup1277-hqc192-p384"`, or one of the last four with `-v2` appended (the same suite with the XOR key schedule) or `-v3` appended (the XOR key schedule over the messages themselves rather than their hash; see "Key Schedule" in [wire-format.md](wire-format.md)) |
 | `accepted_suites` | all suites | KEM suites accepted for handshakes other nodes start |
 | `aeads` | `["aes-256-gcm", "chacha20-poly1305"]`, or only ChaCha without AES hardware | Ciphers for data packets, in order of preference (see below) |
-| `psk` | none | The network's pre-shared key file, from `weft psk` (see "Pre-Shared Keys") |
+| `psk` | none | The network's pre-shared key file, from `peerlark psk` (see "Pre-Shared Keys") |
 | `accepted_psks` | none | Further pre-shared key files accepted from other nodes, e.g. while changing the PSK |
 | `require_psk` | `false` | Never set up a tunnel without a pre-shared key (see "Pre-Shared Keys") |
 | `lock_memory` | `true` | Lock all memory, so that keys and decrypted packets never end up in swap (see below) |
@@ -61,14 +61,14 @@ TOML.
 | `windows_firewall_bypass` | `true` | Windows only: let everything inbound on the TUN adapter past Windows Defender Firewall, so that only the `[[inbound]]` rules decide what peers reach; `false` leaves Defender in charge as a second layer, by the network category (see below) |
 | `windows_network_category` | `"private"` | Windows only: the TUN adapter's network category, `"private"`, `"public"` or `"unset"` (left to Windows); Defender's rules for that profile apply to the overlay when `windows_firewall_bypass = false` |
 | `log_level` | `"info"` | Least severe log messages to show: `"error"`, `"warn"`, `"info"` or `"debug"` (see "Logs") |
-| `local_api` | `"/run/weft/weft.sock"`, on macOS and FreeBSD `"/var/run/weft/weft.sock"`, on Windows `'\\.\pipe\weft'` | The Unix socket (on Windows, named pipe) of the node's local API, for `weft reload` (see "Reloading"). Each node on a machine needs its own |
+| `local_api` | `"/run/weft/weft.sock"`, on macOS and FreeBSD `"/var/run/weft/weft.sock"`, on Windows `'\\.\pipe\weft'` | The Unix socket (on Windows, named pipe) of the node's local API, for `peerlark reload` (see "Reloading"). Each node on a machine needs its own |
 
 `certificate`, `key`, `ca`, `psk` and `accepted_psks` each take either a file name or the
 file's contents (anything starting with `-----BEGIN`), so the whole node can fit into a single
 file. File names and inline values can be mixed freely, e.g. an inline certificate and CA with
-the key in its own file. On Unix, Weft warns when a key or PSK file (or the configuration file
+the key in its own file. On Unix, Peerlark warns when a key or PSK file (or the configuration file
 holding one inline) may be read or changed by others than its owner, or is owned by someone
-else than root (or the user Weft runs as): `chmod 600` it. It's only a warning, since container
+else than root (or the user Peerlark runs as): `chmod 600` it. It's only a warning, since container
 platforms often mount secrets readable by everyone in a container where there is nobody else.
 TOML's multi-line strings hold them as they are:
 
@@ -85,34 +85,34 @@ ca = ["""
 """, "old-ca.crt"]
 ```
 
-With an inline key or pre-shared key, the configuration file is itself a secret: Weft warns at
+With an inline key or pre-shared key, the configuration file is itself a secret: Peerlark warns at
 startup and on reload if others can read it (`chmod 600` it). Inline values are reloaded with
 the rest of the configuration. An inline key is read along with the configuration, just before
-Weft locks its memory, and the copy read from the file is wiped right after parsing.
+Peerlark locks its memory, and the copy read from the file is wiped right after parsing.
 
-Weft locks all its memory at startup (about 100 MB, mostly packet buffers), before it reads its key
+Peerlark locks all its memory at startup (about 100 MB, mostly packet buffers), before it reads its key
 files, and refuses to start if it can't: that needs `CAP_IPC_LOCK` or root (Docker: `--cap-add
 IPC_LOCK`), or a high enough memlock limit. Only on machines where swapping is acceptable (no
-swap, or encrypted swap) should `lock_memory = false` be set; Weft then warns at startup. Either
-way, Weft's memory is kept out of core dumps.
+swap, or encrypted swap) should `lock_memory = false` be set; Peerlark then warns at startup. Either
+way, Peerlark's memory is kept out of core dumps.
 
-With the sandbox (the default, on Linux), Weft runs as two processes, both called `weft`. A
+With the sandbox (the default, on Linux), Peerlark runs as two processes, both called `peerlark`. A
 privileged parent reads the configuration and the files it refers to, creates the TUN device,
 binds the sockets and the local API's socket, and starts the node: the same executable again
-(the hidden command `weft node`, only for this), handed all of that. The node runs the tunnels.
+(the hidden command `peerlark node`, only for this), handed all of that. The node runs the tunnels.
 It drops all capabilities (except `CAP_IPC_LOCK`, while memory is locked, and one to mark the
 connections it opens, so that they stay out of the tunnel: `CAP_NET_RAW`, or on kernels before
 Linux 5.17, with a warning, `CAP_NET_ADMIN`) and sandboxes itself:
 with Landlock (Linux 5.13 or later), it can't open any file (it can still see that one exists, and
 how large and whose it is), and with seccomp, it can only make
-the system calls it needs while running; any other kills it. Weft refuses to start if the node
+the system calls it needs while running; any other kills it. Peerlark refuses to start if the node
 can't enter the sandbox. The sandbox takes away what root can do and other programs can't. It
 doesn't limit whom the node talks to: like any program, it can open connections over IPv4 and IPv6
 (only if the configuration needs them: for WebSocket URLs, enrollment, the DNS resolver or the
 gateway proxy), also to services on the machine itself, but not to Unix sockets, where services
 such as Docker's take root for an administrator. It can't bind new sockets to ports.
 
-The only things the node can ask of the parent are a reload (for `weft reload`; `weft status` is
+The only things the node can ask of the parent are a reload (for `peerlark reload`; `peerlark status` is
 answered by the node alone), and for an enrolled node, to store a new key or bundle from the
 enrollment server (which the parent checks itself, see "Enrollment"). For a reload, the parent reads the configuration and its files again itself, and
 hands them over. The parent handles the
@@ -120,12 +120,12 @@ stop signals and `SIGHUP`, stops the node, and exits when the node does: with an
 node stopped on its own (e.g. killed by seccomp, which the parent logs as `signal: 31 (SIGSYS)`).
 Once the node runs, the parent keeps only `CAP_NET_ADMIN` (to change the TUN device's MTU and
 routes on reload) and, while memory is locked, `CAP_IPC_LOCK`. So the configuration's files can be anywhere,
-but file permissions apply to the parent even as root: the files must be readable by the user Weft
+but file permissions apply to the parent even as root: the files must be readable by the user Peerlark
 runs as, e.g. owned by root with mode 600 (a key owned by another user, as with files mounted into
-a container from the host, isn't). Weft checks this at startup, so that a reload can't fail on it
+a container from the host, isn't). Peerlark checks this at startup, so that a reload can't fail on it
 later.
 
-With `sandbox = false`, Weft runs as a single process without the sandbox.
+With `sandbox = false`, Peerlark runs as a single process without the sandbox.
 
 With `sandbox = "log"`, everything stays the same, except that seccomp doesn't kill the node on
 a system call outside its allowlist: the node logs it as a warning (`system call outside the seccomp
@@ -134,37 +134,37 @@ names it) and then carries it out. Each system call is logged only the first tim
 trying the sandbox on a new system or version, before turning it on; please report what it logs.
 It needs Linux 5.5 or later (which Landlock's 5.13 already covers).
 
-On Windows (experimental), Weft can't lock all its memory so far, so it refuses to start unless
+On Windows (experimental), Peerlark can't lock all its memory so far, so it refuses to start unless
 the configuration says `lock_memory = false` (only where the page file is acceptable: none, or an
 encrypted disk); the setting will mean what Windows allows once that is supported. The sandbox
 works as on Linux, with two processes: the node runs in a Less Privileged AppContainer, from
 which it can open practically nothing (no files, no registry beyond what Winsock needs to read,
 no other processes), and in a job object that ends it with the parent and lets it start no
 processes; Windows has no log mode for that, so `sandbox` is `true` or `false`. The AppContainer
-needs read and execute access to `weft.exe`, which it has in `Program Files`; elsewhere, grant it
-with `icacls weft.exe /grant *S-1-15-2-2:RX`. Weft needs Administrator rights there, for its TUN
+needs read and execute access to `peerlark.exe`, which it has in `Program Files`; elsewhere, grant it
+with `icacls peerlark.exe /grant *S-1-15-2-2:RX`. Peerlark needs Administrator rights there, for its TUN
 adapter: a Wintun adapter (named after `tun_name`, `weft` by default), whose driver comes with
-`weft.exe` and is written to `%ProgramData%\Weft` when it starts. Weft keeps that directory (also
-`weft enroll`'s state directory) for SYSTEM and Administrators only, and resets its access rights
+`peerlark.exe` and is written to `%ProgramData%\Weft` when it starts. Peerlark keeps that directory (also
+`peerlark enroll`'s state directory) for SYSTEM and Administrators only, and resets its access rights
 at every start. What is in it must be theirs too: a network's directory or configuration, or one of
-the service's files, that belongs to anyone else (an older `weft enroll` created the directory with
+the service's files, that belongs to anyone else (an older `peerlark enroll` created the directory with
 the access rights of `%ProgramData%`, where every user may add files and folders) is refused, with
 an error that names it, until an administrator removes it. Windows sees the adapter as the same
 network every time.
 
 Windows Defender Firewall would block peers' handshakes to the listen port, and filter the overlay
-besides Weft's own rules. So while Weft runs, it adds permits beneath Defender (in the Windows
-Filtering Platform, removed when Weft exits, even if it crashes): always for UDP to the listen
-port, which peers must reach (Weft authenticates everything itself, and hole punching opens paths
+besides Peerlark's own rules. So while Peerlark runs, it adds permits beneath Defender (in the Windows
+Filtering Platform, removed when Peerlark exits, even if it crashes): always for UDP to the listen
+port, which peers must reach (Peerlark authenticates everything itself, and hole punching opens paths
 to its peers through any firewall anyway, so a Defender rule on the port couldn't restrict them),
 and with `windows_firewall_bypass = true` (the default) for everything inbound on the adapter, so
-that, as on Linux, only Weft's `[[inbound]]` rules decide what peers reach. With
+that, as on Linux, only Peerlark's `[[inbound]]` rules decide what peers reach. With
 `windows_firewall_bypass = false`, Defender filters the overlay as a second layer, by the network
-category Weft sets on the adapter (`windows_network_category`, Private by default; Private still
+category Peerlark sets on the adapter (`windows_network_category`, Private by default; Private still
 blocks what no Defender rule for private networks allows, Public almost everything). `/etc/hosts` is
 `%SystemRoot%\System32\drivers\etc\hosts` there, the system's DNS servers
-are those of its network adapters, and there is no SIGHUP: `weft reload` reloads (see "Reloading"), and Ctrl-C,
-Ctrl-Break or closing the console stops Weft.
+are those of its network adapters, and there is no SIGHUP: `peerlark reload` reloads (see "Reloading"), and Ctrl-C,
+Ctrl-Break or closing the console stops Peerlark.
 Windows has no `SO_REUSEPORT` and Wintun has one queue, so `udp_sockets` and `tun_queues` must be
 1. It reports no ICMP Packet Too Big
 messages to applications, so path MTU discovery relies on probing alone.
@@ -176,21 +176,21 @@ Seatbelt profile (the mechanism behind macOS's app sandbox) that allows only soc
 programs; there is no log mode, so `sandbox` is `true` or `false`. macOS deprecated the call
 behind it (`sandbox_init`) long ago, though it still works and browsers still rely on it; should a
 future macOS drop it, the node refuses to start rather than run without its sandbox.
-Weft needs root for its TUN device, a `utun` device, named by the system unless `tun_name` says
+Peerlark needs root for its TUN device, a `utun` device, named by the system unless `tun_name` says
 `utun` and a number; it sets its addresses, MTU and routes with `ifconfig` and `route`, and they
-go away with it. SIGHUP and `weft reload` reload the configuration as on Linux. macOS has no `SO_REUSEPORT` that
+go away with it. SIGHUP and `peerlark reload` reload the configuration as on Linux. macOS has no `SO_REUSEPORT` that
 spreads peers and `utun` one queue, so `udp_sockets` and `tun_queues` must be 1, and it reports no
 ICMP Packet Too Big messages to applications, so path MTU discovery relies on probing alone.
 
 On FreeBSD (experimental; 14.5 and newer, amd64), memory is locked as on Linux (as root), but
-the node has no sandbox yet: Weft refuses to start unless the configuration says `sandbox =
-false`, which will change once FreeBSD's sandbox is supported. Weft needs root for its TUN
+the node has no sandbox yet: Peerlark refuses to start unless the configuration says `sandbox =
+false`, which will change once FreeBSD's sandbox is supported. Peerlark needs root for its TUN
 device, a `tun` device: a new one named by the system (`tun0`, `tun1`, ...) unless `tun_name`
 says `tunN` (that device) or another name, which the new device is renamed to. It sets its
 addresses, MTU and routes with `ifconfig` and `route`, as on macOS. The device and its routes go
-away when Weft stops; on FreeBSD 15 and newer also when it crashes (on 14, a crashed node leaves
+away when Peerlark stops; on FreeBSD 15 and newer also when it crashes (on 14, a crashed node leaves
 the device behind, and the next start with the same `tun_name` fails until `ifconfig <name>
-destroy` removes it). SIGHUP and `weft reload` reload the configuration as on Linux. Weft uses one UDP socket there so
+destroy` removes it). SIGHUP and `peerlark reload` reload the configuration as on Linux. Peerlark uses one UDP socket there so
 far, and a `tun` device has one queue, so `udp_sockets` and `tun_queues` must be 1; as on macOS,
 path MTU discovery relies on probing alone.
 
@@ -204,18 +204,18 @@ The cipher for data packets is negotiated: the node that starts a handshake offe
 order, and the other node picks the first one it lists as well. AES-256-GCM is much faster than
 ChaCha20-Poly1305, but only with hardware support (AES-NI and PCLMULQDQ on x86-64, the AES and
 PMULL extensions on ARM64), so by default it is only offered and accepted on such CPUs. If
-`aeads` lists it on a CPU without that support, Weft refuses to start. `"chacha20-poly1305"` must
+`aeads` lists it on a CPU without that support, Peerlark refuses to start. `"chacha20-poly1305"` must
 always be listed, so that any two nodes can talk to each other.
 
 The node's addresses come from its certificate, which lists them with the prefix lengths of their
-addresses (`weft sign --addresses fd00::2/64,10.42.0.2/24`): the TUN device gets all of them, and
+addresses (`peerlark sign --addresses fd00::2/64,10.42.0.2/24`): the TUN device gets all of them, and
 routes to their networks. A node can have IPv6 addresses, IPv4 addresses, or both; it only
 accepts traffic to its own addresses. The first address identifies it, e.g. in logs and when
 other nodes name it to each other, so put the node's main address first. Other nodes reach it at any of its addresses, and the
 configuration (`[hosts]`, `lighthouses`, `relays`) may name it by any of them, IPv4 ones in the
 usual form (`"10.42.0.2" = ["198.51.100.7:4242"]`).
 
-A certificate can also list hostnames, the node's names in the network's DNS (`weft sign --hostnames
+A certificate can also list hostnames, the node's names in the network's DNS (`peerlark sign --hostnames
 web1,web`): at most 8, each a single label of lowercase letters, digits and hyphens, without the
 zone. Several nodes can share one, for a service that runs on all of them. Only the CA decides who
 gets which name, and the certificate's `--name` is just a label. Lighthouses can answer DNS queries
@@ -230,8 +230,8 @@ confidential even if the KEMs are broken, including recorded traffic decrypted y
 the PSK.
 
 ```sh
-weft psk               # writes network.psk (secret): copy it to every node, like a key
-weft print network.psk # shows its ID, which is safe to compare
+peerlark psk               # writes network.psk (secret): copy it to every node, like a key
+peerlark print network.psk # shows its ID, which is safe to compare
 ```
 
 ```toml
@@ -241,7 +241,7 @@ psk = "network.psk"
 With a `psk`, a node sends it in every handshake, and uses it with every peer that has it too.
 With peers that don't (e.g. enrolled devices, which get no PSK), it sets up tunnels without it.
 A PSK can therefore be rolled out one node at a time, and nodes with it still reach those
-without. `weft status` shows with how many peers the PSK is used, and `weft status peer` whether
+without. `peerlark status` shows with how many peers the PSK is used, and `peerlark status peer` whether
 it is with one (see "Status").
 
 `require_psk = true` makes a node set up no tunnel without the PSK. Recorded traffic is protected
@@ -271,31 +271,31 @@ starting the next one: otherwise, some nodes can't set up tunnels with each othe
 
 Certificates and keys that shouldn't be trusted anymore, though a CA signed them (e.g. a leaked
 key, a lost device), go into `[[blocked]]` entries. Each blocks either one certificate, by its
-`id`, or all certificates for a key, by its fingerprint; `weft print` shows both:
+`id`, or all certificates for a key, by its fingerprint; `peerlark print` shows both:
 
 ```toml
 # web1's key leaked: blocks all its certificates
 [[blocked]]
-key = "4f0c...e1"          # "key" from `weft print web1.crt`
+key = "4f0c...e1"          # "key" from `peerlark print web1.crt`
 not_after = 2027-06-01     # optional: when the last of them expires
 
 # only this one certificate (e.g. wrong groups)
 [[blocked]]
-certificate = "9a3b...07"  # "id" from `weft print`
+certificate = "9a3b...07"  # "id" from `peerlark print`
 ```
 
 | Key | Meaning |
 |-----|---------|
 | `certificate` | A certificate's ID, 64 hex digits |
 | `key` | A key's fingerprint, 64 hex digits |
-| `not_after` | Optional, only informational: a date (`2027-06-01`, midnight UTC) or date and time with time zone (`2027-06-01T12:00:00Z`) after which the entry isn't needed anymore, because what it blocks has expired. Weft then says on start and reload that it can be removed, but keeps blocking |
+| `not_after` | Optional, only informational: a date (`2027-06-01`, midnight UTC) or date and time with time zone (`2027-06-01T12:00:00Z`) after which the entry isn't needed anymore, because what it blocks has expired. Peerlark then says on start and reload that it can be removed, but keeps blocking |
 
 An entry has either `certificate` or `key`. Blocking the key is usually the better choice: it
 also covers older certificates that are still valid, and any the CA issues for that key by
 mistake later. Blocked peers are treated like peers with an invalid certificate: their
 handshakes are rejected, and after a reload, existing tunnels to them are closed right away.
 
-Weft doesn't start with its own certificate blocked.
+Peerlark doesn't start with its own certificate blocked.
 
 ### Without a CA
 
@@ -304,11 +304,11 @@ certificate, unsigned, and every node lists the IDs of its peers' certificates i
 
 ```
 # on each node: writes laptop.key (secret) and laptop.pub, then laptop.crt
-weft keygen --out laptop
-weft cert --public-key laptop.pub --name laptop --addresses fd00::2/64 --groups admins --valid-for forever
+peerlark keygen --out laptop
+peerlark cert --public-key laptop.pub --name laptop --addresses fd00::2/64 --groups admins --valid-for forever
 ```
 
-`weft cert` prints the certificate's ID (`weft print laptop.crt` shows it again, with the
+`peerlark cert` prints the certificate's ID (`peerlark print laptop.crt` shows it again, with the
 certificate's contents). On every peer that should trust the laptop:
 
 ```toml
@@ -322,10 +322,10 @@ trusted = [
 ```
 
 A pin trusts exactly that certificate: its key, addresses, groups and expiry. So check them with
-`weft print` before pinning; whoever's certificate is pinned can use all of its addresses, and is
+`peerlark print` before pinning; whoever's certificate is pinned can use all of its addresses, and is
 in all of its groups as far as firewall rules go. The certificate can't change without every peer
 pinning the new one: renewing it, changing its addresses or groups, or a new key. That's why
-`weft cert` accepts `--valid-for forever` (CA-signed certificates must expire): what ends the trust
+`peerlark cert` accepts `--valid-for forever` (CA-signed certificates must expire): what ends the trust
 in a pinned certificate is its peers removing the pin, not its expiry. A duration works too, if
 the certificate should stop working by itself. To stop trusting a peer, remove its ID; after a
 reload, tunnels with it are closed right away. If its key leaked,
@@ -346,17 +346,17 @@ itself. A CA-signed certificate of the node itself must still be valid with its 
 Instead of getting certificates and keys to a node yourself, a node can enroll with an enrollment
 server, which signs its certificate and sends it the network's configuration (see
 [enrollment.md](enrollment.md) for the protocol, and [enrollment-server.md](enrollment-server.md)
-for Weft's own server). The admin gives the user an invite, `weft://enroll?server=…`, and the
-user runs `weft enroll`, which asks for it:
+for Peerlark's own server). The admin gives the user an invite, `weft://enroll?server=…`, and the
+user runs `peerlark enroll`, which asks for it:
 
 ```
-$ weft enroll
+$ peerlark enroll
 Invite: weft://enroll?server=https%3A%2F%2Fweft.example.com&ca=sha256:…&code=…
 ```
 
 (Without a terminal it reads the invite from the first line of standard input. The invite can also
 be given as an argument, but then its one-time code is in the process list, which local users can
-read, for as long as `weft enroll` runs.) `weft enroll` shows the server and the CA, generates the node's key (which never leaves the
+read, for as long as `peerlark enroll` runs.) `peerlark enroll` shows the server and the CA, generates the node's key (which never leaves the
 machine), and enrolls: with the code in the invite, or by signing in, in a browser, and typing the
 code the server then shows back into the terminal. Then it asks for the network's name on this
 device, suggesting one from the network's own (`--network` names it, `--yes` takes the
@@ -366,7 +366,7 @@ and a configuration, `config.toml`, with a port and local API of its own (so tha
 clash) and examples of firewall rules:
 
 ```
-$ weft enroll
+$ peerlark enroll
 ...
 Name of the network on this device [home]:
 The network's configuration is /var/lib/weft/home/config.toml.
@@ -375,15 +375,15 @@ Start it with:
   systemctl enable --now weft@home
 ```
 
-`weft enroll` doesn't start the node: `systemctl enable --now weft@home` does (elsewhere
-`weft run --network home`), after a look at the configuration, perhaps. The configuration is
-the device's own from then on, to edit like any other (`weft reload` applies changes). The node
+`peerlark enroll` doesn't start the node: `systemctl enable --now weft@home` does (elsewhere
+`peerlark run --network home`), after a look at the configuration, perhaps. The configuration is
+the device's own from then on, to edit like any other (`peerlark reload` applies changes). The node
 stores renewed certificates and new bundles in the directory too, so it must stay writable:
-Weft refuses to start otherwise (the systemd unit has `StateDirectory=weft`). What it stores
-there is readable by the user Weft runs as only: the keys, and also the bundle and what the user
+Peerlark refuses to start otherwise (the systemd unit has `StateDirectory=weft`). What it stores
+there is readable by the user Peerlark runs as only: the keys, and also the bundle and what the user
 accepted, which say who's in the network and where its routes go.
 
-With `--state <dir>`, `weft enroll` stores only the key and the bundle, in that directory, for a
+With `--state <dir>`, `peerlark enroll` stores only the key and the bundle, in that directory, for a
 configuration of one's own, which names it:
 
 ```toml
@@ -392,7 +392,7 @@ enrollment = "/var/lib/weft"
 ```
 
 (Outside `/var/lib/weft`, the systemd unit needs the directory added with `ReadWritePaths=`.)
-Before networks had directories of their own, this was what `weft enroll` did, with
+Before networks had directories of their own, this was what `peerlark enroll` did, with
 `/var/lib/weft` by default; such configurations keep working, see "Networks" for moving them.
 
 The bundle holds the node's certificate, the CAs, blocked certificates and keys, the lighthouses
@@ -403,18 +403,18 @@ with the bundle's), and the node's own settings. Those are the node's to decide,
 server's, unless it was enrolled as a machine (see "Machines" below).
 
 While it runs, the node asks the server for a new bundle within a minute of starting, then about
-once an hour (the server decides; `weft refresh` asks at once, e.g. for a route just added, at
+once an hour (the server decides; `peerlark refresh` asks at once, e.g. for a route just added, at
 most once a minute and not while the node backs off after errors), and renews its certificate with a new key at about half its lifetime, then reloads by itself. It
 keeps working with what it has while the server can't be reached: it warns once its bundle has
 expired (bundles are re-signed daily, and expire after a few days), but carries on until its
 certificate expires. If the server says the user has to sign in again, the node says so in its
-log, and `weft reauth` does it: it shows where to sign in, and takes the code the page then shows,
+log, and `peerlark reauth` does it: it shows where to sign in, and takes the code the page then shows,
 for the running node (through its local API; the node talks to the server). Devices enrolled with
 an enrollment code have no user, and can't sign in again. If the server removed the device, the node deletes its keys and stops with an error.
 
 A node whose certificate has expired (e.g. a laptop that was off for weeks) still starts, but
 only waits for a new certificate: it renews (which doesn't need the old certificate to be valid,
-only the sign-in), without TUN device or tunnels, and `weft status` says it's waiting. Once it
+only the sign-in), without TUN device or tunnels, and `peerlark status` says it's waiting. Once it
 has a valid certificate, it starts as usual.
 
 The node talks to the server over HTTPS (TLS 1.3, preferring the post-quantum key exchange
@@ -426,13 +426,13 @@ stored one before storing it, so that a compromised node can't change the config
 
 The enrollment server may offer routes: networks behind its own lighthouse (see "Routes" in
 [enrollment-server.md](enrollment-server.md)). A device only uses those its user accepted:
-`weft enroll` asks about the first ones, `weft status` lists them all, and
+`peerlark enroll` asks about the first ones, `peerlark status` lists them all, and
 
 ```
-weft accept 192.168.100.0/24      # traffic to it goes through the network from now on
-weft reject 192.168.100.0/24      # it doesn't
-weft accept friends               # take part in the segment "friends" (see Segments)
-weft accept                       # everything not decided on yet, but nothing public
+peerlark accept 192.168.100.0/24      # traffic to it goes through the network from now on
+peerlark reject 192.168.100.0/24      # it doesn't
+peerlark accept friends               # take part in the segment "friends" (see Segments)
+peerlark accept                       # everything not decided on yet, but nothing public
 ```
 
 store the decision in `accepted.toml` in the enrollment's directory and reload the node (with
@@ -443,36 +443,36 @@ network (see "Full Tunnel").
 
 DNS zones work the same way: the network may have DNS servers of its own for names like those in
 `internal` (see "Split DNS" in [enrollment.md](enrollment.md)), and a device only sends them its
-queries once its user accepted the zone, with `weft accept internal`. How the system
+queries once its user accepted the zone, with `peerlark accept internal`. How the system
 then looks them up is under "DNS Resolver". Only one network per machine can use zones.
 
 #### Machines
 
 An invite can be for a machine: a device that belongs to nobody, whose firewall and routes the
 enrollment server manages (see "Machines" in [enrollment-server.md](enrollment-server.md)).
-`weft enroll` says so and asks; with `--yes`, it also needs `--machine`. The node remembers it
+`peerlark enroll` says so and asks; with `--yes`, it also needs `--machine`. The node remembers it
 (`machine = true` in `accepted.toml`; the server can't set it), until it's enrolled again. Then:
 
-- the server's inbound rules are added to the configuration's `[[inbound]]`; `weft print` shows
-  them, and `weft status` that the node is a machine;
-- the network's routes are used without `weft accept`; `weft reject` still turns one off. Networks
+- the server's inbound rules are added to the configuration's `[[inbound]]`; `peerlark print` shows
+  them, and `peerlark status` that the node is a machine;
+- the network's routes are used without `peerlark accept`; `peerlark reject` still turns one off. Networks
   the machine is connected to itself stay direct, and routes containing the address of the
   enrollment server, a lighthouse or a relay are left out unless accepted;
-- its DNS zones are used without `weft accept`, too;
+- its DNS zones are used without `peerlark accept`, too;
 - `gateway_proxy` is on by default (Linux), so that the server can have it serve networks. Set
   `gateway_proxy = false` to do the forwarding on the system instead (see "External Routes");
 - it asks the server for changes about every minute instead of every hour.
 
 ### Networks
 
-A node runs one network, and a machine can run several, one node each, by name: `weft run
+A node runs one network, and a machine can run several, one node each, by name: `peerlark run
 --network home` runs the configuration `/var/lib/weft/home/config.toml` (as the systemd unit
-`weft@home` does), which `weft enroll` makes. A configuration made by hand can be
-`/etc/weft/home/config.toml` instead, as before; `weft run` refuses a name with both, rather
-than guess. Names are lowercase letters, digits, `-` and `_`. `weft run --config <file>` still
+`weft@home` does), which `peerlark enroll` makes. A configuration made by hand can be
+`/etc/weft/home/config.toml` instead, as before; `peerlark run` refuses a name with both, rather
+than guess. Names are lowercase letters, digits, `-` and `_`. `peerlark run --config <file>` still
 runs any file.
 
-`weft status`, `weft reload`, `weft reauth`, `weft refresh`, `weft accept` and `weft reject`
+`peerlark status`, `peerlark reload`, `peerlark reauth`, `peerlark refresh`, `peerlark accept` and `peerlark reject`
 take `--network` too. Without it (or
 `--config`, `--local-api`), they talk to the one node running, and with several running, ask
 which.
@@ -500,7 +500,7 @@ way, its files with it, or stay in `/etc/weft`.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `dns_servers` | the `nameserver`s in `/etc/resolv.conf` | DNS servers for host names in `[hosts]`: IP addresses, with port 53 unless given (`"192.0.2.53"`, `"[2001:db8::53]:5353"`). Changes need a restart |
-| `resolver` in `[dns]` | `false` | Run Weft's DNS resolver, for the whole system (Android) or the zones; see "DNS Resolver". An enrolled node's accepted zones turn it on. Changes need a restart, except turning it off, and on again, on computers |
+| `resolver` in `[dns]` | `false` | Run Peerlark's DNS resolver, for the whole system (Android) or the zones; see "DNS Resolver". An enrolled node's accepted zones turn it on. Changes need a restart, except turning it off, and on again, on computers |
 | `zone` in `[dns.serve]` | none | Lighthouses only: answer peers' DNS queries for the nodes' hostnames, which end in this zone (e.g. `"internal"`); see "Names for Nodes". A reload changes the zone; adding or removing `[dns.serve]` needs a restart |
 | `[[dns.forward]]` | none | Zones with servers of their own: `zones`, `servers` (IP addresses), `fallback` (default `true`); see "Split DNS". A reload applies changes to the running resolver: queries waiting for a zone's server start over under the new zones |
 | `[hosts]` | none | Fixed underlay addresses of peers, by any of their addresses (see below): IP addresses or host names, each with a port: `"fd00::2" = ["198.51.100.7:4242", "[2001:db8::7]:4242", "weft.example.org:4242"]`. All addresses of a peer are tried at once |
@@ -525,7 +525,7 @@ network, its tunnels follow, and tunnels between nodes that are now in the same 
 
 Left out are interfaces whose networks no other computer is in, or that lead somewhere else:
 loopback, containers and virtual machines (Docker, Podman, Kubernetes, LXC, libvirt, VirtualBox,
-VMware, Hyper-V's internal networks), tunnels and VPNs (Weft's own, WireGuard, OpenVPN, ZeroTier),
+VMware, Hyper-V's internal networks), tunnels and VPNs (Peerlark's own, WireGuard, OpenVPN, ZeroTier),
 and mobile data; also link-local addresses, and addresses that `listen` doesn't cover. To change
 that:
 
@@ -540,7 +540,7 @@ Entries of `exclude` and `include` are interface names, in which `*` stands for 
 networks. On Windows, the names are those of the adapters ("Ethernet 2") or their descriptions
 ("Intel(R) Ethernet ..."). `exclude` wins over `include`. A reload applies all three.
 
-At most 8 addresses are reported, `advertise` first, then private ones. `weft status` shows them.
+At most 8 addresses are reported, `advertise` first, then private ones. `peerlark status` shows them.
 With `enabled = false`, the node still uses what its peers report; and with `report_interval =
 0`, it reports nothing at all. Lighthouses, and thereby all nodes of the network that look this one
 up, learn its local addresses.
@@ -553,16 +553,16 @@ This also goes for private addresses in `advertise`. Those in `[hosts]` are alwa
 
 ### Host Names
 
-Host names in `[hosts]` are resolved by Weft itself, to all their IPv6 and IPv4 addresses, at
+Host names in `[hosts]` are resolved by Peerlark itself, to all their IPv6 and IPv4 addresses, at
 most 8 per name: first from `/etc/hosts`, then by asking the DNS servers (`dns_servers`, or the
-`nameserver` lines of `/etc/resolv.conf`, on Windows those of the network adapters). Weft looks each name up again every 5 minutes, and
+`nameserver` lines of `/etc/resolv.conf`, on Windows those of the network adapters). Peerlark looks each name up again every 5 minutes, and
 sooner when a handshake to the peer fails (at most every 30 seconds); a failed lookup keeps the
 addresses from the last one that worked, and is retried with backoff. A name that doesn't resolve
-at startup doesn't keep Weft from starting: it logs the failure and keeps trying.
+at startup doesn't keep Peerlark from starting: it logs the failure and keeps trying.
 
-Weft reads `/etc/hosts` and `/etc/resolv.conf` only once, at startup (the parent, for the
+Peerlark reads `/etc/hosts` and `/etc/resolv.conf` only once, at startup (the parent, for the
 sandboxed node, which can't read files). So changes to them, and to `dns_servers`, need a restart, as does adding
-the first host name on reload. Unlike other programs, Weft doesn't use the C library's resolver,
+the first host name on reload. Unlike other programs, Peerlark doesn't use the C library's resolver,
 so other name services (mDNS, LDAP, `systemd-resolved`'s split DNS) only work through a DNS
 server that provides them, such as `systemd-resolved` at `127.0.0.53` (which also answers from
 `/etc/hosts`) or Docker's at `127.0.0.11`. Names are always taken as complete: search domains
@@ -577,13 +577,13 @@ can't open sockets).
 
 Queries go over UDP, with a random ID, to one server at a time: after 2 seconds without an answer,
 or after an error, the next one is asked, and a lookup fails once every server was asked twice.
-DNS answers aren't authenticated, but that doesn't weaken Weft: every handshake authenticates the
+DNS answers aren't authenticated, but that doesn't weaken Peerlark: every handshake authenticates the
 peer by its certificate, so a forged answer can only make a peer unreachable, as anyone who can
 tamper with the traffic could anyway.
 
 ### DNS Resolver
 
-With `resolver = true` in `[dns]`, Weft runs a DNS resolver for the system: on Android for all
+With `resolver = true` in `[dns]`, Peerlark runs a DNS resolver for the system: on Android for all
 names, elsewhere only for those in zones with servers of their own (see "Split DNS"):
 
 ```toml
@@ -595,7 +595,7 @@ The resolver has fixed addresses outside the overlay: `fd98:fb49:5e44::53` (from
 prefix of its own) and `100.100.100.53`, only for the families the certificate has addresses
 of, since applications need an address of the family to reach it. They are routed into the TUN
 device, and the system gets them as DNS servers. On Android, every application that goes through
-the VPN sends its queries there. Weft takes these packets out before routing, so an overlay network or
+the VPN sends its queries there. Peerlark takes these packets out before routing, so an overlay network or
 a route (other than a default route) that covers one of the addresses is an error. The resolver
 only answers the node's own applications: a gateway whose served networks cover the addresses
 (e.g. `0.0.0.0/0`) drops its peers' packets to them.
@@ -611,24 +611,24 @@ with nothing to do. From a client that doesn't take its answers, it reads no fur
 and more fail (SERVFAIL). With Private DNS set to a host name in Android's settings, applications ask
 that server over TLS directly, and the resolver gets nothing.
 
-On iOS, only the names in zones with servers of their own (see "Split DNS") go to Weft's
+On iOS, only the names in zones with servers of their own (see "Split DNS") go to Peerlark's
 resolver; the system asks the network's DNS servers for all others itself, as without a VPN.
 Without such zones, `resolver = true` does nothing there. What a zone's servers don't know
 (`fallback`) is asked through the system (`DNSServiceQueryRecord`), bound to the underlying
-network's interface; Weft composes the answer from the records it gives, so that a negative answer
+network's interface; Peerlark composes the answer from the records it gives, so that a negative answer
 comes without the zone's SOA record, and for some names that don't exist it says "no records"
 instead.
 
 #### On Computers
 
-On Linux, macOS, Windows and FreeBSD, Weft sets the system's DNS up itself while there are zones, and
-undoes it when they're gone or Weft stops. Without zones, nothing is set up. Where the system can
-ask different servers for different names, Weft only gets the queries for the zones' names, and all
-others go where they went before, whether Weft runs or not:
+On Linux, macOS, Windows and FreeBSD, Peerlark sets the system's DNS up itself while there are zones, and
+undoes it when they're gone or Peerlark stops. Without zones, nothing is set up. Where the system can
+ask different servers for different names, Peerlark only gets the queries for the zones' names, and all
+others go where they went before, whether Peerlark runs or not:
 
-| System | How | Queries Weft gets |
+| System | How | Queries Peerlark gets |
 |--------|-----|-------------------|
-| Linux with `systemd-resolved`: the only `nameserver` in `/etc/resolv.conf` is `127.0.0.53`, as on Ubuntu and Fedora | the zones and the resolver's addresses for Weft's own network interface, with `resolvectl` | the zones' |
+| Linux with `systemd-resolved`: the only `nameserver` in `/etc/resolv.conf` is `127.0.0.53`, as on Ubuntu and Fedora | the zones and the resolver's addresses for Peerlark's own network interface, with `resolvectl` | the zones' |
 | Linux with NetworkManager's `dnsmasq` (`dns=dnsmasq`) | the zones and the resolver's addresses for the `dnsmasq`, in `/etc/NetworkManager/dnsmasq.d/weft.conf` | the zones' |
 | Linux and FreeBSD where `resolvconf` writes `/etc/resolv.conf` (openresolv, FreeBSD's, or Debian's) | the resolver's addresses, given to `resolvconf` | all |
 | other Linux and FreeBSD systems, also with NetworkManager alone | the resolver's addresses in `/etc/resolv.conf` | all |
@@ -636,59 +636,59 @@ others go where they went before, whether Weft runs or not:
 | Windows | rules in the Name Resolution Policy Table (`Get-DnsClientNrptPolicy` shows them) | the zones' |
 
 What a zone's servers don't know (`fallback`), and with `/etc/resolv.conf` everything outside the
-zones, Weft asks the DNS servers of the system's networks (or `dns_servers`, if set), with plain
+zones, Peerlark asks the DNS servers of the system's networks (or `dns_servers`, if set), with plain
 DNS. While there are zones, it looks every 5 seconds whether they changed, e.g. because a laptop moved
 to another network, and whether something else changed the system's settings, and then sets them up
 again.
 
-**`/etc/resolv.conf`:** Weft keeps the file as it was in `/etc/resolv.conf.before-weft` (a symbolic
+**`/etc/resolv.conf`:** Peerlark keeps the file as it was in `/etc/resolv.conf.before-weft` (a symbolic
 link stays one), and takes the `search` and `options` lines over. NetworkManager and DHCP clients
-may go on writing it: Weft takes the servers they write, and puts its own back.
-If Weft is killed, the file stays, and no name resolves until it's restored: by the systemd unit at once, by the next start
-of Weft, or by `weft restore-dns`. The privileged parent writes it, so `/etc` must be writable for
+may go on writing it: Peerlark takes the servers they write, and puts its own back.
+If Peerlark is killed, the file stays, and no name resolves until it's restored: by the systemd unit at once, by the next start
+of Peerlark, or by `peerlark restore-dns`. The privileged parent writes it, so `/etc` must be writable for
 it, as the systemd unit allows (a unit with `ProtectSystem=strict` of one's own needs
 `ReadWritePaths=/etc`, and `/run/resolvconf` for `resolvconf`). A `dnsmasq` on the same machine that programs ask and that takes its servers
-from `/etc/resolv.conf`, its default, would ask Weft, which asks it: Weft then doesn't use zones, and says so; set
+from `/etc/resolv.conf`, its default, would ask Peerlark, which asks it: Peerlark then doesn't use zones, and says so; set
 `no-resolv` or `resolv-file` in `dnsmasq.conf` (NetworkManager's `dns=dnsmasq` is fine). In a
 container, the file is the container's: only programs in it can look the zones' names up.
 
-**`resolvconf`:** Weft tells it its resolver, as DHCP clients and VPNs tell it theirs, and leaves the file
+**`resolvconf`:** Peerlark tells it its resolver, as DHCP clients and VPNs tell it theirs, and leaves the file
 alone. openresolv leaves the other servers out meanwhile (`resolvconf -x`); Debian's `resolvconf`
-lists them after Weft's, for when that doesn't answer. If Weft is killed, the entry goes in the same ways as
+lists them after Peerlark's, for when that doesn't answer. If Peerlark is killed, the entry goes in the same ways as
 above, or with a restart of the system. Where the entry has no effect, e.g. because
 `name_servers` in `/etc/resolvconf.conf` comes first, or programs ask a DNS server on the same machine that
-gets its own servers from `resolvconf`, Weft replaces `/etc/resolv.conf` instead.
+gets its own servers from `resolvconf`, Peerlark replaces `/etc/resolv.conf` instead.
 
-**NetworkManager:** its `dnsmasq` restarts when Weft adds or removes the zones, which takes a moment.
-If Weft is killed, only the zones' names don't resolve until its file is gone (the systemd unit,
-the next start, or `weft restore-dns`). Weft doesn't give NetworkManager DNS servers for its own
-interface: NetworkManager would then manage it, and remove Weft's routes. Without the `dnsmasq`, NetworkManager
-has no way to ask Weft for the zones only, and Weft replaces `/etc/resolv.conf`.
+**NetworkManager:** its `dnsmasq` restarts when Peerlark adds or removes the zones, which takes a moment.
+If Peerlark is killed, only the zones' names don't resolve until its file is gone (the systemd unit,
+the next start, or `peerlark restore-dns`). Peerlark doesn't give NetworkManager DNS servers for its own
+interface: NetworkManager would then manage it, and remove Peerlark's routes. Without the `dnsmasq`, NetworkManager
+has no way to ask Peerlark for the zones only, and Peerlark replaces `/etc/resolv.conf`.
 
-**`systemd-resolved`:** the settings belong to the interface, so they're gone with it, also if Weft
-crashes. Weft reads the networks' servers from `/run/systemd/resolve/resolv.conf`, and asks them
+**`systemd-resolved`:** the settings belong to the interface, so they're gone with it, also if Peerlark
+crashes. Peerlark reads the networks' servers from `/run/systemd/resolve/resolv.conf`, and asks them
 without DNS over TLS, also where `systemd-resolved` uses it. DNSSEC is off for the interface, since a
 zone that only exists in the network has no signatures that lead to the DNS root; other names aren't
 affected.
 
-**macOS:** the settings are gone when Weft is, also if it crashes. Programs that don't use the
+**macOS:** the settings are gone when Peerlark is, also if it crashes. Programs that don't use the
 system's resolver, such as `dig` and `nslookup`, don't see the zones. On a Mac without an IPv6 connection to the
 Internet, macOS doesn't ask for names' IPv6 addresses, those of zones neither: there, devices need IPv4
 addresses in the network to be found by name.
 
-**Windows:** if Weft is killed, its rules stay until its next start, `weft restore-dns`, or a restart of
+**Windows:** if Peerlark is killed, its rules stay until its next start, `peerlark restore-dns`, or a restart of
 Windows; until then, the zones' names don't resolve, others do. Where a group policy has rules of its own, Windows only
-looks at those, so Weft adds its rules there. `nslookup` doesn't use the rules, `Resolve-DnsName` does. The sandboxed
+looks at those, so Peerlark adds its rules there. `nslookup` doesn't use the rules, `Resolve-DnsName` does. The sandboxed
 node can't ask DNS servers on the same machine (`127.0.0.1`): Windows doesn't let it.
 
-Where Weft can't set the system up, `weft status` lists the network's zones as left out, with the
+Where Peerlark can't set the system up, `peerlark status` lists the network's zones as left out, with the
 reason, and a configuration with `resolver = true` is refused.
 
 **Only one network per machine can have zones for now.** The resolver's addresses are the same
-in every Weft network, so when a machine runs several networks, only the one that starts first
+in every Peerlark network, so when a machine runs several networks, only the one that starts first
 gets its zones. The other one logs an error that says so, and works without its zones. To choose,
-turn the zones of the others off, with `weft reject` or by removing their `[[dns.forward]]`, and
-then reload the one that should have them (`weft reload --network <name>`).
+turn the zones of the others off, with `peerlark reject` or by removing their `[[dns.forward]]`, and
+then reload the one that should have them (`peerlark reload --network <name>`).
 
 An enrolled node has its resolver ready from the start, so that zones accepted later work at once.
 In a configuration without an enrollment, setting `resolver = true` needs a restart.
@@ -724,7 +724,7 @@ was asked: with `fallback` (the default), the query goes upstream like any other
 servers don't know still resolve (for at most 10 seconds per answer, "no such name" included,
 since the zone's servers may know the name soon); without it, the application gets the last server's reply, or
 SERVFAIL if none replied. Servers outside the overlay get queries over UDP with the name in random
-upper and lower case, as in Weft's own lookups (see `dns_servers`): a reply that spells it otherwise
+upper and lower case, as in Peerlark's own lookups (see `dns_servers`): a reply that spells it otherwise
 may be forged, so the server is asked again over TCP. Answers aren't checked beyond that, and DNSSEC records pass through.
 
 **What `fallback` means for a zone's names:** with it, a zone's names aren't only what its servers
@@ -732,7 +732,7 @@ say. Whenever they don't answer (they're out of reach, refuse, fail, or stay sil
 second each), the name goes, unencrypted, to the DNS servers of whatever network the device is
 on, and their answer is the name's. So that network learns the names that are asked for, and it
 can answer them: with an address of its own, where an application then connects, outside the
-overlay. A network that wants to has only to keep Weft's packets from getting through, and the
+overlay. A network that wants to has only to keep Peerlark's packets from getting through, and the
 zone's servers are silent. That's of no concern for a zone whose names also exist on the Internet
 (`corp.example`, with some names only inside): they resolve there anyway. For a zone that only
 exists in the network (`internal`, or the names a lighthouse serves, see "Names for Nodes"), and
@@ -740,20 +740,20 @@ whenever applications rely on a name leading into the overlay, set `fallback = f
 name the servers don't answer doesn't resolve.
 
 The servers should be recursive resolvers (such as a company's internal DNS servers), not
-authoritative-only servers: Weft passes their answers on as they are, and applications don't
+authoritative-only servers: Peerlark passes their answers on as they are, and applications don't
 look anything up beyond them. An authoritative server answers a name that is a CNAME pointing
 outside its zone with only the CNAME, so applications can't resolve that name (e.g.
 `www.example.com`, a CNAME to a CDN, from `example.com`'s own servers).
 
 Servers can be in the overlay, or anywhere else. A server goes through the overlay like an
 application's packets would: if it's in one of the overlay's networks or the profile's routes
-(a default route included), Weft asks it from its own overlay address of the server's family
+(a default route included), Peerlark asks it from its own overlay address of the server's family
 (the first one in the certificate), through the tunnels, with the firewall rules applying as
 for any other packet; a server there without an address of ours of its family is an error. For
-this, Weft reserves ports on that address (one for UDP, 64 for TCP, which limits queries over
+this, Peerlark reserves ports on that address (one for UDP, 64 for TCP, which limits queries over
 TCP to 64 at once, each port free again 10 seconds after its connection), so that no
 application gets them, and takes the replies to them out of the tunnels. Replies split into
-IPv4 fragments aren't taken: their servers seem silent. Other servers are asked from Weft's
+IPv4 fragments aren't taken: their servers seem silent. Other servers are asked from Peerlark's
 own sockets, which use the underlying network, also with a full tunnel (see "Full Tunnel"; on
 Android and iOS, the app is excluded from its own VPN).
 
@@ -766,7 +766,7 @@ old servers are dropped. Turning the resolver on or off needs a restart (on comp
 Networks with an enrollment server have this set up already, see "Names" in
 [enrollment-server.md](enrollment-server.md).
 
-A lighthouse can answer DNS queries for the hostnames in the nodes' certificates (`weft sign
+A lighthouse can answer DNS queries for the hostnames in the nodes' certificates (`peerlark sign
 --hostnames web1,web`):
 
 ```toml
@@ -781,7 +781,7 @@ addresses of all nodes with the hostname `web` that currently report to it, and 
 itself if it has that name. Clients may keep an answer for 10 seconds. If several nodes share a
 name, they come in random order (at most 16 of their addresses, and no more than fit into the
 reply), which spreads the load a bit, and a node that is gone is left out once the lighthouse
-forgets it (after three of its report intervals; at once if it shut down). That says that Weft runs
+forgets it (after three of its report intervals; at once if it shut down). That says that Peerlark runs
 on the node, not that the service does. A node with `report_interval = 0` never has a name.
 
 The lighthouse refuses queries for names it doesn't know (REFUSED), such as those of nodes that are
@@ -805,7 +805,7 @@ servers = ["fd00::1"]
 
 `[dns.serve]` allows DNS from every peer, as `[[inbound]]` rules for port 53 after the configured
 ones (like `allow_icmp`). Over TCP, it takes up to 64 connections at once, 8 from any one address
-(more get a reset), with the same limits per connection as the resolver's (see "DNS Resolver"). Weft takes these packets out before they reach the TUN device: it opens
+(more get a reset), with the same limits per connection as the resolver's (see "DNS Resolver"). Peerlark takes these packets out before they reach the TUN device: it opens
 no socket for them, and a DNS server of the system on the lighthouse's overlay addresses gets no
 queries from peers any more. Programs on the lighthouse itself can't ask it.
 
@@ -824,7 +824,7 @@ working. A relay forwards only to and from
 nodes that chose it, and can't read what it forwards. Servers that are reachable directly don't
 need relays.
 
-Relayed packets are 51 bytes larger. Weft tells the operating system to use a correspondingly
+Relayed packets are 51 bytes larger. Peerlark tells the operating system to use a correspondingly
 smaller MTU towards relayed peers (ICMPv6 Packet Too Big), as it does for any path that takes
 less than the TUN MTU, so nothing needs to be configured for that.
 
@@ -834,13 +834,13 @@ Some networks block UDP, or everything but web traffic, often through a proxy. A
 network can still reach its lighthouses and relays through WebSocket over TLS on port 443, like
 a web application, and other nodes reach it through its relays (see
 [wire-format.md](wire-format.md), WebSocket Paths). It's slower than UDP, so it's only a fallback:
-open Weft's UDP port wherever you can.
+open Peerlark's UDP port wherever you can.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `[hosts]` | | A lighthouse's or relay's WebSocket URL is one more entry, at most one per host: `"fd00::1" = ["203.0.113.10:4242", "wss://weft.example.org/weft"]`. Use a host name: firewalls and proxies often refuse TLS without one |
 | `websocket` | `"auto"` | When URLs are used: `"auto"` once UDP gets no answer for 5 seconds, `"always"` right away, alongside UDP, or `"never"` |
-| `proxy` | none | An HTTP proxy for WebSocket connections and an enrolled node's requests to its enrollment server, which go through it with `CONNECT`: `"http://proxy.example.org:3128"`. Without authentication. The node ignores `HTTPS_PROXY` and similar environment variables: only this setting counts (`weft enroll` does use them) |
+| `proxy` | none | An HTTP proxy for WebSocket connections and an enrolled node's requests to its enrollment server, which go through it with `CONNECT`: `"http://proxy.example.org:3128"`. Without authentication. The node ignores `HTTPS_PROXY` and similar environment variables: only this setting counts (`peerlark enroll` does use them) |
 | `websocket_listen` | none | Lighthouses and relays (Linux, macOS, FreeBSD): where to accept WebSocket connections, usually from a reverse proxy on the same host (`"127.0.0.1:8080"`) |
 | `websocket_path` | `"/"` | The path of the URL nodes use, e.g. `"/weft"`; requests for anything else get `404 Not Found` |
 
@@ -853,7 +853,7 @@ weft.example.org {
 }
 ```
 
-Nodes don't check the certificate at all: Weft's handshake authenticates the lighthouse or relay
+Nodes don't check the certificate at all: Peerlark's handshake authenticates the lighthouse or relay
 anyway, and so WebSocket also works through firewalls that intercept TLS with certificates of
 their own. A node behind such a firewall can't reach other nodes itself: it asks them, through
 the lighthouse, to connect to it through its relays. So it needs `relays`, and those relays need
@@ -861,7 +861,7 @@ WebSocket URLs, as do its lighthouses.
 
 ### External Routes
 
-Nodes can route networks that don't run Weft through other nodes: a node behind which a network
+Nodes can route networks that don't run Peerlark through other nodes: a node behind which a network
 lies (its gateway) serves it, and the nodes that want to reach it route it through the gateway.
 
 ```toml
@@ -881,16 +881,16 @@ via = "fd00::5"      # any of the gateway's addresses
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `[[routes]]` | none | Networks behind other nodes: `prefix` (with no host bits set) and `via`, any address of the gateway, or a list of up to 8 gateways, the preferred ones first (see "Several Gateways" below). Weft adds a route for each to the TUN device, and changes them on reload (on Android, changes need a restart) |
+| `[[routes]]` | none | Networks behind other nodes: `prefix` (with no host bits set) and `via`, any address of the gateway, or a list of up to 8 gateways, the preferred ones first (see "Several Gateways" below). Peerlark adds a route for each to the TUN device, and changes them on reload (on Android, changes need a restart) |
 
 A gateway serves the networks its firewall rules name in `local_cidrs` (see Firewall): peers may
 send to them through it, and it sends from them into tunnels, as far as the rules allow. Nothing
 else is needed, and nothing more is reachable: what a node serves and who may reach it are one
-setting. Weft logs the networks a node serves when it starts and when a reload changes them, so
+setting. Peerlark logs the networks a node serves when it starts and when a reload changes them, so
 that a broad `local_cidrs` (e.g. `["0.0.0.0/0"]`, which makes the node forward to everything it
 can reach) doesn't go unnoticed. Only single hosts count, though: multicast addresses, and the
 broadcast address of a served IPv4 network (e.g. `192.168.100.255` for the network above), are
-never sent there, whatever the rules say; segments are for broadcasts (see Segments). Weft only
+never sent there, whatever the rules say; segments are for broadcasts (see Segments). Peerlark only
 knows the networks as `local_cidrs` names them: if one covers several subnets, it can't tell
 their broadcast addresses, so name the subnets themselves.
 
@@ -908,7 +908,7 @@ gateway; of several routes, the one with the longest prefix wins. A route may co
 networks of our own certificate's addresses (e.g. `10.0.0.0/8` around `10.42.0.0/16`), but
 overlay addresses never go through its gateway: they belong to the certificates. A packet to one
 waits for a tunnel to the peer whose certificate has it, and a gateway can't send from one that
-isn't its own. Weft warns about such a route at startup and on reload.
+isn't its own. Peerlark warns about such a route at startup and on reload.
 
 This holds for routes inside an overlay network too: with the certificate's address
 `10.0.0.5/8`, a route for `10.1.0.0/16` carries nothing, since all of `10.0.0.0/8` belongs to
@@ -916,9 +916,9 @@ the certificates. (A gateway routed for overlay addresses could send as any node
 Give the overlay a network that doesn't contain the routed ones, e.g. `10.42.0.0/16` beside
 `10.1.0.0/16`.
 
-Weft only carries the packets between the tunnel and the gateway's TUN device; the gateway's
+Peerlark only carries the packets between the tunnel and the gateway's TUN device; the gateway's
 operating system forwards them to the network, and that needs some setup, described next. On
-Linux, Weft's own proxy can reach the network instead, without any of that (see Gateway Proxy
+Linux, Peerlark's own proxy can reach the network instead, without any of that (see Gateway Proxy
 below).
 
 #### Several Gateways
@@ -944,7 +944,7 @@ backups, not used to share the load:
 
 Every node decides this for itself, and the gateways don't know of each other. Each of them needs
 its own setup and firewall rules for the network, and it's up to you that they lead to the same
-one. Weft notices when a gateway is gone, not when a gateway that's there can't reach the network
+one. Peerlark notices when a gateway is gone, not when a gateway that's there can't reach the network
 behind it.
 
 Connections that are open break when the gateway changes, if it masquerades or uses the gateway
@@ -952,7 +952,7 @@ proxy: the network's hosts see another address then. Programs have to connect ag
 networks whose hosts answer to the overlay addresses, the answers have to find the way through the
 new gateway, too.
 
-`weft status` shows the gateways of these routes and which one is used:
+`peerlark status` shows the gateways of these routes and which one is used:
 
 ```text
 gateways:    192.168.100.0/24 via fd00::5 (not responding), fd00::6 (used)
@@ -1007,7 +1007,7 @@ and that the peers' IPv4 overlay addresses are in `10.42.0.0/24`.
 
 4. **Allow forwarding in the host's firewall.** Docker, ufw and firewalld all drop forwarded
    packets by default, which is the most common reason that the gateway itself is reachable
-   (including its address in the served network) but nothing behind it. Weft's own firewall still
+   (including its address in the served network) but nothing behind it. Peerlark's own firewall still
    decides what may pass; the host's firewall only has to let it through:
 
    - **Docker** sets the policy of iptables' `FORWARD` chain to `DROP` (see
@@ -1049,7 +1049,7 @@ tcpdump -ni weft0 icmp                  # requests from the tunnel
 tcpdump -ni enp2s0 icmp                 # requests to the host, and its answers
 ```
 
-- Requests don't show up on `weft0`: the peer has no route through the gateway, or Weft's
+- Requests don't show up on `weft0`: the peer has no route through the gateway, or Peerlark's
   firewall on the gateway doesn't allow them (then the peer's ping says "Destination Unreachable",
   unless `inbound_action = "drop"`).
 - They show up on `weft0`, but not on `enp2s0`: forwarding is off (step 2), the host's firewall
@@ -1064,7 +1064,7 @@ tcpdump -ni enp2s0 icmp                 # requests to the host, and its answers
 #### Gateway Proxy
 
 With `gateway_proxy = true` (Linux only), the gateway reaches the networks it serves through a
-proxy in Weft itself rather than through its TUN device and the system's forwarding: it ends the
+proxy in Peerlark itself rather than through its TUN device and the system's forwarding: it ends the
 peers' TCP connections and opens its own to the hosts, sends their UDP datagrams from sockets of
 its own, and pings the hosts itself. To the hosts, everything comes from the gateway's own
 address, as from any application on it: no forwarding, masquerading, firewall rules for
@@ -1082,14 +1082,14 @@ local_cidrs = ["192.168.100.0/24"]
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `gateway_proxy` | `false` (`true` on machines, see "Machines") | Reach the networks served by `local_cidrs` through Weft's own proxy (Linux only); changes need a restart |
+| `gateway_proxy` | `false` (`true` on machines, see "Machines") | Reach the networks served by `local_cidrs` through Peerlark's own proxy (Linux only); changes need a restart |
 
 What it carries:
 
 - **TCP**: a peer's connection is answered once the gateway's own connection to the host is up,
   and refused with a reset if that fails, as the host would refuse it. Each side's end and reset
   is passed on. At most 256 connections at once, 64 per peer, whatever addresses it sends
-  from; more are refused with a reset. Weft logs a warning when all 256 (or all 512 flows below)
+  from; more are refused with a reset. Peerlark logs a warning when all 256 (or all 512 flows below)
   are in use.
 - **UDP**: a socket per flow (a peer's address and port, and the host's), which ends after 60
   seconds without datagrams. Answers larger than the tunnel's MTU are dropped. At most 512
@@ -1099,7 +1099,7 @@ What it carries:
 - **Pings** (ICMP echo): from ICMP datagram sockets, which the system only allows for groups
   in `net.ipv4.ping_group_range` (for IPv6 too). Docker allows all groups in its containers;
   elsewhere the default (`1 0`) allows none: set `net.ipv4.ping_group_range = 0 2147483647` in
-  `/etc/sysctl.d/`. Weft logs a warning if pings can't be sent.
+  `/etc/sysctl.d/`. Peerlark logs a warning if pings can't be sent.
 
 Nothing else (other protocols, IP fragments, ICMP errors from the hosts) is carried. The proxy
 connects only to the served networks (as they are after the last reload). Even if a served network covers them (e.g.
@@ -1126,11 +1126,11 @@ via = "fd00::5"
 
 The gateway needs a rule for these networks (`local_cidrs = ["0.0.0.0/0", "::/0"]`), and a way
 there like for any other (its proxy is the simplest one). From an enrollment server, the route
-waits for `weft accept 0.0.0.0/0`, or "Accept" in the app. This works on Linux, macOS and Windows,
+waits for `peerlark accept 0.0.0.0/0`, or "Accept" in the app. This works on Linux, macOS and Windows,
 and on Android and iOS; on FreeBSD not yet: there, a default route from the network is left out, and
 one in the configuration is an error.
 
-- **Weft's own packets** (to its peers, WebSocket URLs, the enrollment server, and the DNS
+- **Peerlark's own packets** (to its peers, WebSocket URLs, the enrollment server, and the DNS
   servers it asks itself, `dns_servers` or the system's) stay in the underlying network. If the
   computer moves to another one, they do as well, within a few seconds.
 - **The local network** stays in reach directly, since its route is more specific; so do the
@@ -1141,29 +1141,29 @@ one in the configuration is an error.
 - **Only the routed family** goes through the network: with only `0.0.0.0/0`, IPv6 goes past it.
   Give both, even if the gateway has no IPv6: it then can't be used, instead of going past.
 - **DNS:** the system's DNS servers stay the same, and queries go through the network like
-  everything else, except to servers in the local network (often the router), and those Weft asks
+  everything else, except to servers in the local network (often the router), and those Peerlark asks
   itself for names outside the DNS zones. So don't rely on a full tunnel to hide names from the
   local network.
 - **While the gateway can't be reached,** nothing goes to the Internet: the traffic isn't sent
-  past the network. That ends when Weft stops, however it does (a crash too): its routes go with
+  past the network. That ends when Peerlark stops, however it does (a crash too): its routes go with
   it, and everything goes to the Internet directly again.
 - **On Android,** the app sets the VPN up anew when its addresses or routes change, and for a moment
   there is none: only Android's "Always-on VPN" with "Block connections without VPN" keeps traffic
   from going past the network then (see android/README.md).
-- **One network per machine** can have a default route. If another one has it already, Weft logs
+- **One network per machine** can have a default route. If another one has it already, Peerlark logs
   an error, and the network works without.
 - **Machines** (enrolled with a code, see [enrollment.md](enrollment.md)) don't use a default route
-  from the network unless someone runs `weft accept` on them, since their answers to the Internet
+  from the network unless someone runs `peerlark accept` on them, since their answers to the Internet
   would go into the tunnel.
 
 How it works differs: on Linux, the route is in a routing table of its own (30565), which
 two policy rules for each family lead to (priorities 30564 and 30565, see `ip rule`), except for
-sockets with Weft's mark (`0x77650000`). With the sandbox, that needs
-`CAP_NET_RAW` (which root and Docker containers have, and Weft's systemd unit gives it), without which there's no default route. This needs loose reverse path filtering, or none: with
+sockets with Peerlark's mark (`0x77650000`). With the sandbox, that needs
+`CAP_NET_RAW` (which root and Docker containers have, and Peerlark's systemd unit gives it), without which there's no default route. This needs loose reverse path filtering, or none: with
 the strict one (`net.ipv4.conf.*.rp_filter = 1`, the default on RHEL), the kernel drops the peers'
-packets, and Weft leaves the route out and says so; `sysctl -w net.ipv4.conf.all.rp_filter=2`
+packets, and Peerlark leaves the route out and says so; `sysctl -w net.ipv4.conf.all.rp_filter=2`
 changes that. On macOS and Windows, two routes to half the addresses each (`0.0.0.0/1` and
-`128.0.0.0/1`) come before the system's own default route, and Weft's sockets are bound to the
+`128.0.0.0/1`) come before the system's own default route, and Peerlark's sockets are bound to the
 interface with that one (on macOS, which gets a default route just for such sockets). So peers that are only reachable through another interface, e.g. in a
 second local network, are only reached through a relay meanwhile, and `dns_servers` on this
 computer itself (`127.0.0.1`) can't be asked.
@@ -1172,7 +1172,7 @@ computer itself (`127.0.0.1`) can't be asked.
 
 The overlay has no multicast or broadcast, but segments carry what applications need for
 discovery. A segment is a group of at most 32 nodes whose certificates list it
-(`weft sign --segments friends,printer`, at most 4 per certificate). Each node says which
+(`peerlark sign --segments friends,printer`, at most 4 per certificate). Each node says which
 multicast and broadcast destinations belong to which of its segments; packets to them go to
 every other member of the segment, and are accepted from them:
 
@@ -1193,7 +1193,7 @@ forward = ["224.0.0.251:5353"]
 
 Segments need lighthouses: the nodes report to them (`report_interval`), and learn the other
 members from them with every Report, so a node that joins learns about the others right away,
-and they learn about it with their next Report. Weft builds tunnels to the members when an
+and they learn about it with their next Report. Peerlark builds tunnels to the members when an
 application first sends to the segment. A node accepts a segment's destinations only from the
 members of segments that forward them in its own configuration: LocalSend announcements from
 the printer's segment don't reach it above.
@@ -1204,7 +1204,7 @@ group. If more than 32 nodes of a segment are online at a time, the lighthouses 
 the newest certificates, and log a warning.
 
 An enrollment server can put a device into segments and say what they carry; the device then takes
-part in what its user accepted (`weft accept`, see "Segments" in [enrollment.md](enrollment.md)).
+part in what its user accepted (`peerlark accept`, see "Segments" in [enrollment.md](enrollment.md)).
 What it accepted needs no inbound rule. A `[segments.<name>]` in the configuration replaces the
 server's for that segment, and does need one.
 
@@ -1231,19 +1231,19 @@ All rules allow traffic; there are no deny rules.
   another peer could otherwise lower the MTU toward that peer, or break its UDP connections.
   Fragments after the first have no ports to match, and are useless without the first one, which
   the rules check like any packet: the operating system only reassembles fragments from the same
-  source with the same ID, and Weft drops fragments that could change the TCP header the rules
+  source with the same ID, and Peerlark drops fragments that could change the TCP header the rules
   saw: a first TCP fragment without the whole header, and later fragments that start within the
   first 20 bytes, of whatever protocol they say they are, since the system may go by the first
   fragment's (RFC 1858; no honest sender fragments that way). What a peer can do is send fragments that never complete:
   they take some of the operating system's reassembly memory until they time out (Linux:
   4 MiB at most, 30 s), which delays fragmented packets from other peers, as any sender of
-  fragments can. Weft doesn't track fragments itself, since its workers may see the fragments of
+  fragments can. Peerlark doesn't track fragments itself, since its workers may see the fragments of
   one packet out of order.
 - Replies are tracked per connection, up to 65,536 connections. Connections a peer opens count
   against a limit of 4096 per peer, so that a single peer can't use up the table for everyone
   else; connections this node opens don't. When the table is full, packets of new connections
   that need tracking are dropped (or rejected, see `inbound_action` and `outbound_action`), and
-  Weft logs a warning naming the peer.
+  Peerlark logs a warning naming the peer.
 - Connections are forgotten when the side that opened them sends nothing for a while. TCP: 10
   minutes while open, 2 minutes once one side closed it, 1 minute while unanswered, and 10
   seconds after both sides closed it or either reset it. UDP: 3 minutes, but 30 seconds for a
@@ -1264,7 +1264,7 @@ some groups and some prefixes, write two rules.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `allow_icmp` | `true` | ICMP (pings) from every peer to this node's own addresses, as an `[[inbound]]` rule with `proto = "icmp"` after the configured ones (`weft status firewall` lists it as such). Networks the node serves still need rules of their own |
+| `allow_icmp` | `true` | ICMP (pings) from every peer to this node's own addresses, as an `[[inbound]]` rule with `proto = "icmp"` after the configured ones (`peerlark status firewall` lists it as such). Networks the node serves still need rules of their own |
 | `inbound_action` | `"reject"` | What happens to inbound packets no rule allows: `"reject"` to answer with an ICMPv6 Destination Unreachable (administratively prohibited), or `"drop"` to drop them silently |
 | `outbound_action` | `"reject"` | The same for outbound packets |
 
@@ -1287,9 +1287,9 @@ connections.
 
 ## Reloading
 
-On `SIGHUP` (Linux, macOS and FreeBSD), or with `weft reload` (also on Windows, see "Local API" below),
-Weft reads the configuration and its files again. If anything is wrong, it logs the error and
-keeps running with the old configuration; `weft reload` also prints the error, and fails.
+On `SIGHUP` (Linux, macOS and FreeBSD), or with `peerlark reload` (also on Windows, see "Local API" below),
+Peerlark reads the configuration and its files again. If anything is wrong, it logs the error and
+keeps running with the old configuration; `peerlark reload` also prints the error, and fails.
 Otherwise:
 
 - New firewall rules apply to existing tunnels right away. Established connections keep working,
@@ -1318,34 +1318,34 @@ Otherwise:
   accepts nor uses itself anymore, and one with a cipher that isn't in `aeads` anymore. The next
   packet sets up a new tunnel, if the peer can meet the new settings.
 
-These need a restart, and keep their old values until then (Weft logs a warning): `listen`,
+These need a restart, and keep their old values until then (Peerlark logs a warning): `listen`,
 `tun_name`, `threads`, `udp_sockets`, `tun_queues`, `lock_memory`, `sandbox`,
 `windows_firewall_bypass`, `windows_network_category`, `local_api` and `dns_servers`. A new certificate with other addresses is rejected;
 changing them needs a restart, too.
 
 ### Local API
 
-`weft reload` asks the running node to reload through its local API: a Unix socket,
+`peerlark reload` asks the running node to reload through its local API: a Unix socket,
 `/run/weft/weft.sock` by default (`/var/run/weft/weft.sock` on macOS and FreeBSD), or on Windows the named
-pipe `\\.\pipe\weft`; the `local_api` setting changes it. `weft reload --network <name>` and
-`weft reload --config <file>` find it in the node's configuration file, `weft reload --local-api
-<name>` takes it directly, and plain `weft reload` talks to the one node running (on Linux, macOS
+pipe `\\.\pipe\weft`; the `local_api` setting changes it. `peerlark reload --network <name>` and
+`peerlark reload --config <file>` find it in the node's configuration file, `peerlark reload --local-api
+<name>` takes it directly, and plain `peerlark reload` talks to the one node running (on Linux, macOS
 and FreeBSD: the one socket in the default's directory that takes connections), else uses the
-default. In the Docker image: `docker exec <container> /weft reload`.
+default. In the Docker image: `docker exec <container> /peerlark reload`.
 
-Only root can use it. Weft creates the socket's directory with mode 700 if it doesn't exist (an
-existing one must belong to root and be writable only by it; Weft warns if a directory above
+Only root can use it. Peerlark creates the socket's directory with mode 700 if it doesn't exist (an
+existing one must belong to root and be writable only by it; Peerlark warns if a directory above
 it isn't root's or is writable by others, unless sticky like `/tmp`: someone else could replace
 the directory), gives the
-socket mode 600, and turns away clients that don't run as root (or as the user Weft runs as). On
-Windows, only SYSTEM and Administrators can open the pipe, so `weft reload` needs an elevated
-prompt there, no other program can take the pipe's name while Weft runs, and `weft reload` (and
+socket mode 600, and turns away clients that don't run as root (or as the user Peerlark runs as). On
+Windows, only SYSTEM and Administrators can open the pipe, so `peerlark reload` needs an elevated
+prompt there, no other program can take the pipe's name while Peerlark runs, and `peerlark reload` (and
 the other commands) refuse a pipe of that name that isn't owned by SYSTEM or Administrators: one
-another program created while Weft wasn't running.
+another program created while Peerlark wasn't running.
 
 Each node on a machine needs its own `local_api`, e.g. `local_api = "/run/weft/home.sock"` for
-`weft@home` and `/run/weft/work.sock` for `weft@work` (`weft enroll` sets them so): a node
-doesn't start if another one listens on its `local_api` already. The socket stays behind when Weft stops, and the next start
+`weft@home` and `/run/weft/work.sock` for `weft@work` (`peerlark enroll` sets them so): a node
+doesn't start if another one listens on its `local_api` already. The socket stays behind when Peerlark stops, and the next start
 replaces it.
 
 Each connection carries one request, and each way it's a line of JSON: the client sends
@@ -1355,13 +1355,13 @@ Fields a side doesn't know are ignored, so other tools can use it, too, e.g.
 
 ### Status
 
-`weft status` shows the running node (its certificate, uptime and roles) and a line per peer:
+`peerlark status` shows the running node (its certificate, uptime and roles) and a line per peer:
 every peer with a tunnel or a handshake running, and our lighthouses and relays even without
-one. It takes `--network`, `--config` and `--local-api` like `weft reload`.
+one. It takes `--network`, `--config` and `--local-api` like `peerlark reload`.
 
 ```
-$ weft status
-weft 0.1.6, up 2h 3m
+$ peerlark status
+peerlark 0.1.6, up 2h 3m
 node:        a (fd00::1/64)
 groups:      test
 certificate: e14a92f8435105e56829a0b6933f9a4523138469a923f5ac8bec600e2357db86
@@ -1392,9 +1392,9 @@ A peer is `up` with at least one tunnel, `connecting` while a handshake runs, `u
 after the last attempt failed, and `down` otherwise. `PATH` is where we send its packets: its
 address, or `relay <address>`. `RECEIVED` and `SENT` count since the peer's tunnels came up
 (rekeys don't reset them); the `traffic` line counts since the node started. Both count the
-tunnels' datagrams without UDP and IP headers, but with Weft's own header, padding and
+tunnels' datagrams without UDP and IP headers, but with Peerlark's own header, padding and
 authentication tag, and keepalives and control messages: a bit more than the packets inside.
-A relay's line includes what it relays for us. `weft status peer <name or address>` shows
+A relay's line includes what it relays for us. `peerlark status peer <name or address>` shows
 everything about one peer: its certificate, the addresses it was last known at, path MTU, KEM
 suite, AEAD, whether the tunnel uses the PSK, who started the last handshake, packets and
 bytes each way, with how long ago the last one came and went, and the packets the firewall
@@ -1403,12 +1403,12 @@ dropped each way (if any).
 An enrolled node's overview also shows its enrollment server, and the notices in its bundle
 (messages from the server, e.g. that a new device joined the user's account), with their times.
 
-`weft status --watch` shows the overview every 2 seconds (`--watch 5`: every 5), with what the
+`peerlark status --watch` shows the overview every 2 seconds (`--watch 5`: every 5), with what the
 node and each peer received and sent per second since the one before (`RX/S`, `TX/S`, in bits
-per second). The rates come from the counts above: `weft` asks the node every time and
+per second). The rates come from the counts above: `peerlark` asks the node every time and
 compares.
 
-`weft status counters` lists the node's counters that aren't 0: on the way in (`receive`, from
+`peerlark status counters` lists the node's counters that aren't 0: on the way in (`receive`, from
 UDP to TUN) and out (`send`, from TUN to UDP), mostly packets dropped and why (`firewall`,
 `auth_failed`, `replayed`, `no_space`, ...), the UDP and TUN devices' failed writes,
 conntrack's entries and the packets dropped because it was full, and handshakes: started,
@@ -1419,7 +1419,7 @@ from link-local addresses or to multicast addresses (`bad_source`, `not_unicast`
 there, since no peer would take them anyway. The counters count since the node started; the
 workers publish theirs after every batch of packets.
 
-`weft status firewall` shows each rule with the packets and bytes (of the IP packets) it let
+`peerlark status firewall` shows each rule with the packets and bytes (of the IP packets) it let
 through, and the replies to the connections it allowed, which conntrack lets through the other
 way. Each packet counts for the first rule that allows it. What needs no rule has a line of its
 own: everything outbound while there are no outbound rules (and the replies), ICMP errors about
@@ -1429,7 +1429,7 @@ connection's next packet in its own direction finds its rule again. Below each d
 packets no rule allowed since the node started (and how many of them were answered, with
 `inbound_action` or `outbound_action = "reject"`).
 
-`weft status conntrack <name or address>` lists the connections with one peer that conntrack
+`peerlark status conntrack <name or address>` lists the connections with one peer that conntrack
 tracks: protocol, both ends (ICMP echo with its identifier), who opened it, what it has seen
 (`unanswered`, `answered`, `stream`, `established`, `closing`, `closed`, `reset`), how long
 since its last packet in the opening direction, when it's forgotten without another, and the
@@ -1438,21 +1438,21 @@ reload). Only connections whose replies the rules wouldn't let through anyway ar
 no outbound rules, say, the peer's connections to us aren't. There's no listing of the whole
 table, which can be large.
 
-On a lighthouse, `weft status hostmap` shows every node's latest report: the addresses the
+On a lighthouse, `peerlark status hostmap` shows every node's latest report: the addresses the
 lighthouse answers queries with (where the node's tunnel is, what it reported, and `[hosts]`),
-its relays, and when the report expires. On a relay, `weft status relay` shows the nodes
+its relays, and when the report expires. On a relay, `peerlark status relay` shows the nodes
 registered with it, when they last did, the connections through it (who sent to whom, and how
 long ago), and the datagrams it forwarded and dropped. Both have requests of their own
 (`{"command":"hostmap"}`, `{"command":"relay"}`), since a large network makes them long.
 
-With `[dns] resolver`, `weft status dns` shows the resolver's zones (the bundle's accepted ones included), with
+With `[dns] resolver`, `peerlark status dns` shows the resolver's zones (the bundle's accepted ones included), with
 their servers (`(overlay)` for those asked through the overlay) and `fallback`,
 and its counters: `queries`, answered by a zone's server
 (`zone_answers`) or the underlying network's resolvers (`upstream_answers`, fallbacks included),
 or with SERVFAIL (`servfail`); zones' servers' replies that passed a query on to the next
 (`passed_on`: REFUSED, SERVFAIL, a referral), servers that stayed silent or failed (`silent`),
 and queries that fell back to the underlying network's resolvers (`fallbacks`). In the apps, the
-connected profile's details show the same. `weft status` lists all of the bundle's zones, used,
+connected profile's details show the same. `peerlark status` lists all of the bundle's zones, used,
 rejected, not decided on yet, or left out (with the reason).
 
 `--json` prints the node's answer (the local API's `{"command":"status"}`) instead. Its fields
@@ -1460,7 +1460,7 @@ aren't stable yet: they may still change between releases.
 
 ## Logs
 
-Weft logs to stderr, one line per event: a timestamp (UTC), the level, the message, and fields as
+Peerlark logs to stderr, one line per event: a timestamp (UTC), the level, the message, and fields as
 `key=value` (quoted if needed), in the style of logfmt:
 
 ```
@@ -1481,7 +1481,7 @@ ones. `log_level` takes effect on reload, too.
 
 ## Stopping
 
-On `SIGTERM` or `SIGINT`, Weft tells every peer it has a tunnel to that the tunnel is closed, then
+On `SIGTERM` or `SIGINT`, Peerlark tells every peer it has a tunnel to that the tunnel is closed, then
 exits (after at most a second, even if that doesn't finish). So peers start a new handshake with
 the next packet instead of sending into the old tunnel for 15 s, which matters most for restarts;
 lighthouses and relays forget the node right away.
@@ -1492,7 +1492,7 @@ lighthouses and relays forget the node right away.
   lighthouse sees the NAT's address, and hole punching gets peers through.
 - With a port forwarding, set `advertise` to the forwarded address.
 - In a container, prefer the host's network (`--network host`). When publishing a port instead,
-  publish the same port Weft listens on inside the container, e.g. `-p 4242:4242/udp`: the
+  publish the same port Peerlark listens on inside the container, e.g. `-p 4242:4242/udp`: the
   container's outgoing packets keep their source port, and with a different published port, peers
   would see the node at a different port than the one that is published.
 - Behind NATs that choose a new port for every destination ("symmetric" NATs, common in mobile

@@ -113,7 +113,7 @@ fn takes_net_raw() -> bool {
 /// it couldn't mark its connections.
 pub fn missing_capability() -> Option<String> {
     mark_capability().is_none().then(|| {
-        "Weft needs CAP_NET_RAW for it, to keep its own connections out of the tunnel (with \
+        "Peerlark needs CAP_NET_RAW for it, to keep its own connections out of the tunnel (with \
          systemd, in CapabilityBoundingSet= and AmbientCapabilities=)"
             .into()
     })

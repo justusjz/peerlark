@@ -872,7 +872,7 @@ impl Config {
         }
         if !self.dns.forward.is_empty() && !self.dns.resolver {
             return Err(
-                "[[dns.forward]] needs Weft's resolver: set resolver = true in [dns]".into(),
+                "[[dns.forward]] needs Peerlark's resolver: set resolver = true in [dns]".into(),
             );
         }
         if let Some(serve) = &self.dns.serve {
@@ -1373,12 +1373,12 @@ impl Config {
             } else if undecided_machine && route.prefix.len() == 0 {
                 Some(
                     "all of this machine's traffic would go through the network, and it couldn't \
-                     be reached from the Internet anymore; weft accept uses it anyway",
+                     be reached from the Internet anymore; peerlark accept uses it anyway",
                 )
             } else if undecided_machine && underlay.iter().any(|&a| route.prefix.contains(a)) {
                 Some(
                     "the enrollment server, a lighthouse or a relay is in it, which this device \
-                     would lose; weft accept uses it anyway",
+                     would lose; peerlark accept uses it anyway",
                 )
             } else {
                 None
@@ -2223,7 +2223,7 @@ ca = ["ca.crt"]
             ))
         };
         parse("tun_name = \"weft0\"").unwrap();
-        parse("tun_name = \"Weft VPN\"").unwrap();
+        parse("tun_name = \"Peerlark VPN\"").unwrap();
         for name in ["", "-weft", "a/b", "a\\\\b", "a\\nb"] {
             let e = parse(&format!("tun_name = \"{name}\"")).unwrap_err();
             assert!(e.contains("is not a device's name"), "{e}");

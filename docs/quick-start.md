@@ -1,6 +1,6 @@
 # Quick Start
 
-This sets up a network with Weft's enrollment server, in Docker: the server holds the network's
+This sets up a network with Peerlark's enrollment server, in Docker: the server holds the network's
 CA, signs the devices' certificates, and runs the network's lighthouse (and relay). You set the
 network up and invite devices in its web interface; each device enrolls with an invite, and
 keeps its certificate up to date by itself. Caddy, in front of the server, gets a TLS
@@ -46,7 +46,7 @@ all of them.
 The compose file gives its network IPv6 (`enable_ipv6`), which needs Docker 27 or later. Without
 it, Docker hands the lighthouse packets that come over IPv6 through a proxy process, and the
 lighthouse sees the proxy's address instead of the device's: devices then can't connect to each
-other directly, only through the relay. `weft status` on a device shows what the lighthouse sees
+other directly, only through the relay. `peerlark status` on a device shows what the lighthouse sees
 (`seen as`): its public address, not one of Docker's (`172.x.x.x`).
 
 ### Into an Existing Compose File
@@ -88,7 +88,7 @@ Open the link (`https://weft.your-domain.org/admin/login#...`) within 15 minutes
 "Sign in". If it ran out, make another one, with your name for the audit log:
 
 ```
-docker compose exec weft /weft-server login --name alice
+docker compose exec weft /peerlark-server login --name alice
 ```
 
 The first page asks for:
@@ -105,11 +105,11 @@ In the web interface, "Invite" makes an invite for one device: its name, its gro
 rules, e.g. `admins`), and how long the invite is valid. Give the invite to whoever sets the device
 up; it's valid once.
 
-On a Linux, macOS, Windows or FreeBSD device, install Weft (see the
+On a Linux, macOS, Windows or FreeBSD device, install Peerlark (see the
 [releases](https://github.com/justusjz/weft/releases)), and enroll, as root:
 
 ```
-weft enroll
+peerlark enroll
 ```
 
 It asks for the invite, shows the server and the CA, makes the device's key, and gets its
@@ -125,7 +125,7 @@ port = 22
 groups = ["admins"]
 ```
 
-Then start it, with systemd: `systemctl enable --now weft@home` (elsewhere `weft run --network
+Then start it, with systemd: `systemctl enable --now weft@home` (elsewhere `peerlark run --network
 home`; see [configuration.md](configuration.md) for the settings, the firewall rules in
 particular).
 

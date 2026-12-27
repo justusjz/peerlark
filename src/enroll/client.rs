@@ -61,7 +61,7 @@ impl std::fmt::Display for Error {
             Error::Bundle(BundleError::PublicNetwork) => f.write_str(
                 "the certificate's networks aren't all private (unique local IPv6, private or \
                  shared IPv4), so other traffic would go into the tunnel; enrolling needs your \
-                 permission for that (weft enroll --allow-public-networks)",
+                 permission for that (peerlark enroll --allow-public-networks)",
             ),
             Error::Bundle(BundleError::OtherNetworks) => f.write_str(
                 "the server sent a certificate with other networks than this device's; to \

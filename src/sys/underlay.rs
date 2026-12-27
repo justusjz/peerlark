@@ -138,7 +138,7 @@ fn apply(socket: &SockRef, kind: Kind, underlay: Underlay) {
         crate::limited!(
             log::Level::Warn,
             error:% = e;
-            "can't keep a socket of Weft's own out of the tunnel"
+            "can't keep a socket of Peerlark's own out of the tunnel"
         );
     }
 }

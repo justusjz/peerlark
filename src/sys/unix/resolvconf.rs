@@ -222,7 +222,7 @@ impl Resolvconf {
         if self.records().iter().any(|(name, _)| name == record) {
             return Err(result
                 .err()
-                .unwrap_or_else(|| io::Error::other("resolvconf keeps Weft's DNS servers")));
+                .unwrap_or_else(|| io::Error::other("resolvconf keeps Peerlark's DNS servers")));
         }
         Ok(())
     }

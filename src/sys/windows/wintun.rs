@@ -383,7 +383,7 @@ fn not_ours(path: &Path) -> io::Error {
         io::ErrorKind::PermissionDenied,
         format!(
             "{} must be owned by Administrators or SYSTEM, and not be a junction or link \
-             (Weft creates it): remove it",
+             (Peerlark creates it): remove it",
             path.display()
         ),
     )

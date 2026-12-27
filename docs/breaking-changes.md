@@ -2,7 +2,7 @@
 
 Changes that would break existing setups wait for a breaking release, and are collected here until
 then. Between breaking releases, fixes stay compatible: a setup that works keeps working, and where
-a stricter rule would refuse it, Weft warns instead (or, where only a malicious server is the
+a stricter rule would refuse it, Peerlark warns instead (or, where only a malicious server is the
 problem, doesn't). Wire-visible defaults only change in a breaking release too, after versions
 that support the new value have been out long enough for a rolling upgrade (see "Algorithms" in
 [the wire format](wire-format.md)).
@@ -11,13 +11,13 @@ An entry leaves this list when a release makes the change; the release notes say
 
 ## Stricter Checks
 
-- **Exposed key files stop the start.** Today Weft warns when a key or PSK file (or a
+- **Exposed key files stop the start.** Today Peerlark warns when a key or PSK file (or a
   configuration file holding one inline) can be read or written by others, or belongs to another
   user. It would refuse to start instead, as SSH does with private keys.
-- **A replaceable local API socket stops the start.** Today Weft warns when a directory above
+- **A replaceable local API socket stops the start.** Today Peerlark warns when a directory above
   `local_api`'s socket isn't root's or can be written by others (and isn't sticky like `/tmp`).
   Someone who can replace that directory can take the commands meant for the node, such as
-  `weft reload`, which run as root. Weft would refuse to start instead. The socket's own directory
+  `peerlark reload`, which run as root. Peerlark would refuse to start instead. The socket's own directory
   is already checked strictly.
 - **Enrollment bundles carry only `wss://` URLs.** A device takes the WebSocket URLs of its
   network's hosts from the enrollment server. With a `ws://` URL, a compromised server can make
@@ -27,7 +27,7 @@ An entry leaves this list when a release makes the change; the release notes say
   valid TLS certificate for its name. Devices would treat a bundle with a `ws://` URL as
   malformed, and the reference server would refuse to start with one. `ws://` in a node's own
   configuration stays allowed.
-- **Enrolled networks are private (planned for 0.4.0).** `weft enroll --allow-public-networks`
+- **Enrolled networks are private (planned for 0.4.0).** `peerlark enroll --allow-public-networks`
   goes away: a certificate's networks are the overlay's own subnets, and a network that numbers
   them from public addresses can use unique local IPv6 and private IPv4 like everyone else.
   Devices would refuse certificates with public networks, and the reference server would refuse
@@ -72,7 +72,7 @@ An entry leaves this list when a release makes the change; the release notes say
 
 ## Files
 
-- **Networks' configurations only in `/var/lib/weft/<name>`.** Today `weft run --network home`
+- **Networks' configurations only in `/var/lib/weft/<name>`.** Today `peerlark run --network home`
   (and `weft@home`) also finds a configuration made by hand in `/etc/weft/home/config.toml`, as
   before networks had directories of their own. That lookup would go: a network's configuration
   is in its directory, next to its enrollment, and only there (`--config` still runs any file).

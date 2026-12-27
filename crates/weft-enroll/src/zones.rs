@@ -161,7 +161,7 @@ pub fn validate(forwards: &[Forward], resolvers: &[IpAddr]) -> Result<(), String
                 return Err(format!("server {server} is listed twice"));
             }
             if resolvers.contains(server) {
-                return Err(format!("server {server} is Weft's own resolver"));
+                return Err(format!("server {server} is Peerlark's own resolver"));
             }
         }
     }

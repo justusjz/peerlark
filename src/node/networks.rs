@@ -215,7 +215,7 @@ pub fn config_text(name: &str, network: &str, port: u16) -> String {
     let start = if cfg!(target_os = "linux") {
         format!("systemctl enable --now weft@{name}")
     } else {
-        format!("weft run --network {name}")
+        format!("peerlark run --network {name}")
     };
     // the network's name is the server's: kept out of the TOML
     let network: String = network
@@ -224,11 +224,11 @@ pub fn config_text(name: &str, network: &str, port: u16) -> String {
         .collect();
     // literal strings: Windows paths have backslashes, and names none of '
     format!(
-        "# The network {network:?}, joined with `weft enroll`. Start it with\n\
+        "# The network {network:?}, joined with `peerlark enroll`. Start it with\n\
          #\n\
          #   {start}\n\
          #\n\
-         # and after changes here, `weft reload --network {name}`. All settings:\n\
+         # and after changes here, `peerlark reload --network {name}`. All settings:\n\
          # https://github.com/justusjz/weft/blob/main/docs/configuration.md\n\
          \n\
          listen = '[::]:{port}'\n\
@@ -339,7 +339,7 @@ mod tests {
         assert_eq!(config.listen.port(), 4243);
         assert_eq!(config.enrollment.as_deref(), Some(dir("home").as_path()));
         assert_eq!(config.local_api, local_api("home"));
-        assert!(text.contains("weft@home") || text.contains("weft run --network home"));
+        assert!(text.contains("weft@home") || text.contains("peerlark run --network home"));
         // the examples are valid, too
         let examples: String = text
             .lines()

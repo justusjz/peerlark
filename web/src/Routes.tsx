@@ -115,8 +115,8 @@ export default function RoutesPage() {
         server's lighthouse or the machine is their gateway. It connects to them itself, through
         a proxy of its own, so it needs no IP forwarding, and they see its address.
         Devices get the routes their groups allow with their next bundle (at once with{" "}
-        <code>weft refresh</code>, or "Check for updates" in the app), and use one once its
-        user accepted it (on desktop with <code>weft accept</code>); machines use them right away.
+        <code>peerlark refresh</code>, or "Check for updates" in the app), and use one once its
+        user accepted it (on desktop with <code>peerlark accept</code>); machines use them right away.
       </p>
       <Show when={status() && status()!.lighthouse === null}>
         <p class="notice error">

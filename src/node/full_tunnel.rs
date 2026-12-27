@@ -92,7 +92,7 @@ impl FullTunnel {
                 });
                 log::info!(
                     families = families.collect::<Vec<_>>().join(",").as_str();
-                    "the default route goes through the network: all traffic but Weft's own and \
+                    "the default route goes through the network: all traffic but Peerlark's own and \
                      that to local networks"
                 );
             }
@@ -143,7 +143,7 @@ impl FullTunnel {
         if underlay == self.underlay {
             return Ok(());
         }
-        log::debug!(underlay:? = underlay; "Weft's own packets go through these interfaces");
+        log::debug!(underlay:? = underlay; "Peerlark's own packets go through these interfaces");
         underlay::set(underlay);
         tell(underlay)?;
         self.underlay = underlay;
@@ -168,7 +168,7 @@ fn add_error(e: io::Error) -> io::Error {
     match e.kind() {
         io::ErrorKind::AlreadyExists => context(
             "the default route can't go through this network, since it already goes through \
-             another one on this machine: only one at a time can have it (weft reject)",
+             another one on this machine: only one at a time can have it (peerlark reject)",
             e,
         ),
         _ => context("can't set the default route", e),

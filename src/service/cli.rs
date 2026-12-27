@@ -98,7 +98,7 @@ fn named(user: Option<String>) -> io::Result<String> {
     let user = user
         .or_else(|| std::env::var("SUDO_UID").ok())
         .or_else(|| std::env::var("PKEXEC_UID").ok())
-        .ok_or_else(|| io::Error::other("which user? weft service allow <user>"))?;
+        .ok_or_else(|| io::Error::other("which user? peerlark service allow <user>"))?;
     user_id(&user)
 }
 

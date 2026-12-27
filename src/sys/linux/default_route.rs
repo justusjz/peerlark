@@ -40,7 +40,7 @@ pub fn check() -> Result<(), String> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|_| format!("interface {index}"));
     Err(format!(
-        "the kernel would drop the replies of Weft's peers, since it only takes packets where it \
+        "the kernel would drop the replies of Peerlark's peers, since it only takes packets where it \
          would send the answer (strict reverse path filtering, on {name}). Loose filtering \
          works: sysctl -w net.ipv4.conf.all.rp_filter=2"
     ))

@@ -149,7 +149,7 @@ export default function SignInPage() {
                     {(link) => (
                       <div class="qr-box">
                         <Qr text={link()} label="QR code of the invite for everyone" />
-                        <small>Scan it with the phone's camera: it opens the Weft app.</small>
+                        <small>Scan it with the phone's camera: it opens the Peerlark app.</small>
                       </div>
                     )}
                   </Show>

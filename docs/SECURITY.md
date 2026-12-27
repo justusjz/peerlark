@@ -1,6 +1,6 @@
 # Security Policy
 
-Weft is young: it hasn't had an independent security review yet. Its handshake is proven secure in
+Peerlark is young: it hasn't had an independent security review yet. Its handshake is proven secure in
 a symbolic Tamarin model
 ([verification/weft.spthy](https://github.com/justusjz/weft/blob/main/verification/weft.spthy)),
 the code that handles what peers send is fuzzed, and it has been through several security reviews
@@ -25,10 +25,10 @@ date together.
 
 ## Supported versions
 
-Until Weft reaches 1.0, only the latest commit on `main` receives security fixes.
+Until Peerlark reaches 1.0, only the latest commit on `main` receives security fixes.
 
 ## Sending fixes upstream
 
-If you run Weft, perhaps with your own changes, and fix a security problem in it, please send
-the fix back, even if you can't share the rest of your changes. Every Weft network benefits
+If you run Peerlark, perhaps with your own changes, and fix a security problem in it, please send
+the fix back, even if you can't share the rest of your changes. Every Peerlark network benefits
 from it. Use a private report for the fix, then it can be released together with an advisory.

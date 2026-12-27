@@ -363,7 +363,7 @@ impl Lighthouse {
         };
         let text = toml::to_string(&config).map_err(io::Error::other)?;
         Ok(format!(
-            "# Written by the enrollment server (weft-server run): changes are overwritten.\n{text}"
+            "# Written by the enrollment server (peerlark-server run): changes are overwritten.\n{text}"
         ))
     }
 

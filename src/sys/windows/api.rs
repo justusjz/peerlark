@@ -380,7 +380,7 @@ impl Client {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         format!(
-                            "{name}: not Weft's local API (owned by neither SYSTEM nor \
+                            "{name}: not Peerlark's local API (owned by neither SYSTEM nor \
                              Administrators): another program has taken its name"
                         ),
                     ));

@@ -148,7 +148,7 @@ impl Channel {
             if raw.is_null() || unsafe { GetFileType(raw as HANDLE) } != FILE_TYPE_PIPE {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "the node mode is only for Weft itself to start",
+                    "the node mode is only for Peerlark itself to start",
                 ));
             }
             Ok(File::from(handle.try_clone_to_owned()?))

@@ -56,9 +56,9 @@ function SignedOut(props: { done: () => void }) {
         </Show>
       </Show>
       <p>
-        Or run <code>weft-server login --name &lt;your name&gt;</code> on the server, and open the
+        Or run <code>peerlark-server login --name &lt;your name&gt;</code> on the server, and open the
         link it prints. In Docker:{" "}
-        <code>docker compose exec weft /weft-server login --name &lt;your name&gt;</code>
+        <code>docker compose exec weft /peerlark-server login --name &lt;your name&gt;</code>
       </p>
     </main>
   );
@@ -98,7 +98,7 @@ export default function App() {
         {(s) => (
           <>
             <header>
-              <span class="brand">Weft</span>
+              <span class="brand">Peerlark</span>
               <nav>
                 <a
                   href="/admin/"

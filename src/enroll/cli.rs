@@ -46,7 +46,7 @@ pub struct EnrollArgs {
     /// The network's name on this device (lowercase letters, digits, - and
     /// _): its directory is /var/lib/weft/<name> (on Windows in
     /// C:\ProgramData\weft), with the key, the bundle and a config.toml,
-    /// and it runs with `weft run --network <name>` (`weft@<name>`).
+    /// and it runs with `peerlark run --network <name>` (`weft@<name>`).
     /// Default: asked for, suggested from the network's own name
     #[arg(long, conflicts_with = "state")]
     network: Option<String>,
@@ -63,7 +63,7 @@ pub struct EnrollArgs {
     algorithm: u16,
     /// Don't ask before enrolling, and accept the private routes and DNS
     /// zones the network offers, and what the device's segments carry (see
-    /// weft accept). For a machine's invite, --machine too
+    /// peerlark accept). For a machine's invite, --machine too
     #[arg(long)]
     yes: bool,
     /// Enroll as a machine: the enrollment server manages this device's
@@ -130,7 +130,7 @@ fn check_network(name: &str) -> io::Result<()> {
     if name == "weft" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "network \"weft\": taken by Weft's own configuration, choose another name",
+            "network \"weft\": taken by Peerlark's own configuration, choose another name",
         ));
     }
     if networks::exists(name) || state::exists(&networks::dir(name)) {
@@ -189,7 +189,7 @@ fn host(url: &str) -> &str {
     rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }
 
-/// `weft reauth`: sign in again, for the running enrolled node behind the
+/// `peerlark reauth`: sign in again, for the running enrolled node behind the
 /// local API `api`, which talks to the server. The sign-in page must be on
 /// `server` if given (the bundle's in that state directory): the node,
 /// which says where it is, may be compromised, and would send the user to
@@ -378,7 +378,7 @@ pub fn enroll(args: EnrollArgs) -> io::Result<()> {
                     if cfg!(target_os = "linux") {
                         format!("systemctl enable --now weft@{name}")
                     } else {
-                        format!("weft run --network {name}")
+                        format!("peerlark run --network {name}")
                     }
                 );
                 return Ok(());
@@ -483,7 +483,7 @@ fn first_zones(
         safe_println!("  {zone} via {}{note}", servers.join(", "));
     }
     if !yes && !io::stdin().is_terminal() {
-        safe_println!("Not decided: weft accept or weft reject, once the network runs.");
+        safe_println!("Not decided: peerlark accept or peerlark reject, once the network runs.");
         return Ok(decisions);
     }
     let accept = yes || {
@@ -501,12 +501,12 @@ fn first_zones(
         }
     }
     match (accept, waiting) {
-        (true, false) => safe_println!("Accepted; weft reject undoes that."),
+        (true, false) => safe_println!("Accepted; peerlark reject undoes that."),
         (true, true) => safe_println!(
-            "Accepted the private ones; the public ones wait: weft accept <zone>, once the \
+            "Accepted the private ones; the public ones wait: peerlark accept <zone>, once the \
              network runs."
         ),
-        (false, _) => safe_println!("Rejected; weft accept undoes that."),
+        (false, _) => safe_println!("Rejected; peerlark accept undoes that."),
     }
     Ok(Some(decisions))
 }
@@ -539,7 +539,7 @@ fn first_segments(
         safe_println!("  {}: UDP to {}", for_terminal(&c.segment), c.destination);
     }
     if !yes && !io::stdin().is_terminal() {
-        safe_println!("Not decided: weft accept or weft reject, once the network runs.");
+        safe_println!("Not decided: peerlark accept or peerlark reject, once the network runs.");
         return Ok(decisions);
     }
     let accept = yes || {
@@ -551,8 +551,8 @@ fn first_segments(
         decisions.decide_carried(c, accept);
     }
     match accept {
-        true => safe_println!("Accepted; weft reject undoes that. {FIREWALL_NOTE}"),
-        false => safe_println!("Rejected; weft accept undoes that."),
+        true => safe_println!("Accepted; peerlark reject undoes that. {FIREWALL_NOTE}"),
+        false => safe_println!("Rejected; peerlark accept undoes that."),
     }
     Ok(Some(decisions))
 }
@@ -563,7 +563,7 @@ const FIREWALL_NOTE: &str = "The firewall lets these destinations in from the se
 /// The routes the network offers at enrollment (see `decide`):
 /// shown, and accepted or rejected together, as the user answers (all
 /// accepted with `yes`). None without routes; without a terminal, they
-/// wait for `weft accept`.
+/// wait for `peerlark accept`.
 fn first_routes(
     network: &crate::enroll::message::Network,
     yes: bool,
@@ -597,15 +597,15 @@ fn first_routes(
         }
         match waiting {
             true => safe_println!(
-                "Accepted the private ones; the public ones wait: weft accept <prefix>, once the \
+                "Accepted the private ones; the public ones wait: peerlark accept <prefix>, once the \
                  network runs."
             ),
-            false => safe_println!("Accepted; weft reject undoes that."),
+            false => safe_println!("Accepted; peerlark reject undoes that."),
         }
         return Ok(Some(decisions));
     }
     if !io::stdin().is_terminal() {
-        safe_println!("Not decided: weft accept or weft reject, once the network runs.");
+        safe_println!("Not decided: peerlark accept or peerlark reject, once the network runs.");
         return Ok(None);
     }
     let answer = ask("Route them through the network? [y/N] ")?;
@@ -615,13 +615,13 @@ fn first_routes(
         decisions.decide_route(route.prefix, accept);
     }
     match accept {
-        true => safe_println!("Accepted; weft reject undoes that."),
-        false => safe_println!("Rejected; weft accept undoes that."),
+        true => safe_println!("Accepted; peerlark reject undoes that."),
+        false => safe_println!("Rejected; peerlark accept undoes that."),
     }
     Ok(Some(decisions))
 }
 
-/// `weft refresh`: make the running enrolled node ask its enrollment server
+/// `peerlark refresh`: make the running enrolled node ask its enrollment server
 /// for a new configuration now, through its local API.
 pub fn refresh(api: &str) -> io::Result<()> {
     use crate::node::api::{self, Request};
@@ -635,7 +635,7 @@ pub fn refresh(api: &str) -> io::Result<()> {
     match response.refreshed.as_deref() {
         Some("updated") => safe_println!(
             "got a new configuration from the enrollment server; the node uses it now \
-             (weft status shows it, with what waits for weft accept)"
+             (peerlark status shows it, with what waits for peerlark accept)"
         ),
         Some("too_soon") => safe_println!(
             "asked less than a minute ago: not again yet (the node also asks by itself, regularly)"
@@ -645,7 +645,7 @@ pub fn refresh(api: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Something `weft accept` and `weft reject` decide on, as the running node
+/// Something `peerlark accept` and `peerlark reject` decide on, as the running node
 /// lists it.
 enum Offer<'a> {
     Route(Prefix, &'a OfferedRoute),
@@ -735,7 +735,7 @@ impl Offer<'_> {
     }
 }
 
-/// `weft accept` (`accept`) and `weft reject`: decide on the routes the
+/// `peerlark accept` (`accept`) and `peerlark reject`: decide on the routes the
 /// running node's network offers, its DNS zones and what its segments carry, those
 /// `named` (all undecided ones without any), through its local API: it
 /// says which there are, and reloads once they're stored. `dir`: where its
@@ -826,7 +826,7 @@ fn choose<'a, 'b>(
             let named: Vec<&Offer> = offers.iter().filter(|o| o.is_named(text)).collect();
             if named.is_empty() {
                 return Err(format!(
-                    "the network offers no route, DNS zone or segment {text} (weft status lists \
+                    "the network offers no route, DNS zone or segment {text} (peerlark status lists \
                      them)"
                 ));
             }
@@ -848,7 +848,7 @@ fn choose<'a, 'b>(
         .collect();
     if undecided.is_empty() {
         return Err(
-            "nothing waits for a decision (weft status lists what the network offers): name one"
+            "nothing waits for a decision (peerlark status lists what the network offers): name one"
                 .into(),
         );
     }
@@ -866,14 +866,14 @@ fn choose<'a, 'b>(
             })
             .collect();
         safe_println!(
-            "not accepting public addresses or names without naming them: weft accept {}",
+            "not accepting public addresses or names without naming them: peerlark accept {}",
             public.join(" ")
         );
     }
     Ok(chosen)
 }
 
-/// Show a stored bundle (for `weft print`).
+/// Show a stored bundle (for `peerlark print`).
 pub fn describe_bundle(text: &str) -> io::Result<String> {
     let bundle = state::decode_bundle(text)?;
     let b = bundle.bundle();

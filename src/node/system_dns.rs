@@ -74,7 +74,7 @@ impl SystemDns {
             return Ok(());
         }
         let Some(wanted) = wanted else {
-            log::info!("the system doesn't ask Weft for any names anymore");
+            log::info!("the system doesn't ask Peerlark for any names anymore");
             return self.clear();
         };
         if self.current.as_ref().map(|c| &c.addresses) != Some(&wanted.addresses) {
@@ -90,10 +90,10 @@ impl SystemDns {
             self.undo(&wanted);
             return Err(io::Error::new(
                 e.kind(),
-                format!("can't have the system ask Weft for the DNS zones' names: {e}"),
+                format!("can't have the system ask Peerlark for the DNS zones' names: {e}"),
             ));
         }
-        log::info!(zones = wanted.zones.join(",").as_str(); "the system asks Weft for these names");
+        log::info!(zones = wanted.zones.join(",").as_str(); "the system asks Peerlark for these names");
         self.current = Some(wanted);
         Ok(())
     }
@@ -144,11 +144,11 @@ impl SystemDns {
         let servers = dns::servers();
         match dns::keep(&self.name, &current.addresses, &current.zones) {
             Ok(false) => {}
-            Ok(true) => log::info!("the system's DNS settings changed: it asks Weft again"),
+            Ok(true) => log::info!("the system's DNS settings changed: it asks Peerlark again"),
             Err(e) => crate::limited!(
                 log::Level::Warn,
                 error:% = e;
-                "can't have the system ask Weft for the DNS zones' names"
+                "can't have the system ask Peerlark for the DNS zones' names"
             ),
         }
         if servers == self.servers {
@@ -181,7 +181,7 @@ impl Drop for SystemDns {
 pub fn recover() {
     match dns::recover() {
         Ok(false) => {}
-        Ok(true) => log::warn!("restored the DNS settings: Weft wasn't stopped cleanly before"),
+        Ok(true) => log::warn!("restored the DNS settings: Peerlark wasn't stopped cleanly before"),
         Err(e) => log::warn!(error:% = e; "can't restore the system's DNS settings"),
     }
 }
@@ -190,8 +190,8 @@ fn route_error(address: IpAddr, e: io::Error) -> io::Error {
     let text = match e.kind() {
         io::ErrorKind::AlreadyExists => format!(
             "the DNS zones can't be used: something else on this machine has the address of \
-             Weft's resolver ({address}), probably another Weft network. Only one network per \
-             machine can have DNS zones: turn those of the others off with weft reject"
+             Peerlark's resolver ({address}), probably another Peerlark network. Only one network per \
+             machine can have DNS zones: turn those of the others off with peerlark reject"
         ),
         _ => format!("can't route the DNS resolver's address {address}: {e}"),
     };

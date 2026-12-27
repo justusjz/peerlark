@@ -645,7 +645,7 @@ fn login(db: &mut impl Db, site: &Site, request: &Request, now: u64) -> Result<R
     let Some(name) = name else {
         return Ok(api_error(
             403,
-            "this link was used already, or it expired, or it's incomplete: run weft-server \
+            "this link was used already, or it expired, or it's incomplete: run peerlark-server \
              login --name <your name> on the server again for a new one",
         ));
     };

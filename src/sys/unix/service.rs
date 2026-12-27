@@ -115,7 +115,7 @@ pub fn connect(name: &str) -> io::Result<Stream> {
     if uid != 0 && uid != geteuid().as_raw() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("{name}: not Weft's service: another user (ID {uid}) listens there"),
+            format!("{name}: not Peerlark's service: another user (ID {uid}) listens there"),
         ));
     }
     Ok(Stream(stream))

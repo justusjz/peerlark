@@ -362,7 +362,7 @@ pub fn create(
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!(
-                    "a network adapter named {name} already exists: is Weft already running \
+                    "a network adapter named {name} already exists: is Peerlark already running \
                      (with the same tun_name)?"
                 ),
             ));

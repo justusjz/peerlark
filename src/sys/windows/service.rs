@@ -266,7 +266,7 @@ pub fn connect(name: &str) -> io::Result<Stream> {
             Ok(pipe) if !owned_by_us(&pipe)? => {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    format!("{name}: not Weft's service: another program has taken its name"),
+                    format!("{name}: not Peerlark's service: another program has taken its name"),
                 ));
             }
             Ok(pipe) => {

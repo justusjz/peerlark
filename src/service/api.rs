@@ -284,9 +284,9 @@ pub fn request_to(name: &str, request: &Request) -> io::Result<Response> {
     let stream = connect(name).map_err(|e| {
         let hint = match e.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-                "Weft's service isn't running on this computer"
+                "Peerlark's service isn't running on this computer"
             }
-            _ => "can't reach Weft's service",
+            _ => "can't reach Peerlark's service",
         };
         io::Error::new(e.kind(), format!("{hint} ({name}: {e})"))
     })?;

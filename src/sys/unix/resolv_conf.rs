@@ -67,8 +67,8 @@ impl Owner {
 /// What starts all we write for others to read, there and elsewhere.
 pub fn header(interface: &str, process: u32) -> String {
     format!(
-        "# While Weft's network has DNS zones. Should Weft be gone and this still here:\n\
-         # weft restore-dns\n{OWNER}{interface} {process}\n"
+        "# While Peerlark's network has DNS zones. Should Peerlark be gone and this still here:\n\
+         # peerlark restore-dns\n{OWNER}{interface} {process}\n"
     )
 }
 
@@ -76,8 +76,8 @@ pub fn header(interface: &str, process: u32) -> String {
 /// how names are completed and servers asked.
 fn contents(interface: &str, process: u32, servers: &[IpAddr], original: &str) -> String {
     let mut text = format!(
-        "# Weft answers DNS queries on this system. What was here before is in\n\
-         # {BACKUP}, and comes back when Weft stops.\n{}",
+        "# Peerlark answers DNS queries on this system. What was here before is in\n\
+         # {BACKUP}, and comes back when Peerlark stops.\n{}",
         header(interface, process)
     );
     for server in servers {
@@ -155,7 +155,7 @@ impl ResolvConf {
     pub fn check(&self) -> Result<(), String> {
         access(&self.dir, AccessFlags::W_OK).map_err(|e| {
             format!(
-                "Weft can't change {}: {} isn't writable ({})",
+                "Peerlark can't change {}: {} isn't writable ({})",
                 self.path().display(),
                 self.dir.display(),
                 e.desc()

@@ -1,21 +1,21 @@
-# Weft Enrollment Protocol
+# Peerlark Enrollment Protocol
 
-This document specifies an optional protocol through which devices join a Weft network, renew
-their certificates, and receive the network's configuration from a server. Weft doesn't need it:
+This document specifies an optional protocol through which devices join a Peerlark network, renew
+their certificates, and receive the network's configuration from a server. Peerlark doesn't need it:
 certificates, keys, CAs and the rest of the configuration can come from any tooling that writes
-files and calls `weft reload` (see [configuration.md](configuration.md)). The protocol exists for
+files and calls `peerlark reload` (see [configuration.md](configuration.md)). The protocol exists for
 devices where that doesn't work, like phones, and for networks that want users to sign in instead
 of handing out keys.
 
-Every Weft client implements the client side: the `weft` command on all platforms, and the
-Android app. Anyone can implement the server side; Weft includes a small reference server (see
+Every Peerlark client implements the client side: the `peerlark` command on all platforms, and the
+Android app. Anyone can implement the server side; Peerlark includes a small reference server (see
 [enrollment-server.md](enrollment-server.md)).
 
 Encodings, signature algorithms and certificates are those of [wire-format.md](wire-format.md).
 
 ## Overview
 
-- **Device:** a Weft node. It generates its own key, which never leaves it, and is identified
+- **Device:** a Peerlark node. It generates its own key, which never leaves it, and is identified
   by it: every request is signed with the key of the device's current certificate.
 - **Server:** holds the network's online CA, which signs certificates and bundles. There's no
   separate server key: a server that signed something with a key of its own would have that key
@@ -78,7 +78,7 @@ weft://enroll?server=https%3A%2F%2Fweft.example.com&ca=sha256:4f0c…e1&code=…
 | Parameter | Meaning |
 |-----------|---------|
 | `server`  | Required: the server's URL, percent-encoded. It must be `https`; clients may accept `http` for loopback addresses, for testing. It may contain a path; requests go below it (see Transport) |
-| `ca`      | Recommended: `sha256:` and the CA's fingerprint (64 hexadecimal digits, as `weft print` shows it), see Algorithms in wire-format.md |
+| `ca`      | Recommended: `sha256:` and the CA's fingerprint (64 hexadecimal digits, as `peerlark print` shows it), see Algorithms in wire-format.md |
 | `code`    | Optional: a one-time enrollment code, made by an admin or by tooling, which the server already tied to a name, groups and possibly addresses. Without it, the user signs in |
 | `machine` | Optional, only `1`: the device enrolls as a machine, which the server manages (see Machines). Only with a `code` |
 
@@ -359,7 +359,7 @@ its key, keeps the bundle to show why, and stops polling.
 ### Split DNS
 
 A bundle's `dns.forward` adds zones to the device's own `[[dns.forward]]` (see "Split DNS" in
-[configuration.md](configuration.md)), and turns Weft's resolver on for them. What it uses is the device's
+[configuration.md](configuration.md)), and turns Peerlark's resolver on for them. What it uses is the device's
 own decision, as with routes: it asks its user first, and uses only the zones the user accepted.
 Its own zones win over the bundle's, and whatever the user decides, it leaves out an entry whose
 server is one of its own addresses or is in the overlay without an address of its family, what goes beyond the limits together with its own zones, and all of them if an
@@ -378,23 +378,23 @@ with its CA key) could otherwise send the queries for `example.com` as well as `
 server of their choice, without the user ever noticing. The decisions work as for routes (see
 below), with the same commands and dialogs:
 
-- `weft accept internal` and `weft reject internal` decide, by the zone's name: the decision stays
+- `peerlark accept internal` and `peerlark reject internal` decide, by the zone's name: the decision stays
   when its servers change. Each zone needs its own, also one below a zone that's accepted
   already, whose queries go to other servers from then on. If a segment has the same name,
-  `weft accept friends` is refused, and `weft accept friends.` (with a dot) is the zone.
+  `peerlark accept friends` is refused, and `peerlark accept friends.` (with a dot) is the zone.
 - Zones with names that may exist on the Internet are flagged, and only accepted by name, not by
-  `--yes` or a `weft accept` without names. The others are those that mean nothing there: below
+  `--yes` or a `peerlark accept` without names. The others are those that mean nothing there: below
   `internal`, `intranet`, `private`, `corp`, `home`, `lan`, `local`, `test` or `home.arpa`, and
   the reverse zones of private addresses. A company's `corp.example.com` is flagged, too: only
   the user can tell that it's the company's.
-- Devices that took their zones before Weft asked (0.3 and earlier) have them wait for a decision
-  after the update: until then, those names are looked up as without Weft.
-- Where Weft can't set up the system's DNS (see "On Computers" there), `weft status` lists the zones as left out, and
-  `weft enroll` doesn't ask about them.
+- Devices that took their zones before Peerlark asked (0.3 and earlier) have them wait for a decision
+  after the update: until then, those names are looked up as without Peerlark.
+- Where Peerlark can't set up the system's DNS (see "On Computers" there), `peerlark status` lists the zones as left out, and
+  `peerlark enroll` doesn't ask about them.
 
 ### Routes
 
-A bundle's `routes` are networks that don't run Weft, behind gateways in the overlay, as a
+A bundle's `routes` are networks that don't run Peerlark, behind gateways in the overlay, as a
 node's `[[routes]]` (see "External Routes" in [configuration.md](configuration.md)): the
 reference server hands out the networks its own lighthouse serves, to the devices whose groups
 they're for, through that lighthouse, or those a machine serves, through the machine; with
@@ -402,21 +402,21 @@ several, the others are the `backups`. As with the
 certificate's networks, what a device routes is its own decision: it asks its user first, and
 uses only the routes the user accepted. Machines take them without asking (see Machines).
 
-- `weft enroll` lists the routes of the first bundle and asks whether to use them, flagging
+- `peerlark enroll` lists the routes of the first bundle and asks whether to use them, flagging
   public addresses (traffic to them would no longer go to the Internet) and default routes.
-  `--yes` accepts only the private ones: public ones wait for `weft accept`.
+  `--yes` accepts only the private ones: public ones wait for `peerlark accept`.
 - Routes that come later wait: the node logs once that the network offers routes it doesn't use
-  yet, and `weft status` lists them, each as used, rejected, not decided on yet, or left out
+  yet, and `peerlark status` lists them, each as used, rejected, not decided on yet, or left out
   (with the reason).
-- `weft accept [PREFIX...]` and `weft reject [PREFIX...]` decide (all undecided routes without a
-  prefix; `weft accept` takes public ones only when named), through the node's local API: the decisions go into `accepted.toml` in the
+- `peerlark accept [PREFIX...]` and `peerlark reject [PREFIX...]` decide (all undecided routes without a
+  prefix; `peerlark accept` takes public ones only when named), through the node's local API: the decisions go into `accepted.toml` in the
   enrollment's state directory, by prefix (a decision stays when the gateways change), and the
   node reloads.
 - A node's own `[[routes]]` win over a bundle's route to the same network. Default routes
   (`0.0.0.0/0`, `::/0`) are left out where the system can't have them: on FreeBSD so far, and on
   Linux with strict reverse path filtering (see "Full Tunnel" in
   [configuration.md](configuration.md)).
-- `weft refresh` (or "Check for updates" in the apps) gets a route the admin just added
+- `peerlark refresh` (or "Check for updates" in the apps) gets a route the admin just added
   without waiting for the next poll.
 - The apps ask about the routes when joining a network, mark a profile with routes not
   decided on, and decide in their "Routes, names and segments" dialog (in the profile's menu), which
@@ -438,11 +438,11 @@ destination of each segment: the same destination in another segment has other m
 accepted, the device neither sends to it nor takes it from the others. Machines take them without
 asking, except those rejected on them.
 
-- `weft enroll` lists what the first bundle's segments carry and asks once for all of it;
+- `peerlark enroll` lists what the first bundle's segments carry and asks once for all of it;
   `--yes` accepts it.
-- What comes later waits, and is logged once. `weft status` lists it with its state.
-- `weft accept` and `weft reject` decide, beside routes: `weft accept friends` on all a segment
-  carries at the moment, `weft accept friends=224.0.0.167:53317` on one destination, and without
+- What comes later waits, and is logged once. `peerlark status` lists it with its state.
+- `peerlark accept` and `peerlark reject` decide, beside routes: `peerlark accept friends` on all a segment
+  carries at the moment, `peerlark accept friends=224.0.0.167:53317` on one destination, and without
   arguments on everything undecided. The decisions go into `accepted.toml` too.
 - A segment in the node's own configuration (`[segments.<name>]`) stays as it is there: the
   bundle's destinations for it are left out. So are destinations a segment can't carry, i.e.
@@ -465,7 +465,7 @@ device serves to others, and its routes. It can be any device, on any platform.
 - The admin makes an enrollment code for a machine; the invite has `machine=1`. Devices of users
   can't be machines, so there is no such invite without a code.
 - The client says clearly what that means, and enrolls only if whoever is enrolling the device
-  agrees; it then sends `machine: true` in Enroll. (`weft enroll` asks, and needs `--machine`
+  agrees; it then sends `machine: true` in Enroll. (`peerlark enroll` asks, and needs `--machine`
   besides `--yes`; the apps ask in a dialog.) A client that doesn't know machines ignores the
   parameter and sends no `machine`.
 - The server answers `denied` if the code is for a machine and the request doesn't say so, or the
@@ -480,34 +480,34 @@ device serves to others, and its routes. It can be any device, on any platform.
 the server can open more, but can't close what the device's own configuration opens. There are no
 outbound rules. A rule with anything the device doesn't understand (a field, a protocol, an empty
 list) is left out with a warning, since an unknown field may restrict it: a rule is never read as
-allowing more than it says. `weft print` shows the rules.
+allowing more than it says. `peerlark print` shows the rules.
 
 **Networks it serves:** a rule with `local_cidrs` makes the machine a gateway to networks behind
-it; other devices get a route through it. On Linux, machines reach these networks through Weft's
+it; other devices get a route through it. On Linux, machines reach these networks through Peerlark's
 gateway proxy unless their configuration says otherwise (`gateway_proxy`), so nothing needs to be
 set up on them.
 
 **Routes:** a machine uses the bundle's routes without asking, public ones too, except for:
 
-- those rejected on it (`weft reject`);
+- those rejected on it (`peerlark reject`);
 - those that contain the enrollment server's address or an endpoint of a lighthouse or relay, as
   far as the bundle gives them as IP addresses: the machine would cut itself off, and could no
-  longer be told otherwise. `weft accept` uses such a route anyway. Names aren't looked up, so with
-  a server given by name, the admin has to take care of this. On Android and iOS, Weft's own
+  longer be told otherwise. `peerlark accept` uses such a route anyway. Names aren't looked up, so with
+  a server given by name, the admin has to take care of this. On Android and iOS, Peerlark's own
   traffic never goes into the tunnel, so nothing is left out;
 - default routes: whoever reaches the machine from the Internet would lose it, since its answers
-  would go into the tunnel. `weft accept` uses one anyway.
+  would go into the tunnel. `peerlark accept` uses one anyway.
 
 Such a route yields to the machine's own networks: if the machine is in `192.168.1.0/24` itself,
 it keeps reaching it directly. On Linux and Windows, the route has a high metric for that; macOS
-and FreeBSD have only one route per network, so there the existing one stays, but if Weft's route
+and FreeBSD have only one route per network, so there the existing one stays, but if Peerlark's route
 is taken away later, the system's may go with it until the interface is set up again.
 
 **DNS zones:** a machine also uses the bundle's zones without asking, those with public names too,
 except for those rejected on it (see "Split DNS" above).
 
 **Timing:** a machine polls more often than other devices (every minute with the reference
-server), so changes arrive soon; `weft refresh` on the machine gets them at once. Polling costs
+server), so changes arrive soon; `peerlark refresh` on the machine gets them at once. Polling costs
 about 10 KB per request, most of it for the TLS handshake and post-quantum signatures: about
 15 MB per day at one a minute. The device signs every request and the server checks it; the
 server signs only when there is a new bundle. Raise the interval for machines on metered
@@ -529,8 +529,8 @@ otherwise a server whose CA key was stolen could, with a certificate for `0.0.0.
 
 - **at enrollment,** only private networks: within `fc00::/7` (unique local IPv6), `10.0.0.0/8`,
   `172.16.0.0/12`, `192.168.0.0/16` (RFC 1918) or `100.64.0.0/10` (shared, RFC 6598). The user
-  can allow others (`weft enroll --allow-public-networks`) for a network that really uses public
-  addresses. `weft enroll` shows the networks it got;
+  can allow others (`peerlark enroll --allow-public-networks`) for a network that really uses public
+  addresses. `peerlark enroll` shows the networks it got;
 - **afterwards,** exactly the networks of the current certificate (as a set: the addresses in
   them may change, and their order). The server never changes them. If it has to, the device
   refuses the bundle (and the certificate runs out); the user removes the enrollment and enrolls
@@ -571,7 +571,7 @@ worthless without it.
 ### Signing In
 
 1. The device opens `url` in the system browser, or shows it, for a browser on this device or
-   another one (`weft enroll` and `weft reauth` show it; the apps do both).
+   another one (`peerlark enroll` and `peerlark reauth` show it; the apps do both).
 2. The server signs the user in, however it likes.
 3. The server shows a **hand-back code**: 6 letters from `ACDEFHJKLMNPQRTUVWXY` (20 letters,
    without ones that are easy to confuse), valid for 10 minutes, only for this enrollment.
@@ -581,7 +581,7 @@ worthless without it.
 5. After 5 wrong codes, the server cancels the enrollment.
 
 The page that shows the code must say what it is for: "Only enter this code if you just started
-setting up Weft yourself, on *name*", with the platform, and when and from which IP address (and
+setting up Peerlark yourself, on *name*", with the platform, and when and from which IP address (and
 roughly where) the enrollment started.
 
 **Why the user types the code.** The server could instead redirect the browser back to the
@@ -713,7 +713,7 @@ conflict anymore: their old keys are just refused.
 
 A device restored from a backup is such a conflict, and has to enroll again. Clients keep their
 key out of backups where they can (the Android app turns backups off, the iOS app's key stays on its device); the documentation tells
-users of the `weft` command to leave its state directory out of backups, or to expect to enroll
+users of the `peerlark` command to leave its state directory out of backups, or to expect to enroll
 again after restoring one.
 
 ## Users
@@ -785,5 +785,5 @@ Clients add up to 10% random delay to every poll and renewal, so that devices th
 together don't stay in step. After a transport error or an error answer, they retry after 1
 minute, doubling up to the poll interval (but at most 1 hour), with the same random delay.
 After starting, the first poll comes within a minute. A user can make a device poll at once
-(`weft refresh`, "Check for updates" in the apps), at most once a minute and not while
+(`peerlark refresh`, "Check for updates" in the apps), at most once a minute and not while
 it backs off after errors: the request is the same as a scheduled one.

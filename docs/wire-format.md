@@ -1,6 +1,6 @@
-# Weft Wire Format and Protocol
+# Peerlark Wire Format and Protocol
 
-This document specifies Weft's protocol: how all packets are encoded, and how peers behave, from
+This document specifies Peerlark's protocol: how all packets are encoded, and how peers behave, from
 handshakes and tunnels to lighthouses and relays. Where alignment and compactness matter (data
 packets and the handshake transport), packets use binary layouts; everything else is CBOR (see
 Encoding).
@@ -9,7 +9,7 @@ described in [configuration.md](configuration.md).
 
 ## Encoding
 
-Weft uses a subset of CBOR (RFC 8949): unsigned and negative integers, byte and text strings,
+Peerlark uses a subset of CBOR (RFC 8949): unsigned and negative integers, byte and text strings,
 arrays, maps, `true`, `false` and `null`. Map keys are unsigned integers or text strings. A
 decoder rejects as malformed:
 
@@ -24,7 +24,7 @@ decoder rejects as malformed:
 This is CBOR's deterministic encoding (RFC 8949, section 4.2.1), and messages (handshake messages,
 including the body of message 2, and control messages) must also have their map keys sorted by
 their encoded bytes; anything else is malformed. Only certificates and files may have their keys
-in any order: Weft up to 0.1.6 wrote them in an order of its own, and they must stay valid.
+in any order: Peerlark up to 0.1.6 wrote them in an order of its own, and they must stay valid.
 Encoders always sort them, i.e. they always write the deterministic encoding.
 
 ## Outer Packet Type
@@ -274,7 +274,7 @@ brought a valid message 2 in time.
 **At the responder,** the same message 1 may arrive in several handshakes. It recognizes the
 copies (e.g. by a hash) and answers all of them with the same message 2, made once, while the
 first is incomplete. The first valid message 3 completes the handshake, whichever transport it
-arrives in, and ends the others. A responder that treats them as separate handshakes (as Weft did
+arrives in, and ends the others. A responder that treats them as separate handshakes (as Peerlark did
 up to 0.3.2) still works: each gets its own message 2, the initiator completes one of them, and
 the others time out.
 
@@ -532,7 +532,7 @@ are encoded uncompressed (97 bytes, `0x04 || x || y`), must be valid points on t
 the shared secret is the 48-byte x-coordinate.
 
 eFrodoKEM is the ephemeral variant of FrodoKEM (ISO/IEC 18033-2:2006/Amd 2:2026), without the
-salt. It is only secure if a key pair is used for a single decapsulation, which Weft guarantees
+salt. It is only secure if a key pair is used for a single decapsulation, which Peerlark guarantees
 for every suite (see "One decapsulation per key" in Processing).
 
 Signature algorithms are bound to the public key they belong to; signatures themselves carry no
@@ -557,7 +557,7 @@ category-5 ML-KEM-1024: a signature only has to resist attacks at the time of th
 a KEM protects recorded traffic for as long as it must stay confidential.
 
 SLH-DSA is used in its pure form (FIPS 205, not HashSLH-DSA) with an empty FIPS 205 context
-string; Weft's own context is part of the signed message instead, for all components alike (see
+string; Peerlark's own context is part of the signed message instead, for all components alike (see
 below).
 ECDSA public keys are uncompressed points (97 bytes); signatures are the fixed-length `r || s`
 (96 bytes), not DER.
@@ -572,7 +572,7 @@ AEADs for data packets:
 Every node supports ChaCha20-Poly1305, and offers and accepts it in every handshake, so any two
 nodes can always build a tunnel. AES-256-GCM is much faster on CPUs with AES instructions, but
 slower without them, and then usually not constant-time: nodes should only offer and accept it
-with hardware support. Weft refuses to start if it is configured without.
+with hardware support. Peerlark refuses to start if it is configured without.
 
 Every signature covers this message, never the signed data alone:
 
@@ -638,7 +638,7 @@ nodes don't check it. Like `segments`, it doesn't restrict anything, so older pe
 from it.
 
 A `not_after` of 2^64 − 1 is a time that never comes, so the certificate never expires; nothing
-else treats it specially. Weft only creates such certificates unsigned (see Pinned Certificates):
+else treats it specially. Peerlark only creates such certificates unsigned (see Pinned Certificates):
 a CA-signed certificate should expire, since that limits how long one that leaked stays usable on
 peers whose blocklist isn't up to date.
 
@@ -648,7 +648,7 @@ peer's certificate costs little work before its signature has been checked (in m
 before the responder knows anything about the initiator). The largest honest certificates are
 about 20 KB: an SLH-DSA-128f signature by the CA (17,184 bytes) and an ML-DSA-65 + P-384 key
 (2,049 bytes), plus 8 addresses and a few groups; the rest leaves room for names and groups, which
-have no limits of their own. Issuers (`weft sign`, `weft cert`, the enrollment server) refuse to
+have no limits of their own. Issuers (`peerlark sign`, `peerlark cert`, the enrollment server) refuse to
 make longer ones.
 
 `issued_at` is when the CA signed the certificate. Peers don't check it against their clock: a
@@ -669,7 +669,7 @@ without: a field that restricts what the certificate allows (e.g. fewer addresse
 it lists, or a shorter validity) would be ignored by older peers, which would then accept more
 than the CA meant. Such fields require a new version, which older peers reject. Unknown fields
 are part of the TBS, so they are signed by the CA and part of the certificate's ID: pinning a
-certificate approves them too (`weft print` shows them). The outer map (`tbs` and `signature`)
+certificate approves them too (`peerlark print` shows them). The outer map (`tbs` and `signature`)
 and `public_key` don't take further fields.
 
 Certificates are public. Handshake packets aren't encrypted, so everyone on the path sees both
@@ -997,7 +997,7 @@ need to be bound to. Leaving it out also keeps the keys independent of the exact
 signature, which some algorithms (ECDSA) let an attacker change without invalidating it.
 
 Generally, signatures may be malleable: a different encoding of a valid signature can be valid
-too. So nothing in Weft may identify a certificate or message by a hash over bytes that include a
+too. So nothing in Peerlark may identify a certificate or message by a hash over bytes that include a
 signature; certificates are identified by their public key or their TBS. The transcript is the
 one exception: it covers message 2, including the responder's signature. An attacker who changes
 that signature's encoding makes the initiator's transcript differ from the responder's, so
@@ -1225,7 +1225,7 @@ time-based rekeying, each AEAD imposes limits on how much a single key may be us
   is reached (2^36 for ChaCha20-Poly1305, 2^52 for AES-256-GCM), the key must not be used anymore.
 
 Implementations should start a new handshake well before a limit is reached, and must stop
-using the key once it is reached. Weft closes the tunnel at that point, so the next packet starts
+using the key once it is reached. Peerlark closes the tunnel at that point, so the next packet starts
 a new handshake if the rekey didn't succeed in time.
 
 So that a busy tunnel normally causes a single handshake, not one from each side, the initiator
@@ -1278,7 +1278,7 @@ field may hold only the pseudo-header sum (folded, not complemented), as the ker
 over with checksum offload. Senders don't need to complete it, because the AEAD already protects
 the whole packet much more strongly. For TSO superpackets, this saves computing a checksum over
 every segment, which the receiver would ignore anyway. Receivers must not rely on such a checksum,
-and must complete it before the packet leaves the host. Weft writes every such packet to TUN with
+and must complete it before the packet leaves the host. Peerlark writes every such packet to TUN with
 `NEEDS_CSUM` and the pseudo-header sum, so the kernel delivers it locally without a check, and
 completes the checksum if it forwards the packet. Packets with extension headers in front, IPv4
 fragments, and other protocols always carry complete checksums. The IPv4 header checksum is always
@@ -1350,7 +1350,7 @@ Control messages may be lost like any datagram, so every exchange that needs an 
 (Reports, Queries, Probe rounds); none relies on a single message. Receivers use that to stay
 fair: a peer is authenticated, but could still send control messages (or Probes) at line rate,
 more than a node handles, and crowd out everyone else's. So a receiver should limit what each
-tunnel may cause; Weft allows 64 control messages and Probes at once per tunnel, and 250 more per
+tunnel may cause; Peerlark allows 64 control messages and Probes at once per tunnel, and 250 more per
 second, which honest peers stay far below, and drops the rest before handling them. What anyone
 can send (handshake packets, ICMP errors) waits in queues of its own, so a flood of it delays
 only more of the same.
@@ -1399,7 +1399,7 @@ still send Queries, but isn't found by others.
 The lighthouse answers every Report with a ReportAck through the same tunnel, with the address the
 Report came from as it sees it in `addr` (the tunnel's endpoint: the address the node's NAT shows),
 or without `addr` if the tunnel is relayed or uses a WebSocket path (see WebSocket Paths). Nodes use it to show the lighthouse's reachability
-and their own public address (`weft status`), and to tell whether a peer is likely in the same
+and their own public address (`peerlark status`), and to tell whether a peer is likely in the same
 place (see Private Addresses). There's one ReportAck (at most 24 bytes before
 padding) per Report, only through the tunnel the Report came on. Nodes only accept ReportAcks from their
 lighthouses.
@@ -1438,7 +1438,7 @@ A node can report any addresses, so it can make others send to addresses it choo
 want to reach it send message 1 to all of its addresses at once and retransmit it until one
 answers (see Endpoints), and nodes the lighthouse asks to punch send PUNCH packets to them (see
 Hole Punching). Trying all addresses at once avoids a round trip per connection, which is why
-Weft accepts this, within limits:
+Peerlark accepts this, within limits:
 
 - Only 8 entries of a list are used (addresses, and likewise relays), more than honest nodes need
   (the address the lighthouse sees, port forwardings, LAN addresses). So a node that others want
@@ -1737,7 +1737,7 @@ port 443, like a web application would. This is a path like a UDP address, for t
 lighthouses and relays only: other nodes neither accept nor open WebSocket connections, and
 reach a node behind such a network through its relays (see Relays, Reverse Connects). It aims at
 working through strict firewalls and TLS interception, not at being hard to recognize for someone
-looking for it, and it is slower than UDP: TCP retransmits and orders what Weft would rather
+looking for it, and it is slower than UDP: TCP retransmits and orders what Peerlark would rather
 lose, so it is only used where UDP doesn't work.
 
 ### Connections
@@ -1748,8 +1748,8 @@ plain HTTP. A node connects to the URL from its configuration (`wss://` or, for 
 optionally through an HTTP proxy (`CONNECT`):
 
 - TLS 1.2 or 1.3, with the URL's host name as SNI and ALPN `http/1.1`. The node doesn't check the
-  server's certificate at all: Weft's handshake authenticates the peer, and whatever terminates TLS
-  (the reverse proxy, a TLS-intercepting firewall) only sees Weft's datagrams, which are
+  server's certificate at all: Peerlark's handshake authenticates the peer, and whatever terminates TLS
+  (the reverse proxy, a TLS-intercepting firewall) only sees Peerlark's datagrams, which are
   encrypted and authenticated anyway, or public (see Certificates). So TLS interception doesn't
   break the path.
 - An HTTP/1.1 `GET` of the URL's path with `Upgrade: websocket`, `Connection: Upgrade`,
@@ -1758,7 +1758,7 @@ optionally through an HTTP proxy (`CONNECT`):
   anything else (another path, a request without the upgrade) with `404 Not Found`, like a web
   server that has nothing there.
 
-Each Weft datagram (handshake, data or PUNCH packet, exactly as over UDP) is one binary WebSocket
+Each Peerlark datagram (handshake, data or PUNCH packet, exactly as over UDP) is one binary WebSocket
 message. Clients mask their frames and servers don't, as RFC 6455 requires; a server closes
 connections with unmasked frames. Receivers reassemble fragmented messages (proxies may split
 them), answer Pings with Pongs, ignore Pongs, and close the connection on text messages,
@@ -1790,7 +1790,7 @@ peer's addresses, from 30 s doubling to 8 minutes), and moves to UDP as soon as 
 the connection then closes once unused. If a connection breaks, the tunnels using it fall back
 to a new handshake, which tries UDP again first.
 
-TCP doesn't lose datagrams, it delays them, and Weft's tunnels carry TCP connections that react to
+TCP doesn't lose datagrams, it delays them, and Peerlark's tunnels carry TCP connections that react to
 loss, not delay: queueing datagrams behind a slow connection would make every connection inside
 wait for the slowest. So a node sends datagrams through a connection with as little buffering as
 possible (no Nagle, a small unsent buffer, on Linux `TCP_NOTSENT_LOWAT`), and drops them when the
@@ -1804,7 +1804,7 @@ what it can deliver (see Through Relays).
 
 A tunnel's packets are larger than the IP packets they carry: 32 bytes of data packet overhead,
 and through a relay another 51 (plus padding). With the default TUN MTU of 1420 bytes, a direct
-tunnel fills a 1500-byte IPv6 path exactly (40 bytes IPv6, 8 UDP, 32 Weft). Many paths take less
+tunnel fills a 1500-byte IPv6 path exactly (40 bytes IPv6, 8 UDP, 32 Peerlark). Many paths take less
 (mobile networks often 1440 bytes, PPPoE 1492, tunnels in the path less still), and a path that
 takes less either answers too large packets with ICMP Packet Too Big, to the sender of the
 *outer* packet, or drops them silently (a "black hole"). Neither reaches the application that

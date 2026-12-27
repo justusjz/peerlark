@@ -316,7 +316,7 @@ impl Store {
         if version > known {
             return Err(StoreError::new(format!(
                 "its schema (version {version}) is newer than this server's ({known}): \
-                 run a newer weft"
+                 run a newer peerlark-server"
             )));
         }
         for (i, migration) in MIGRATIONS.iter().enumerate().skip(version as usize) {

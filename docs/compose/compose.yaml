@@ -1,4 +1,4 @@
-# Weft's enrollment server, with the network's lighthouse, behind Caddy
+# Peerlark's enrollment server, with the network's lighthouse, behind Caddy
 # (which gets a TLS certificate from Let's Encrypt). See
 # https://weft.nefario.dev/quick-start.html for the steps:
 #
@@ -10,7 +10,7 @@
 #   3. docker compose up -d
 #   4. docker compose logs weft
 #      and open the link it logged, to set the network up (another one:
-#      docker compose exec weft /weft-server login --name <you>).
+#      docker compose exec weft /peerlark-server login --name <you>).
 #
 # The options are in the environment; see
 # https://weft.nefario.dev/enrollment-server.html for all of them.

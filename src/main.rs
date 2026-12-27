@@ -21,6 +21,6 @@ fn main() {
     windows
 )))]
 fn main() {
-    eprintln!("error: the weft command only runs on Linux, macOS, FreeBSD and Windows");
+    eprintln!("error: the peerlark command only runs on Linux, macOS, FreeBSD and Windows");
     std::process::exit(1);
 }

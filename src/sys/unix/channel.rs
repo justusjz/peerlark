@@ -74,7 +74,7 @@ impl Channel {
         if socket_type != Ok(nix::sys::socket::SockType::Stream) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "the node mode is only for Weft itself to start",
+                "the node mode is only for Peerlark itself to start",
             ));
         }
         Ok(Channel {

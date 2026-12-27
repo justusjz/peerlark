@@ -403,7 +403,7 @@ pub mod processes {
                 }
                 Ok(false) => {
                     shared.error = last_error(shared.log.iter().map(String::as_str))
-                        .or_else(|| Some("Weft stopped unexpectedly".into()));
+                        .or_else(|| Some("Peerlark stopped unexpectedly".into()));
                 }
                 Err(e) => shared.error = Some(e.to_string()),
             }

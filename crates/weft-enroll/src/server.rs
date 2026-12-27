@@ -1423,7 +1423,7 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
                     true => {
                         "This enrollment code is for a machine, whose firewall the server manages, \
                          but the device didn't agree to that: use the whole invite, with a \
-                         version of Weft that knows machines."
+                         version of Peerlark that knows machines."
                     }
                     false => "This enrollment code isn't for a machine.",
                 }));

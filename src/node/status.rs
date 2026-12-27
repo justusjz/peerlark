@@ -107,13 +107,13 @@ fn zone_line(z: &crate::controlplane::status::OfferedZone) -> String {
 /// it should be.
 fn to_accept(argument: Option<String>) -> String {
     argument.map_or_else(String::new, |a| {
-        format!(": weft accept {a} (or weft reject)")
+        format!(": peerlark accept {a} (or peerlark reject)")
     })
 }
 
 /// The same, for something rejected.
 fn to_use(argument: Option<String>) -> String {
-    argument.map_or_else(String::new, |a| format!(" (weft accept {a} to use it)"))
+    argument.map_or_else(String::new, |a| format!(" (peerlark accept {a} to use it)"))
 }
 
 /// Text from elsewhere (the enrollment server), without control
@@ -152,7 +152,7 @@ pub fn overview(status: &Status, now: u64, earlier: Option<&Earlier>) -> String 
     let node = &status.node;
     let _ = writeln!(
         out,
-        "weft {}, up {}",
+        "peerlark {}, up {}",
         status.version,
         duration(status.uptime)
     );
@@ -221,7 +221,7 @@ pub fn overview(status: &Status, now: u64, earlier: Option<&Earlier>) -> String 
         if enrollment.sign_in {
             let _ = writeln!(
                 out,
-                "             wants you to sign in again to stay in the network: weft reauth"
+                "             wants you to sign in again to stay in the network: peerlark reauth"
             );
         }
         if enrollment.machine {
@@ -271,7 +271,7 @@ pub fn overview(status: &Status, now: u64, earlier: Option<&Earlier>) -> String 
     if received + sent > 0 {
         let _ = writeln!(
             out,
-            "dropped:     {received} received, {sent} sent packets (see `weft status counters`)"
+            "dropped:     {received} received, {sent} sent packets (see `peerlark status counters`)"
         );
     }
     // without zones, an enrolled node's only waits for some
@@ -280,7 +280,7 @@ pub fn overview(status: &Status, now: u64, earlier: Option<&Earlier>) -> String 
     if zones > 0 {
         let _ = writeln!(
             out,
-            "dns:         resolver, {zones} zone{} (see `weft status dns`)",
+            "dns:         resolver, {zones} zone{} (see `peerlark status dns`)",
             if zones == 1 { "" } else { "s" }
         );
     }
@@ -288,7 +288,7 @@ pub fn overview(status: &Status, now: u64, earlier: Option<&Earlier>) -> String 
     if failed > 0 {
         let _ = writeln!(
             out,
-            "handshakes:  {failed} failed (see `weft status counters`)"
+            "handshakes:  {failed} failed (see `peerlark status counters`)"
         );
     }
     if status.peers.is_empty() {
@@ -1044,14 +1044,14 @@ mod tests {
         assert_eq!(
             super::overview(&status(), 86_400 * 9, None),
             "\
-weft 1.0.0, up 2h 3m
+peerlark 1.0.0, up 2h 3m
 node:        alice (fd00::1/64)
 certificate: abababababababababababababababababababababababababababababababab
 expires:     1970-01-11 00:00:00 UTC (in 1d 0h)
 serves as:   lighthouse
 traffic:     received 1.23 MB, sent 999 B
-dropped:     4 received, 2 sent packets (see `weft status counters`)
-handshakes:  1 failed (see `weft status counters`)
+dropped:     4 received, 2 sent packets (see `peerlark status counters`)
+handshakes:  1 failed (see `peerlark status counters`)
 
 PEER     NAME       STATE  PATH              UP      RECEIVED  SENT
 fd00::2  bob        up     203.0.113.5:4242  10m 0s  1.23 MB   999 B
@@ -1179,15 +1179,15 @@ fd00::9  - (relay)  down   -                 -       -         -
             "\
 enrollment:  https://enroll.example.com
              the network's configuration expired 1970-01-09 00:00:00 UTC: the server hasn't been reached for days
-             wants you to sign in again to stay in the network: weft reauth
+             wants you to sign in again to stay in the network: peerlark reauth
              a machine: that server manages its firewall, routes and DNS zones
 notices:     1970-01-02 00:00:00 UTC  New device phone joined [2J
              1970-01-03 00:00:00 UTC  Bye
-routes:      10.77.0.0/16 via fd00::1: not used until accepted: weft accept 10.77.0.0/16 (or weft reject)
+routes:      10.77.0.0/16 via fd00::1: not used until accepted: peerlark accept 10.77.0.0/16 (or peerlark reject)
              8.8.8.0/24 via fd00::1, then fd00::2, public addresses: used
 segments:    friends, 224.0.0.167:53317: used
-             tv 2, 224.0.0.167:53317: not used until accepted: weft accept 'tv 2=224.0.0.167:53317' (or weft reject)
-dns zones:   internal via fd00::1, fd00::2: not used until accepted: weft accept internal (or weft reject)
+             tv 2, 224.0.0.167:53317: not used until accepted: peerlark accept 'tv 2=224.0.0.167:53317' (or peerlark reject)
+dns zones:   internal via fd00::1, fd00::2: not used until accepted: peerlark accept internal (or peerlark reject)
              example.org via 10.0.0.53, public names: left out: the configuration has it itself
 gateways:    8.8.8.0/24 via fd00::1 (not responding), fd00::2 (used)
 "
@@ -1427,7 +1427,7 @@ queries:
         );
         assert!(
             super::overview(&status, 0, None)
-                .contains("dns:         resolver, 3 zones (see `weft status dns`)")
+                .contains("dns:         resolver, 3 zones (see `peerlark status dns`)")
         );
     }
 
@@ -1550,8 +1550,8 @@ fd00::2  fd00::3  0s
                 reason: None,
             })
         };
-        assert!(line("corp.example").contains(": weft accept corp.example (or"));
-        assert!(!line("$(id)").contains("weft accept"));
+        assert!(line("corp.example").contains(": peerlark accept corp.example (or"));
+        assert!(!line("$(id)").contains("peerlark accept"));
         let line = |prefix: &str| {
             route_line(&OfferedRoute {
                 prefix: prefix.into(),
@@ -1562,8 +1562,8 @@ fd00::2  fd00::3  0s
                 reason: None,
             })
         };
-        assert!(line("10.0.0.0/8").contains("(weft accept 10.0.0.0/8 to use it)"));
-        assert!(!line("10.0.0.0/8;id").contains("weft accept"));
+        assert!(line("10.0.0.0/8").contains("(peerlark accept 10.0.0.0/8 to use it)"));
+        assert!(!line("10.0.0.0/8;id").contains("peerlark accept"));
         let line = |segment: &str| {
             segment_line(&OfferedDestination {
                 segment: segment.into(),
@@ -1572,7 +1572,9 @@ fd00::2  fd00::3  0s
                 reason: None,
             })
         };
-        assert!(line("my friends").contains(": weft accept 'my friends=224.0.0.167:53317' (or"));
-        assert!(!line("a';id;'").contains("weft accept"));
+        assert!(
+            line("my friends").contains(": peerlark accept 'my friends=224.0.0.167:53317' (or")
+        );
+        assert!(!line("a';id;'").contains("peerlark accept"));
     }
 }

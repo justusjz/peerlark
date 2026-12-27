@@ -1136,7 +1136,7 @@ impl Node {
         let running = &self.config;
         if config.has_host_names() && !self.has_dns {
             return Err(invalid(
-                "[hosts] has host names now: the DNS client for them only starts with Weft, so \
+                "[hosts] has host names now: the DNS client for them only starts with Peerlark, so \
                  this needs a restart",
             ));
         }

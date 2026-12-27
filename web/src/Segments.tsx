@@ -106,7 +106,7 @@ export default function SegmentsPage() {
       </p>
       <p>
         A device takes part in what a segment carries once its user accepted it (on desktop with{" "}
-        <code>weft accept</code>); machines do right away. That also lets it through the device's
+        <code>peerlark accept</code>); machines do right away. That also lets it through the device's
         firewall, but nothing else: LocalSend's transfers also need TCP 53317 allowed, for machines
         with a rule on the Devices page.
       </p>
@@ -246,7 +246,7 @@ export default function SegmentsPage() {
         </div>
       </form>
       <p class="muted">
-        Devices get changes with their next bundle (at once with <code>weft refresh</code>, or
+        Devices get changes with their next bundle (at once with <code>peerlark refresh</code>, or
         "Check for updates" in the app). With several servers, the others take changes when they
         start again.
       </p>

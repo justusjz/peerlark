@@ -113,7 +113,7 @@ fn watch(listener: &OwnedFd) {
                 syscall = data.nr,
                 args = args.as_str(),
                 thread = notification.pid;
-                "system call outside the seccomp allowlist (sandbox = true would end Weft \
+                "system call outside the seccomp allowlist (sandbox = true would end Peerlark \
                  here); only its first call is logged"
             );
         }

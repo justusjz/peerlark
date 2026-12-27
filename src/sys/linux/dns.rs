@@ -83,7 +83,7 @@ pub fn check() -> Result<(), String> {
         fs::read_to_string(path).unwrap_or_default()
     }) {
         return Err(
-            "dnsmasq on this machine takes its DNS servers from /etc/resolv.conf, where Weft \
+            "dnsmasq on this machine takes its DNS servers from /etc/resolv.conf, where Peerlark \
              has to put its own: have it take them from elsewhere, with no-resolv or resolv-file \
              in /etc/dnsmasq.conf"
                 .into(),

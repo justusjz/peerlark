@@ -86,7 +86,7 @@ pub fn run(config_path: &Path) -> io::Result<()> {
     if config.sandbox == crate::node::config::Sandbox::Log {
         log::warn!(
             "seccomp only logs system calls outside the allowlist (sandbox = \"log\"), instead \
-             of ending Weft"
+             of ending Peerlark"
         );
     }
     // the queues (up to three handles each), the sockets, the WebSocket
@@ -352,8 +352,8 @@ fn limit(config_path: &Path, config: &crate::node::config::Config) -> io::Result
     for file in std::iter::once(config_path).chain(files) {
         if let Err(e) = std::fs::File::open(file) {
             let hint = if e.kind() == io::ErrorKind::PermissionDenied {
-                ". Weft drops its capabilities once it's set up, so file permissions apply to it \
-                 even as root: make the user Weft runs as own the file (e.g. chown root)"
+                ". Peerlark drops its capabilities once it's set up, so file permissions apply to it \
+                 even as root: make the user Peerlark runs as own the file (e.g. chown root)"
             } else {
                 ""
             };

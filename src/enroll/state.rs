@@ -191,8 +191,8 @@ impl Decisions {
     pub fn store(&self, dir: &Path) -> io::Result<()> {
         let text = format!(
             "# Which of the network's routes and DNS zones, and of what its segments carry,\n\
-             # this device uses: weft accept and weft reject\n\
-             # write this file. machine: weft enroll wrote it, enroll again to change it.\n{}",
+             # this device uses: peerlark accept and peerlark reject\n\
+             # write this file. machine: peerlark enroll wrote it, enroll again to change it.\n{}",
             self.text()
         );
         write(dir, DECISIONS, text.as_bytes(), OWNER_ONLY)

@@ -1,19 +1,23 @@
-# <img src="docs/assets/logo.svg" alt="" width="40" height="40" align="top"> Weft
+# <img src="docs/assets/logo.svg" alt="" width="40" height="40" align="top"> Peerlark
 
-Weft is an overlay network, similar to [Nebula](https://github.com/slackhq/nebula).
+Peerlark is an overlay network, similar to [Nebula](https://github.com/slackhq/nebula).
 It establishes encrypted and authenticated connections between all peers in the network.
 Trust is established using a central certificate authority, and peers discover each other
-using lighthouses. In contrast to Nebula, Weft uses a custom handshake protocol using
+using lighthouses. In contrast to Nebula, Peerlark uses a custom handshake protocol using
 post-quantum cryptography, both for key encapsulation (ML-KEM-1024 + P-384) and signatures
-(ML-DSA-65 + P-384). This makes Weft resistant against attacks from quantum computers,
+(ML-DSA-65 + P-384). This makes Peerlark resistant against attacks from quantum computers,
 both now (against harvest now, decrypt later) and once they actually exist (to protect
 authentication).
 
-More about what Weft is for, how it compares to Nebula, WireGuard and Tailscale, and the
+Peerlark was called Weft until December 2026. Some things still have the old name (packages,
+images, directories, systemd units, the website); they follow step by step, and the commands
+`weft` and `weft-server` keep working until a breaking release.
+
+More about what Peerlark is for, how it compares to Nebula, WireGuard and Tailscale, and the
 documentation: [weft.nefario.dev](https://weft.nefario.dev).
 
 > [!NOTE]
-> Weft is young: it's before 1.0, and it hasn't had an independent security review yet. It's
+> Peerlark is young: it's before 1.0, and it hasn't had an independent security review yet. It's
 > robust in most areas already, though: the handshake is proven secure in a symbolic Tamarin model
 > ([verification/weft.spthy](verification/weft.spthy)), the code that handles what peers send is
 > fuzzed, it has been through several security reviews of our own, and it runs in production in
@@ -22,7 +26,7 @@ documentation: [weft.nefario.dev](https://weft.nefario.dev).
 
 ## Quick Start
 
-The easiest way to a network is Weft's enrollment server, in Docker: it holds the network's CA,
+The easiest way to a network is Peerlark's enrollment server, in Docker: it holds the network's CA,
 runs its lighthouse, and has a web interface where you invite devices. Each device enrolls with
 an invite and renews its certificate by itself. On a machine with a domain name:
 
@@ -34,7 +38,7 @@ docker compose up -d
 docker compose logs weft     # a link to the web interface, to set the network up
 ```
 
-Then invite devices in the web interface, and enroll them with `weft enroll` (Linux, macOS,
+Then invite devices in the web interface, and enroll them with `peerlark enroll` (Linux, macOS,
 Windows, FreeBSD) or the Android app. The [quick start](https://weft.nefario.dev/quick-start.html)
 has the details; [docs/enrollment-server.md](docs/enrollment-server.md) describes the server.
 
@@ -62,15 +66,15 @@ has the details; [docs/enrollment-server.md](docs/enrollment-server.md) describe
 - A blocklist for certificates and keys that shouldn't be trusted anymore, even though a CA
   signed them
 - Reloading the configuration, firewall rules, certificates, CAs and the blocklist on `SIGHUP`
-  or with `weft reload` (a local API for root), closing tunnels to peers that aren't trusted
+  or with `peerlark reload` (a local API for root), closing tunnels to peers that aren't trusted
   anymore
-- `weft status`: the node and its peers (state, path, tunnel parameters, traffic and rates with `--watch`), counters, firewall rule hits, hostmaps and relays, also as JSON
+- `peerlark status`: the node and its peers (state, path, tunnel parameters, traffic and rates with `--watch`), counters, firewall rule hits, hostmaps and relays, also as JSON
 - Hardening: memory locked (no keys in swap) and kept out of core dumps, the CA key encrypted with
   a passphrase, and the running node in a separate process, sandboxed (hardly any capabilities, Landlock
   and seccomp, no file access)
 - A single static binary, also as a Docker image built from scratch
 
-Weft runs on Linux, and experimentally on Windows, macOS and FreeBSD (see
+Peerlark runs on Linux, and experimentally on Windows, macOS and FreeBSD (see
 [docs/configuration.md](docs/configuration.md)). There's a desktop app for Linux,
 macOS, Windows and FreeBSD ([docs/desktop.md](docs/desktop.md)), an Android app (see
 [android/README.md](android/README.md)), and the code of an iOS app, which nobody has run on a
@@ -96,7 +100,7 @@ sudo dnf install ./weft-vpn-1.2.3-1.x86_64.rpm     # arm64: weft-vpn-1.2.3-1.aar
 The desktop app for Linux (beta, x86-64) is a package of its own, `weft-vpn-desktop`, installed
 together with this one, see [docs/desktop.md](docs/desktop.md).
 
-On Arch Linux, the AUR has it as `weft-vpn`. There's no package repository for the others (yet):
+On Arch Linux, the AUR has it as `peerlark`, and the enrollment server as `peerlark-server`. There's no package repository for the others (yet):
 updates are installed the same way. Releases
 are immutable: once published, their files can't change. `SHA512SUMS` lists every file's
 checksum, each file (`SHA512SUMS` too) has a signed build provenance, and each build an SBOM
@@ -123,42 +127,42 @@ CA, and each node's key stays on the node. Only public keys and certificates tra
 ```
 # on the CA (once): asks for a passphrase, writes ca.key (secret, encrypted with the passphrase)
 # and ca.crt (for every node's `ca` setting)
-weft ca --name "Example CA"
+peerlark ca --name "Example CA"
 
 # on the node: writes web1.key (secret, stays here) and web1.pub
-weft keygen --out web1
+peerlark keygen --out web1
 
 # on the CA, with web1.pub copied over: asks for the passphrase, writes web1.crt, to copy back
 # to the node. --valid-for is required (e.g. 15m, 12h, 1h30m, 90d)
-weft sign --ca-key ca.key --public-key web1.pub --name web1 --addresses fd00::2/64 --groups servers --valid-for 365d
+peerlark sign --ca-key ca.key --public-key web1.pub --name web1 --addresses fd00::2/64 --groups servers --valid-for 365d
 
 # check files (e.g. that the key fingerprints match on both sides)
-weft print web1.pub
-weft print web1.crt
+peerlark print web1.pub
+peerlark print web1.crt
 
 # on the node
-weft run --config /etc/weft/config.toml
+peerlark run --config /etc/weft/config.toml
 ```
 
-The CA's key is the network's most valuable secret, so `weft ca` encrypts it with a passphrase
-(Argon2id and ChaCha20-Poly1305), which `weft sign` asks for. For scripts, both take
-`--passphrase-file`. An unencrypted CA key needs `weft ca --unencrypted`; `weft sign` still
-accepts one, with a warning, and `weft encrypt-key --key ca.key --out ca-encrypted.key` encrypts
+The CA's key is the network's most valuable secret, so `peerlark ca` encrypts it with a passphrase
+(Argon2id and ChaCha20-Poly1305), which `peerlark sign` asks for. For scripts, both take
+`--passphrase-file`. An unencrypted CA key needs `peerlark ca --unencrypted`; `peerlark sign` still
+accepts one, with a warning, and `peerlark encrypt-key --key ca.key --out ca-encrypted.key` encrypts
 it. Node keys aren't encrypted: a node has to start without anyone typing a passphrase. These
 commands keep keys out of core dumps, and lock their memory if they can (as root or with
 `CAP_IPC_LOCK`), warning otherwise: a CA machine should have no swap, or encrypted swap.
 
-`weft ca` and `weft keygen` take `--algorithm` to choose the signature algorithm: the default
+`peerlark ca` and `peerlark keygen` take `--algorithm` to choose the signature algorithm: the default
 `mldsa65-p384`, the smaller `mldsa44-ed25519`, or the conservative `slhdsa128s-p384` for CAs and
 `slhdsa128f-p384` for nodes (see [docs/wire-format.md](docs/wire-format.md), "Algorithms"). The KEM suite is chosen in the
 configuration file.
 
 Small networks, like a home VPN, can do without a CA, like WireGuard: each node creates an
-unsigned certificate for itself with `weft cert` (same options as `weft sign`, without
+unsigned certificate for itself with `peerlark cert` (same options as `peerlark sign`, without
 `--ca-key`, and `--valid-for forever` is allowed), and its peers trust it by its ID (see [docs/configuration.md](docs/configuration.md),
 "Without a CA").
 
-Optionally, `weft psk` creates a pre-shared key for the whole network, as a hedge against broken
+Optionally, `peerlark psk` creates a pre-shared key for the whole network, as a hedge against broken
 public-key cryptography (see [docs/configuration.md](docs/configuration.md), "Pre-Shared Keys").
 
 The node needs `CAP_NET_ADMIN` for its TUN device, and `CAP_IPC_LOCK` to lock its memory, so that
@@ -178,23 +182,23 @@ docker run -d --name weft --cap-add NET_ADMIN --cap-add IPC_LOCK --device /dev/n
   --network host -v /etc/weft:/etc/weft:ro ghcr.io/justusjz/weft:latest
 ```
 
-An enrolled node (see `weft enroll`) stores renewed certificates and bundles in its state
+An enrolled node (see `peerlark enroll`) stores renewed certificates and bundles in its state
 directory, which has to be writable: mount it separately, e.g. add
-`-v /var/lib/weft:/var/lib/weft`. Weft refuses to start if it can't write there.
+`-v /var/lib/weft:/var/lib/weft`. Peerlark refuses to start if it can't write there.
 
 With the host's network, the node can be reached on its own port. When publishing a port
-instead, publish the same port Weft listens on (e.g. `-p 4242:4242/udp`): otherwise, outgoing
+instead, publish the same port Peerlark listens on (e.g. `-p 4242:4242/udp`): otherwise, outgoing
 packets may leave from a different port than the one peers send to.
 
 The enrollment server has an image of its own, `ghcr.io/justusjz/weft-server` (the only form
-releases publish it in, for x86-64 and arm64): the
+releases publish it in, for x86-64 and arm64; the AUR has a package): the
 [quick start](https://weft.nefario.dev/quick-start.html) has a compose file with it and Caddy
 ([docs/compose/compose.yaml](docs/compose/compose.yaml)), which `scripts/compose-test.sh` tests
 with Podman.
 
 ## Building
 
-Weft needs a current stable Rust and a C compiler (for aws-lc and the vendored post-quantum code
+Peerlark needs a current stable Rust and a C compiler (for aws-lc and the vendored post-quantum code
 in `vendor/`). For a static binary, build for musl (with rustup: `rustup target add
 x86_64-unknown-linux-musl`, or `aarch64-unknown-linux-musl` on arm64):
 
@@ -202,7 +206,7 @@ x86_64-unknown-linux-musl`, or `aarch64-unknown-linux-musl` on arm64):
 cargo build --release --target x86_64-unknown-linux-musl
 ```
 
-The enrollment server is a binary of its own, `weft-server`, built with the feature `server`
+The enrollment server is a binary of its own, `peerlark-server`, built with the feature `server`
 ([docs/enrollment-server.md](docs/enrollment-server.md)). It also needs Node.js 20.19 or later
 with npm, for its web interface (`web/`, which `build.rs` builds with npm and embeds in the
 binary; `npm ci` fetches the packages pinned in `web/package-lock.json`, without running their
@@ -249,7 +253,7 @@ scripts/freebsd-vm.sh ssh 'cd weft && cargo test && cargo build --release && scr
 
 ## Roadmap
 
-Where Weft is going, roughly; nothing here has a date, and the order may change:
+Where Peerlark is going, roughly; nothing here has a date, and the order may change:
 
 - **More direct connections:** laptops move between networks without a pause, and routers open
   ports by themselves where they can.

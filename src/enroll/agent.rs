@@ -674,7 +674,7 @@ impl Agent {
                     store.reauth();
                     log::warn!(
                         server = self.bundle.bundle().server.as_str();
-                        "sign in again to stay in the network, with weft reauth (the current \
+                        "sign in again to stay in the network, with peerlark reauth (the current \
                          certificate stays valid until it expires)"
                     );
                 }
