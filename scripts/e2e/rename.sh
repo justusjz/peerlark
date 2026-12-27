@@ -68,14 +68,22 @@ fail() {
 is() { # what, found, wanted
   [ "$2" = "$3" ] || fail "$1: '$2', not '$3'"
 }
-install() { # directory
+install() { # directory, package
   case $KIND in
-    deb) dpkg -i "$1"/weft-vpn_*_amd64.deb ;;
-    rpm) rpm -U --nosignature "$1"/weft-vpn-[0-9]*.x86_64.rpm ;;
+    deb) dpkg -i "$1"/$2_*_amd64.deb ;;
+    rpm) rpm -U --nosignature "$1"/$2-[0-9]*.x86_64.rpm ;;
   esac >/tmp/install.log 2>&1 || fail "$(cat /tmp/install.log)"
 }
+installed() { # it took the other one's place
+  case $KIND in
+    deb) list=$(dpkg-query -f '${db:Status-Status} ${Package}\n' -W '*weft*' '*peerlark*' 2>/dev/null |
+      sed -n 's/^installed //p' | tr '\n' ' ') ;;
+    rpm) list=$(rpm -qa --qf '%{NAME} ' '*weft*' '*peerlark*') ;;
+  esac
+  is "packages" "$list" "peerlark "
+}
 uninstall() {
-  case $KIND in deb) dpkg -r weft-vpn ;; rpm) rpm -e weft-vpn ;; esac >/dev/null 2>&1
+  case $KIND in deb) dpkg -r peerlark ;; rpm) rpm -e peerlark ;; esac >/dev/null 2>&1
 }
 running() { # what
   for _ in $(seq 50); do
@@ -88,7 +96,7 @@ show() { systemctl show -p "$2" --value "$1"; }
 
 case $STEP in
   upgrade)
-    install /old
+    install /old weft-vpn
     cd /etc/weft
     {
       weft ca --unencrypted --name test
@@ -116,7 +124,8 @@ case $STEP in
     PID=$(show weft@home MainPID)
     weft status --network home | grep -q "^Weft\|^weft" || fail "0.3.3 doesn't run"
 
-    install /new
+    install /new peerlark
+    installed
     for unit in weft@home peerlark@home; do
       is "$unit runs" "$(systemctl is-active $unit)" active
       is "$unit's process" "$(show $unit MainPID)" "$PID"
@@ -161,8 +170,9 @@ case $STEP in
     ;;
   fresh)
     # nothing in the old directories: the new ones take their place
-    install /old
-    install /new
+    install /old weft-vpn
+    install /new peerlark
+    installed
     for dir in /etc/peerlark /var/lib/peerlark; do
       is "$dir" "$(stat -c %a $dir)" 700
     done

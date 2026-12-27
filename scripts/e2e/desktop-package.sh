@@ -1,6 +1,6 @@
 #!/bin/sh
 # The desktop app's packages in a container with systemd: they install with
-# weft-vpn's, the service runs, and stops when they're removed. In Debian
+# Peerlark's, the service runs, and stops when they're removed. In Debian
 # with the .deb, in Fedora with the .rpm. Needs podman and a network.
 #
 #   scripts/e2e/desktop-package.sh <directory with the four packages> [<with 0.3.3's>]
@@ -19,9 +19,13 @@ check() { # image, install, remove
   inside() { podman exec "$C" sh -ec "$1"; }
   for _ in $(seq 50); do inside 'systemctl is-system-running --wait' >/dev/null 2>&1 && break; sleep 0.2; done
   if [ -n "$OLD" ]; then
-    inside "$(echo "$2" | sed 's,/assets/,/old/,g')" >/dev/null
+    inside "$(echo "$2" | sed 's,/assets/peerlark,/old/weft-vpn,g')" >/dev/null
     inside 'systemctl is-active weft-service && systemctl is-enabled weft-service' >/dev/null ||
       { echo "FAIL: 0.3.3 does not run"; exit 1; }
+    # the old app goes on with the new peerlark alone
+    inside "$(echo "$2" | sed 's, /assets/peerlark-desktop[^ ]*,,')" >/dev/null
+    inside 'systemctl restart weft-service && [ -x /usr/bin/weft-desktop ] && peerlark version >/dev/null' ||
+      { echo "FAIL: the old app does not go with the new peerlark"; exit 1; }
   fi
   inside "$2" >/dev/null
   inside 'for _ in $(seq 50); do [ -S /run/weft-service/service.sock ] && break; sleep 0.2; done
@@ -58,8 +62,8 @@ RUN apt-get update -q && apt-get install -qy systemd systemd-sysv dbus python3 d
 CMD ["/sbin/init"]
 IMAGE
 check weft-package-deb \
-  'apt-get install -qy /assets/weft-vpn_*.deb /assets/weft-vpn-desktop_*.deb' \
-  'apt-get remove -qy weft-vpn-desktop'
+  'apt-get install -qy /assets/peerlark_*.deb /assets/peerlark-desktop_*.deb' \
+  'apt-get remove -qy peerlark-desktop'
 echo "Debian: ok"
 podman build -q -t weft-package-rpm - >/dev/null <<'IMAGE'
 FROM docker.io/library/fedora:43
@@ -67,6 +71,6 @@ RUN dnf -y -q install systemd python3 desktop-file-utils && dnf clean all
 CMD ["/sbin/init"]
 IMAGE
 check weft-package-rpm \
-  'dnf -y -q install --nogpgcheck /assets/weft-vpn-[0-9]*.rpm /assets/weft-vpn-desktop-*.rpm' \
-  'dnf -y -q remove weft-vpn-desktop'
+  'dnf -y -q install --nogpgcheck /assets/peerlark-[0-9]*.rpm /assets/peerlark-desktop-*.rpm' \
+  'dnf -y -q remove peerlark-desktop'
 echo "Fedora: ok"

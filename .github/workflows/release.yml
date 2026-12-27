@@ -24,11 +24,11 @@
 #
 #   SHA512SUMS                              the SHA-512 of every other file
 #   weft-1.2.3-x86_64-linux-musl.tar.gz    the static binary from the image
-#   weft-vpn_1.2.3-1_amd64.deb             the same binary, with the systemd
-#   weft-vpn-1.2.3-1.x86_64.rpm            unit, as packages (see
+#   peerlark_1.2.3-1_amd64.deb             the same binary, with the systemd
+#   peerlark-1.2.3-1.x86_64.rpm            unit, as packages (see
 #                                           dist/linux/nfpm.yaml)
-#   weft-vpn-desktop_1.2.3-1_amd64.deb     the desktop app, which needs the
-#   weft-vpn-desktop-1.2.3-1.x86_64.rpm    package above (see
+#   peerlark-desktop_1.2.3-1_amd64.deb     the desktop app, which needs the
+#   peerlark-desktop-1.2.3-1.x86_64.rpm    package above (see
 #                                           desktop/linux/nfpm.yaml)
 #   weft-1.2.3-macos.tar.gz                a universal binary (Intel and
 #                                           Apple silicon)

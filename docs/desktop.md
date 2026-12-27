@@ -17,12 +17,12 @@ The networks are the ones of the command line: `peerlark enroll` and the app see
 ## Installing It
 
 **Linux (beta):** each [release](https://github.com/justusjz/weft/releases) has the package
-`weft-vpn-desktop` for x86-64, which needs `weft-vpn` of the same version or a newer one. It runs on
+`peerlark-desktop` for x86-64, which needs `peerlark` of the same version or a newer one. It runs on
 Ubuntu 22.04, Debian 12, and newer ones, and on Fedora:
 
 ```sh
-sudo apt install ./weft-vpn_1.2.3-1_amd64.deb ./weft-vpn-desktop_1.2.3-1_amd64.deb
-sudo dnf install ./weft-vpn-1.2.3-1.x86_64.rpm ./weft-vpn-desktop-1.2.3-1.x86_64.rpm
+sudo apt install ./peerlark_1.2.3-1_amd64.deb ./peerlark-desktop_1.2.3-1_amd64.deb
+sudo dnf install ./peerlark-1.2.3-1.x86_64.rpm ./peerlark-desktop-1.2.3-1.x86_64.rpm
 ```
 
 From the source, on any distribution with systemd:

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Package a static Linux binary as a .deb and an .rpm (see
-# dist/linux/nfpm.yaml), into assets/: weft-vpn_<version>-1_<arch>.deb and
-# weft-vpn-<version>-1.<arch>.rpm, named as Debian and Fedora name packages.
+# dist/linux/nfpm.yaml), into assets/: peerlark_<version>-1_<arch>.deb and
+# peerlark-<version>-1.<arch>.rpm, named as Debian and Fedora name packages.
 # Run by the release workflow after `install-tools.sh nfpm`, from the
 # repository's root:
 #
@@ -14,6 +14,8 @@ binary="$2"
 arch="$3"
 mkdir -p assets
 export WEFT_VERSION="$version" WEFT_BINARY="$binary" WEFT_ARCH="$arch"
+# how both write a pre-release: before the release
+export WEFT_VERSION_DEB="${version/-/\~}"
 SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
 export SOURCE_DATE_EPOCH
 for packager in deb rpm; do

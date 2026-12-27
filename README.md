@@ -93,12 +93,13 @@ The same binary also comes as a Debian/Ubuntu and a Fedora/RHEL package, with th
 distribution with systemd:
 
 ```
-sudo apt install ./weft-vpn_1.2.3-1_amd64.deb      # arm64: weft-vpn_1.2.3-1_arm64.deb
-sudo dnf install ./weft-vpn-1.2.3-1.x86_64.rpm     # arm64: weft-vpn-1.2.3-1.aarch64.rpm
+sudo apt install ./peerlark_1.2.3-1_amd64.deb      # arm64: peerlark_1.2.3-1_arm64.deb
+sudo dnf install ./peerlark-1.2.3-1.x86_64.rpm     # arm64: peerlark-1.2.3-1.aarch64.rpm
 ```
 
-The desktop app for Linux (beta, x86-64) is a package of its own, `weft-vpn-desktop`, installed
-together with this one, see [docs/desktop.md](docs/desktop.md).
+The desktop app for Linux (beta, x86-64) is a package of its own, `peerlark-desktop`, installed
+together with this one, see [docs/desktop.md](docs/desktop.md). Both take the place of `weft-vpn` and
+`weft-vpn-desktop`, as they were called until 0.3.3; networks stay as they are.
 
 On Arch Linux, the AUR has it as `peerlark`, and the enrollment server as `peerlark-server`. There's no package repository for the others (yet):
 updates are installed the same way. Releases

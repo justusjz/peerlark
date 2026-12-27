@@ -116,11 +116,11 @@ jobs:
       - run: .github/scripts/package-linux.sh 0.0.0-ci target/release/peerlark amd64
       - run: |
           set -eu
-          sudo apt-get install -y ./assets/weft-vpn_*_amd64.deb
+          sudo apt-get install -y ./assets/peerlark_*_amd64.deb
           weft keygen --out "$RUNNER_TEMP/ci"
           peerlark print "$RUNNER_TEMP/ci.pub"
           systemd-analyze verify /usr/lib/systemd/system/peerlark@.service
-          sudo apt-get remove -y weft-vpn
+          sudo apt-get remove -y peerlark
 
   # The same on arm64, on GitHub's native runners: the release's Linux binary
   # and image are built for it too. AArch64 orders memory more weakly than
@@ -154,11 +154,11 @@ jobs:
       - run: .github/scripts/package-linux.sh 0.0.0-ci target/release/peerlark arm64
       - run: |
           set -eu
-          sudo apt-get install -y ./assets/weft-vpn_*_arm64.deb
+          sudo apt-get install -y ./assets/peerlark_*_arm64.deb
           weft keygen --out "$RUNNER_TEMP/ci"
           peerlark print "$RUNNER_TEMP/ci.pub"
           systemd-analyze verify /usr/lib/systemd/system/peerlark@.service
-          sudo apt-get remove -y weft-vpn
+          sudo apt-get remove -y peerlark
 
   # Windows: the C code is compiled with clang-cl (LLVM is on the runner),
   # and aws-lc-rs uses its prebuilt assembly objects instead of NASM. Tests
