@@ -8,7 +8,7 @@
 # Needs podman (no root), and once a network, to build the image:
 #
 #   cargo build --release
-#   scripts/e2e/networkmanager.sh target/release/weft
+#   scripts/e2e/networkmanager.sh target/release/peerlark
 set -e
 HERE=$(dirname "$(realpath "$0")")
 
@@ -23,7 +23,7 @@ RUN test ! -e /usr/lib/systemd/systemd-resolved || rm /usr/lib/systemd/systemd-r
 CMD ["/sbin/init"]
 IMAGE
   C=$(podman run -d --rm --systemd=always --privileged --network none \
-    -v "$BIN:/usr/bin/weft:ro" -v "$HERE:/e2e:ro" \
+    -v "$BIN:/usr/bin/peerlark:ro" -v "$BIN:/usr/bin/weft:ro" -v "$HERE:/e2e:ro" \
     -v "$HERE/../../dist/systemd/weft@.service:/etc/systemd/system/weft@.service:ro" $IMAGE)
   trap 'podman kill $C >/dev/null' EXIT
   podman exec "$C" /e2e/networkmanager.sh --inside

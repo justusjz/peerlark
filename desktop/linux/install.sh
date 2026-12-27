@@ -15,7 +15,8 @@ weft=1
 dir=${1:-}
 [ -n "$dir" ] || [ "$(id -u)" = 0 ] || { echo "run this as root" >&2; exit 1; }
 if [ -n "$weft" ]; then
-  install -Dm755 target/release/weft "$dir/usr/bin/weft"
+  install -Dm755 target/release/peerlark "$dir/usr/bin/peerlark"
+  ln -sf peerlark "$dir/usr/bin/weft"
   install -Dm644 dist/systemd/weft@.service -t "$dir/usr/lib/systemd/system/"
   install -dm700 "$dir/etc/weft" "$dir/var/lib/weft"
 fi

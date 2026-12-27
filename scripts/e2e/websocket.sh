@@ -9,7 +9,7 @@
 # user namespaces:
 #
 #   cargo build --release
-#   unshare -Urn scripts/e2e/websocket.sh target/release/weft [LOG_LEVEL]
+#   unshare -Urn scripts/e2e/websocket.sh target/release/peerlark [LOG_LEVEL]
 set -e
 BIN=$(realpath "$1"); LOG_LEVEL=${2:-info}
 WORK=$(mktemp -d)
@@ -82,7 +82,7 @@ ina nft add rule inet fw out meta l4proto udp drop
 
 fail() {
   echo "FAILED: $*"
-  pkill -f "[w]eft run --config" || true
+  pkill -f "[p]eerlark run --config" || true
   kill $APID $BPID 2>/dev/null || true
   for n in l a b; do echo "--- $n.log"; cat $n.log; done
   exit 1
@@ -120,7 +120,7 @@ ina "$BIN" status --config a.toml peer l | grep -q "path:.*10.9.1.1:4242" ||
 
 # the bracket keeps the pattern from matching the shell running it
 kill $L $A $B 2>/dev/null || true
-pkill -f "[w]eft run --config" || true
+pkill -f "[p]eerlark run --config" || true
 kill $APID $BPID 2>/dev/null || true
 wait 2>/dev/null || true
 for n in l a b; do echo "--- $n.log"; cat $n.log; done

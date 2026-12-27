@@ -8,7 +8,7 @@
 # namespaces:
 #
 #   cargo build --release
-#   unshare -Urn scripts/e2e/routes.sh target/release/weft [THREADS] [SECONDS]
+#   unshare -Urn scripts/e2e/routes.sh target/release/peerlark [THREADS] [SECONDS]
 #
 # This shell's network namespace is A; B, HA and HB are child namespaces.
 set -e
@@ -120,7 +120,7 @@ sleep 0.5
 # the bracket keeps these patterns from matching the shell running them
 kill $S $A $B 2>/dev/null || true
 pkill -f "[t]put.py server" || true
-pkill -f "[w]eft run --config" || true
+pkill -f "[p]eerlark run --config" || true
 kill $BPID $HAPID $HBPID 2>/dev/null || true
 wait 2>/dev/null || true
 echo "--- a.log"; cat a.log; echo "--- b.log"; cat b.log

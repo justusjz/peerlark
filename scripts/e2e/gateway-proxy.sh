@@ -8,7 +8,7 @@
 # root, only user namespaces:
 #
 #   cargo build --release
-#   unshare -Urn scripts/e2e/gateway-proxy.sh target/release/weft [SECONDS]
+#   unshare -Urn scripts/e2e/gateway-proxy.sh target/release/peerlark [SECONDS]
 #
 # This shell's network namespace is A; B and H are child namespaces.
 set -e

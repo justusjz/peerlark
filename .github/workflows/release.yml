@@ -317,7 +317,8 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       # the client's final (scratch) stage, written to out/ instead of an
-      # image: just out/weft; no attestations, which would be written there
+      # image: just out/peerlark and its old name, the symlink
+      # out/weft; no attestations, which would be written there
       # as files. (The server is only an image.)
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -346,14 +347,15 @@ jobs:
           version="${TAG#v}"
           name="weft-$version-$MACHINE-linux-musl"
           mkdir "assets" "$name"
-          cp out/weft LICENSE README.md "$name/"
-          chmod 755 "$name/weft"
+          cp out/peerlark LICENSE README.md "$name/"
+          ln -s peerlark "$name/weft"
+          chmod 755 "$name/peerlark"
           chmod 644 "$name/LICENSE" "$name/README.md"
           tar --sort=name --owner=0 --group=0 --numeric-owner \
             --mtime="@$(git log -1 --format=%ct)" -cf - "$name" \
             | gzip -9n > "assets/$name.tar.gz"
-          .github/scripts/sbom.sh out/weft "assets/$name.spdx.json" "$version"
-          .github/scripts/package-linux.sh "$version" out/weft "$ARCH"
+          .github/scripts/sbom.sh out/peerlark "assets/$name.spdx.json" "$version"
+          .github/scripts/package-linux.sh "$version" out/peerlark "$ARCH"
           sha512sum assets/*
           echo "name=$name" >> "$GITHUB_OUTPUT"
       # the packages contain the same binary, so the same SBOM; its file

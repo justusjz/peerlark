@@ -6,7 +6,7 @@
 # kernel.perf_event_paranoid=-1, to see kernel samples too):
 #
 #   cargo build --release --features insecure-test-mode
-#   unshare -Urn scripts/bench/tunnel.sh target/release/weft THREADS SECONDS PERF OUT [EXTRA_ARGS]
+#   unshare -Urn scripts/bench/tunnel.sh target/release/peerlark THREADS SECONDS PERF OUT [EXTRA_ARGS]
 #   python3 -I scripts/bench/cpu.py OUT SECONDS
 #   perf report -i OUT/b.perf --no-children --sort dso,sym --stdio -g none \
 #     | python3 -I scripts/bench/perf_categories.py

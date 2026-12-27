@@ -70,7 +70,7 @@ jobs:
         working-directory: ios/native
       - run: ios/typecheck/rust.sh
       - run: cargo build --locked --release
-      - run: cargo build --locked --release --features server --bin weft-server
+      - run: cargo build --locked --release --features server --bin peerlark-server
       - run: ios/native/test.sh
       - run: ios/typecheck/swift.sh
 

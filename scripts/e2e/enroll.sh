@@ -7,8 +7,8 @@
 # openssl for the test TLS certificates:
 #
 #   cargo build --release
-#   cargo build --release --features server --bin weft-server
-#   unshare -Urn scripts/e2e/enroll.sh target/release/weft
+#   cargo build --release --features server --bin peerlark-server
+#   unshare -Urn scripts/e2e/enroll.sh target/release/peerlark
 #
 # The server is the weft-server next to weft, or $SERVER_BIN.
 #
@@ -53,7 +53,7 @@
 # weft reauth find it without arguments.
 set -e
 BIN=$(realpath "$1")
-SERVER_BIN=$(realpath "${SERVER_BIN:-$(dirname "$BIN")/weft-server}")
+SERVER_BIN=$(realpath "${SERVER_BIN:-$(dirname "$BIN")/peerlark-server}")
 DIR=$(dirname "$(realpath "$0")")
 SCENARIO=${SCENARIO:-basic}
 WORK=$(mktemp -d)

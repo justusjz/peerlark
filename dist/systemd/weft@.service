@@ -34,10 +34,10 @@ ConditionPathExists=|/etc/weft/%i/config.toml
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/weft run --network %i
-ExecReload=/usr/bin/weft reload --network %i
+ExecStart=/usr/bin/peerlark run --network %i
+ExecReload=/usr/bin/peerlark reload --network %i
 # if it was killed: /etc/resolv.conf as it was before (see ReadWritePaths=)
-ExecStopPost=-/usr/bin/weft restore-dns
+ExecStopPost=-/usr/bin/peerlark restore-dns
 Restart=on-failure
 RestartSec=5s
 # SIGTERM only to the parent, which stops the node (closing its tunnels

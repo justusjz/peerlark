@@ -12,9 +12,16 @@ publish = false
 members = [".", "crates/weft-enroll"]
 default-members = [".", "crates/weft-enroll"]
 
+# The package is still called weft, from before the rename to Peerlark: only
+# the binaries have the new name. Packages and images also have the old
+# ones, weft and weft-server, as symlinks.
+[[bin]]
+name = "peerlark"
+path = "src/main.rs"
+
 # The enrollment server, built with --features server (see [features]).
 [[bin]]
-name = "weft-server"
+name = "peerlark-server"
 path = "src/bin/weft-server.rs"
 required-features = ["server"]
 

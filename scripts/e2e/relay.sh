@@ -6,7 +6,7 @@
 # namespaces:
 #
 #   cargo build --release
-#   unshare -Urn scripts/e2e/relay.sh target/release/weft [THREADS] [SECONDS]
+#   unshare -Urn scripts/e2e/relay.sh target/release/peerlark [THREADS] [SECONDS]
 set -e
 BIN=$(realpath "$1"); THREADS=${2:-1}; SECS=${3:-3}
 DIR=$(dirname "$(realpath "$0")")
@@ -111,7 +111,7 @@ grep -q 'tunnel removed peer=fd00::3 reason="closed by the peer"' a.log ||
 # the bracket keeps these patterns from matching the shell running them
 kill $S $LP $AP $BP 2>/dev/null || true
 pkill -f "[t]put.py server" || true
-pkill -f "[w]eft run --config" || true
+pkill -f "[p]eerlark run --config" || true
 kill $RA $RB $A $B 2>/dev/null || true
 wait 2>/dev/null || true
 for n in l a b; do echo "--- $n.log"; cat $n.log; done

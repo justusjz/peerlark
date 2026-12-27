@@ -5,7 +5,7 @@
 # it. Needs no root, only user namespaces:
 #
 #   cargo build --release
-#   unshare -Urn scripts/e2e/lighthouse.sh target/release/weft [THREADS] [SECONDS]
+#   unshare -Urn scripts/e2e/lighthouse.sh target/release/peerlark [THREADS] [SECONDS]
 set -e
 BIN=$(realpath "$1"); THREADS=${2:-1}; SECS=${3:-3}
 DIR=$(dirname "$(realpath "$0")")
@@ -85,7 +85,7 @@ sleep 0.5
 # the bracket keeps these patterns from matching the shell running them
 kill $S $L $A $B 2>/dev/null || true
 pkill -f "[t]put.py server" || true
-pkill -f "[w]eft run --config" || true
+pkill -f "[p]eerlark run --config" || true
 kill $APID $BPID 2>/dev/null || true
 wait 2>/dev/null || true
 for n in l a b; do echo "--- $n.log"; cat $n.log; done

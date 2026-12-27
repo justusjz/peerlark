@@ -7,8 +7,8 @@
 # Needs podman (no root), and once a network, to build the image:
 #
 #   cargo build --release
-#   cargo build --release --features server --bin weft-server
-#   scripts/e2e/service.sh target/release/weft
+#   cargo build --release --features server --bin peerlark-server
+#   scripts/e2e/service.sh target/release/peerlark
 set -e
 HERE=$(dirname "$(realpath "$0")")
 
@@ -24,8 +24,8 @@ CMD ["/sbin/init"]
 IMAGE
   DIST=$HERE/../../dist
   C=$(podman run -d --rm --systemd=always --privileged --network none \
-    -v "$BIN:/usr/bin/weft:ro" -v "$HERE:/e2e:ro" \
-    -v "$(dirname "$BIN")/weft-server:/usr/bin/weft-server:ro" \
+    -v "$BIN:/usr/bin/peerlark:ro" -v "$BIN:/usr/bin/weft:ro" -v "$HERE:/e2e:ro" \
+    -v "$(dirname "$BIN")/peerlark-server:/usr/bin/weft-server:ro" \
     -v "$DIST/systemd/weft@.service:/etc/systemd/system/weft@.service:ro" \
     -v "$DIST/systemd/weft-service.service:/etc/systemd/system/weft-service.service:ro" \
     -v "$DIST/linux/dev.nefario.weft.policy:/usr/share/polkit-1/actions/dev.nefario.weft.policy:ro" \

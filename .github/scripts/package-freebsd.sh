@@ -19,14 +19,15 @@ vm="$(dirname "$0")/../../scripts/freebsd-vm.sh"
 "$vm" ssh 'cd /root/weft && cargo auditable build --release --locked' >&2
 rm -rf "assets" "$name"
 mkdir "assets" "$name"
-"$vm" ssh 'cat /root/weft/target/release/weft' > "$name/weft"
-"$vm" ssh 'freebsd-version; file /root/weft/target/release/weft; ldd /root/weft/target/release/weft' >&2
+"$vm" ssh 'cat /root/weft/target/release/peerlark' > "$name/peerlark"
+ln -s peerlark "$name/weft"
+"$vm" ssh 'freebsd-version; file /root/weft/target/release/peerlark; ldd /root/weft/target/release/peerlark' >&2
 cp LICENSE README.md "$name/"
-chmod 755 "$name/weft"
+chmod 755 "$name/peerlark"
 chmod 644 "$name/LICENSE" "$name/README.md"
 tar --sort=name --owner=0 --group=0 --numeric-owner \
     --mtime="@$(git log -1 --format=%ct)" -cf - "$name" \
     | gzip -9n > "assets/$name.tar.gz"
-"$(dirname "$0")/sbom.sh" "$name/weft" "assets/$name.spdx.json" "$version"
+"$(dirname "$0")/sbom.sh" "$name/peerlark" "assets/$name.spdx.json" "$version"
 sha512sum "assets/$name.tar.gz" >&2
 echo "$name"

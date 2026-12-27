@@ -5,7 +5,7 @@ the system. Changes the machine's DNS settings (and restores them): for CI's
 machines and VMs, as root or Administrator, with a network.
 
     cargo build --release
-    sudo python3 -I scripts/e2e/dns_system.py target/release/weft
+    sudo python3 -I scripts/e2e/dns_system.py target/release/peerlark
 """
 
 import os

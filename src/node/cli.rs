@@ -38,7 +38,7 @@ use crate::{
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
-#[command(name = "weft", about = "A post-quantum overlay network", version)]
+#[command(name = "peerlark", about = "A post-quantum overlay network", version)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

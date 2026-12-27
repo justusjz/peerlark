@@ -37,7 +37,9 @@ COPY Cargo.toml Cargo.lock build.rs ./
 COPY src src
 COPY crates crates
 COPY vendor vendor
-RUN cargo auditable build --release --locked --bin weft && cp target/release/weft /weft
+RUN cargo auditable build --release --locked --bin peerlark && cp target/release/peerlark /peerlark
+# the name from before the rename, which existing setups may run
+RUN mkdir /rootfs-client && ln -s peerlark /rootfs-client/weft
 
 # The server, on top of the client's build (whose dependencies it reuses):
 # Node.js for its web interface (web/, see build.rs)
@@ -45,19 +47,21 @@ FROM build AS build-server
 RUN apk add --no-cache nodejs npm
 COPY web/package.json web/package-lock.json web/index.html web/tsconfig.json web/vite.config.ts web/
 COPY web/src web/src
-RUN cargo auditable build --release --locked --features server --bin weft-server \
-    && cp target/release/weft-server /weft-server
+RUN cargo auditable build --release --locked --features server --bin peerlark-server \
+    && cp target/release/peerlark-server /peerlark-server
 # its state directory, only root's: a named volume mounted there starts as
 # a copy of it, mode included
-RUN mkdir -p /rootfs/var/lib/weft-server && chmod 700 /rootfs/var/lib/weft-server
+RUN mkdir -p /rootfs/var/lib/weft-server && chmod 700 /rootfs/var/lib/weft-server \
+    && ln -s peerlark-server /rootfs/weft-server
 
 FROM scratch AS server
 COPY --from=build-server /rootfs/ /
-COPY --from=build-server /weft-server /weft-server
-ENTRYPOINT ["/weft-server"]
+COPY --from=build-server /peerlark-server /peerlark-server
+ENTRYPOINT ["/peerlark-server"]
 CMD ["run"]
 
 FROM scratch AS client
-COPY --from=build /weft /weft
-ENTRYPOINT ["/weft"]
+COPY --from=build /rootfs-client/ /
+COPY --from=build /peerlark /peerlark
+ENTRYPOINT ["/peerlark"]
 CMD ["run", "--config", "/etc/weft/config.toml"]

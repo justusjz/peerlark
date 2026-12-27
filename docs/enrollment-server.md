@@ -13,7 +13,7 @@ interface and its database. Releases publish it only as an image, for Linux on x
 web interface (see "Building" in the [README](../README.md)):
 
 ```
-cargo build --release --features server --bin weft-server
+cargo build --release --features server --bin peerlark-server
 ```
 
 It keeps everything in a database (SQLite), the network's settings and its CA key too, so that

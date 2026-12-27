@@ -27,10 +27,14 @@ license: Apache-2.0
 
 contents:
   - src: ${WEFT_BINARY}
-    dst: /usr/bin/weft
+    dst: /usr/bin/peerlark
     expand: true
     file_info:
       mode: 0755
+  # the name from before the rename, for scripts and units that have it
+  - src: peerlark
+    dst: /usr/bin/weft
+    type: symlink
   - src: dist/systemd/weft@.service
     dst: /usr/lib/systemd/system/weft@.service
     file_info:

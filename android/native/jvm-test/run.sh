@@ -5,7 +5,7 @@
 #   android/native/jvm-test/run.sh
 #
 # Needs a JDK, and Weft built (cargo build --release, for the profile, and
-# cargo build --release --features server --bin weft-server, for the
+# cargo build --release --features server --bin peerlark-server, for the
 # reference server it enrolls at, over plain HTTP on loopback).
 set -eu
 cd "$(dirname "$0")"
@@ -14,8 +14,8 @@ ROOT=$(realpath ../../..)
 WORK=$(mktemp -d)
 SERVER=
 trap '[ -z "$SERVER" ] || kill "$SERVER"; rm -rf "$WORK"' EXIT
-W=$ROOT/target/release/weft
-S=$ROOT/target/release/weft-server
+W=$ROOT/target/release/peerlark
+S=$ROOT/target/release/peerlark-server
 (
   cd "$WORK"
   "$W" ca --unencrypted --name "test CA" >/dev/null 2>&1

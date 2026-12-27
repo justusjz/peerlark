@@ -20,18 +20,21 @@ for target in "${targets[@]}"; do
 done
 rm -rf "assets" "$name"
 mkdir "assets" "$name"
-lipo -create -output "$name/weft" target/*-apple-darwin/release/weft
-lipo -info "$name/weft" >&2
+lipo -create -output "$name/peerlark" target/*-apple-darwin/release/peerlark
+lipo -info "$name/peerlark" >&2
+ln -s peerlark "$name/weft"
 cp LICENSE README.md "$name/"
-chmod 755 "$name/weft"
+chmod 755 "$name/peerlark"
 chmod 644 "$name/LICENSE" "$name/README.md"
 stamp=$(date -r "$(git log -1 --format=%ct)" +%Y%m%d%H%M.%S)
-touch -t "$stamp" "$name" "$name/weft" "$name/LICENSE" "$name/README.md"
+touch -t "$stamp" "$name/peerlark" "$name/LICENSE" "$name/README.md"
+touch -h -t "$stamp" "$name/weft"
+touch -t "$stamp" "$name"
 # bsdtar: the directory without recursing, then its files in a fixed order
 tar --format ustar --uid 0 --gid 0 --numeric-owner --no-xattrs --no-mac-metadata \
-    -cf - -n "$name" "$name/LICENSE" "$name/README.md" "$name/weft" \
+    -cf - -n "$name" "$name/LICENSE" "$name/README.md" "$name/peerlark" "$name/weft" \
     | gzip -9n > "assets/$name.tar.gz"
 # from the universal binary, which has both architectures' lists
-"$(dirname "$0")/sbom.sh" "$name/weft" "assets/$name.spdx.json" "$version"
+"$(dirname "$0")/sbom.sh" "$name/peerlark" "assets/$name.spdx.json" "$version"
 shasum -a 512 "assets/$name.tar.gz" >&2
 echo "$name"

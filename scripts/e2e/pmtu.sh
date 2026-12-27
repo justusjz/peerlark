@@ -9,7 +9,7 @@
 # user namespaces:
 #
 #   cargo build --release
-#   unshare -Urn scripts/e2e/pmtu.sh target/release/weft [SECONDS] [B'S BINARY]
+#   unshare -Urn scripts/e2e/pmtu.sh target/release/peerlark [SECONDS] [B'S BINARY]
 #
 # With LINK_MTU=1280 (IPv6's minimum) in the environment, the link takes
 # less than a tunnel needs to carry 1280-byte IPv6 packets (1360): they

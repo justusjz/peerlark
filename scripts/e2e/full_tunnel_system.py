@@ -6,7 +6,7 @@ still sends to its peer and looks names up. Cuts the machine off for some
 seconds: for CI's machines and VMs, as root or Administrator.
 
     cargo build --release
-    sudo python3 -I scripts/e2e/full_tunnel_system.py target/release/weft
+    sudo python3 -I scripts/e2e/full_tunnel_system.py target/release/peerlark
 """
 
 import os

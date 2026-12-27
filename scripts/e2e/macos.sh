@@ -5,7 +5,7 @@
 # SIGTERM stops both. No tunnel: there is only one machine.
 #
 #   cargo build --release
-#   sudo scripts/e2e/macos.sh target/release/weft
+#   sudo scripts/e2e/macos.sh target/release/peerlark
 set -e
 BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 WORK=$(mktemp -d)

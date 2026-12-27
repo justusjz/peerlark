@@ -63,6 +63,13 @@ An entry leaves this list when a release makes the change; the release notes say
   version 2 that only accepts suites 6 to 9: the suite in message 1 already decides the key
   schedule, so it decides what the signatures cover as well, and no new version is needed.
 
+## Rename to Peerlark
+
+- **The commands `weft` and `weft-server` go.** Weft is being renamed to Peerlark: the binaries
+  are `peerlark` and `peerlark-server`, and packages, archives and images have the old names as
+  symlinks (on Windows, a second copy), so that scripts and units keep working. Only the new
+  names would remain.
+
 ## Files
 
 - **Networks' configurations only in `/var/lib/weft/<name>`.** Today `weft run --network home`

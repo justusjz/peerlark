@@ -3,9 +3,9 @@
 # empty directory). Leaves its process in SERVER; `invite` makes an
 # invite, `machine_invite` one for a machine.
 # Needs weft and weft-server in target/release (cargo build --release;
-# cargo build --release --features server --bin weft-server).
-W=$ROOT/target/release/weft
-S=$ROOT/target/release/weft-server
+# cargo build --release --features server --bin peerlark-server).
+W=$ROOT/target/release/peerlark
+S=$ROOT/target/release/peerlark-server
 (cd "$WORK" && "$W" ca --unencrypted --name "test CA" >/dev/null 2>&1)
 PORT=${PORT:-47322}
 cat > "$WORK/server.toml" <<CONF

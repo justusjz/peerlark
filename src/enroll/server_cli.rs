@@ -23,8 +23,8 @@ pub const DEFAULT_SERVER_STATE: &str = if cfg!(windows) {
 
 #[derive(Parser)]
 #[command(
-    name = "weft-server",
-    about = "Weft's enrollment server, with its web interface and a lighthouse",
+    name = "peerlark-server",
+    about = "Peerlark's enrollment server, with its web interface and a lighthouse",
     version
 )]
 struct Cli {

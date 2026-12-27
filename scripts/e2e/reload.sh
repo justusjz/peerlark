@@ -17,7 +17,7 @@
 # Needs no root, only user namespaces:
 #
 #   cargo build --release
-#   unshare -Urn scripts/e2e/reload.sh target/release/weft
+#   unshare -Urn scripts/e2e/reload.sh target/release/peerlark
 set -e
 BIN=$(realpath "$1")
 WORK=$(mktemp -d)
@@ -67,7 +67,7 @@ B=$!
 sleep 1
 # $B is the shell running nsenter; signals must go to weft itself (the
 # bracket keeps the pattern from matching this shell)
-WEFT_B=$(pgrep -f "[w]eft run --config b.toml")
+WEFT_B=$(pgrep -f "[p]eerlark run --config b.toml")
 ping_b() { echo "--- $1"; ping -6 -c 5 -i 0.2 -W 1 fd00::2 | grep "packet loss" || true; }
 
 ping_b "1. pings allowed"

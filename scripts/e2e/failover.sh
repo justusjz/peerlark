@@ -6,7 +6,7 @@
 # is shut down (it tells A). Needs no root, only user namespaces:
 #
 #   cargo build --release
-#   unshare -Urn scripts/e2e/failover.sh target/release/weft
+#   unshare -Urn scripts/e2e/failover.sh target/release/peerlark
 #
 # This shell's network namespace is A; B, C and H are child namespaces.
 set -e

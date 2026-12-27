@@ -6,7 +6,7 @@
 # servers in another network namespace.
 #
 #   cargo build --release
-#   unshare -Urnm scripts/e2e/resolvconf.sh target/release/weft
+#   unshare -Urnm scripts/e2e/resolvconf.sh target/release/peerlark
 #
 # Also for musl's C library, which asks all servers at once: in an Alpine
 # container, with a static binary.

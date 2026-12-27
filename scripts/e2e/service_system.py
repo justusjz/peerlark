@@ -5,7 +5,7 @@ service, and stops with it. For CI's machines and VMs, as root or
 Administrator (Linux: see service.sh).
 
     cargo build --release
-    sudo python3 -I scripts/e2e/service_system.py target/release/weft
+    sudo python3 -I scripts/e2e/service_system.py target/release/peerlark
 """
 
 import importlib.util
@@ -94,7 +94,7 @@ def nodes():
     """The nodes' processes: not the service's own."""
     if WINDOWS:
         script = (
-            "Get-CimInstance Win32_Process -Filter \"Name='weft.exe'\" | "
+            f"Get-CimInstance Win32_Process -Filter \"Name='{os.path.basename(built)}'\" | "
             "Where-Object CommandLine -like '*--network*' | ForEach-Object ProcessId"
         )
         found = run("powershell.exe", "-NoProfile", "-Command", script, ok=False).split()

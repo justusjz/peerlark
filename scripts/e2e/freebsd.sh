@@ -7,7 +7,7 @@
 # system).
 #
 #   cargo build --release
-#   scripts/e2e/freebsd.sh target/release/weft [SECONDS]
+#   scripts/e2e/freebsd.sh target/release/peerlark [SECONDS]
 set -e
 BIN=$(realpath "$1"); SECS=${2:-3}
 DIR=$(dirname "$(realpath "$0")")

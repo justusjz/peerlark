@@ -12,7 +12,7 @@
 # root, only user namespaces:
 #
 #   cargo build --release
-#   unshare -Urn scripts/e2e/full-tunnel.sh target/release/weft
+#   unshare -Urn scripts/e2e/full-tunnel.sh target/release/peerlark
 set -e
 BIN=$(realpath "$1")
 DIR=$(dirname "$(realpath "$0")")
@@ -84,7 +84,7 @@ cleanup() {
   # the bracket keeps the pattern from matching the shell running it
   pkill -f "[w]hoami.py server" || true
   pkill -f "[d]nsd.py 198.51.100.5" || true
-  pkill -f "[w]eft run --config [cg].toml" || true
+  pkill -f "[p]eerlark run --config [cg].toml" || true
 }
 fail() {
   echo "FAIL: $1"

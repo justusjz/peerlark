@@ -7,7 +7,7 @@
 # Needs no root, only user namespaces:
 #
 #   cargo build --release
-#   unshare -Urn scripts/e2e/names.sh target/release/weft
+#   unshare -Urn scripts/e2e/names.sh target/release/peerlark
 #
 # This shell's network namespace is A; B is a child namespace.
 set -e
@@ -76,7 +76,7 @@ else
 fi
 
 kill $A $B $D 2>/dev/null || true
-pkill -f "[w]eft run --config" || true
+pkill -f "[p]eerlark run --config" || true
 kill $BPID 2>/dev/null || true
 wait 2>/dev/null || true
 echo "--- a.log"; cat a.log; echo "--- b.log"; cat b.log

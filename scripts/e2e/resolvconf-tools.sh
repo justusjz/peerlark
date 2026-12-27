@@ -6,7 +6,7 @@
 # Needs podman (no root), and once a network, to build the images:
 #
 #   cargo build --release
-#   scripts/e2e/resolvconf-tools.sh target/release/weft
+#   scripts/e2e/resolvconf-tools.sh target/release/peerlark
 set -e
 HERE=$(dirname "$(realpath "$0")")
 
@@ -27,7 +27,7 @@ CMD ["/sbin/init"]
 IMAGE
     echo "=== $tool"
     C=$(podman run -d --rm --systemd=always --privileged --network none \
-      -v "$BIN:/usr/bin/weft:ro" -v "$HERE:/e2e:ro" \
+      -v "$BIN:/usr/bin/peerlark:ro" -v "$BIN:/usr/bin/weft:ro" -v "$HERE:/e2e:ro" \
       -v "$HERE/../../dist/systemd/weft@.service:/etc/systemd/system/weft@.service:ro" $IMAGE)
     podman exec "$C" /e2e/resolvconf-tools.sh --inside $tool
     podman kill "$C" >/dev/null

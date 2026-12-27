@@ -7,7 +7,7 @@
 # no root, only user namespaces:
 #
 #   cargo build --release
-#   unshare -Urn scripts/e2e/segments.sh target/release/weft
+#   unshare -Urn scripts/e2e/segments.sh target/release/peerlark
 set -e
 BIN=$(realpath "$1")
 WORK=$(mktemp -d)

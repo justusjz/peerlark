@@ -211,7 +211,7 @@ install scripts). Without Node.js, `WEFT_WEB_DIST=<dir>` takes an interface buil
 it:
 
 ```
-cargo build --release --features server --bin weft-server
+cargo build --release --features server --bin peerlark-server
 ```
 
 The Docker images (see Docker) are built from the `Dockerfile` the same way.
@@ -228,7 +228,7 @@ run real nodes in network namespaces, without root:
 
 ```
 cargo build --release
-unshare -Urn scripts/e2e/nodes.sh target/release/weft 4 5   # two nodes, 4 threads, 5 s of TCP
+unshare -Urn scripts/e2e/nodes.sh target/release/peerlark 4 5   # two nodes, 4 threads, 5 s of TCP
 ```
 
 `lighthouse.sh`, `nat.sh` (hole punching through real NATs), `lan.sh` (nodes in one local network), `relay.sh` (symmetric NATs),
@@ -244,7 +244,7 @@ tests run in a VM (`scripts/freebsd-vm.sh`, QEMU with KVM, here and in CI):
 
 ```
 scripts/freebsd-vm.sh start && scripts/freebsd-vm.sh setup && scripts/freebsd-vm.sh sync
-scripts/freebsd-vm.sh ssh 'cd weft && cargo test && cargo build --release && scripts/e2e/freebsd.sh target/release/weft'
+scripts/freebsd-vm.sh ssh 'cd weft && cargo test && cargo build --release && scripts/e2e/freebsd.sh target/release/peerlark'
 ```
 
 ## Roadmap
