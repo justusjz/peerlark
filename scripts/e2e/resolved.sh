@@ -89,7 +89,7 @@ key = "/tmp/w/$1.key"
 ca = ["/tmp/w/ca.crt"]
 # not enough of the limit for it in a container
 lock_memory = false
-local_api = "/run/weft/$1.sock"
+local_api = "/run/peerlark/$1.sock"
 report_interval = 1
 CONF
 }
@@ -97,7 +97,7 @@ node l 1
 node home 2
 node second 3
 printf 'am_lighthouse = true\n[dns.serve]\nzone = "internal"\n' >> l.toml
-mkdir -p /run/weft
+mkdir -p /run/peerlark
 lan weft run --config l.toml 2>/tmp/l.log &
 for n in home second; do
   mkdir -p /etc/peerlark/$n

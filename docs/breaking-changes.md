@@ -77,6 +77,14 @@ An entry leaves this list when a release makes the change; the release notes say
   new ones go to `/var/lib/weft` where it exists. They would have to be moved to
   `/var/lib/peerlark` and `/etc/peerlark` first (see "Networks" in
   [configuration.md](configuration.md)), by hand or by the packages.
+- **The sockets move to `/run/peerlark`.** `peerlark enroll` writes `local_api =
+  "/run/peerlark/<name>.sock"` into a network's configuration, but the default without
+  `local_api` is still `/run/weft/weft.sock`, for scripts that use it and for systemd units made
+  by hand that only allow `/run/weft`; so are the server's (`/run/weft/server.sock` and
+  `/run/weft/server-lighthouse.sock`). The defaults would be `/run/peerlark/peerlark.sock`,
+  `server.sock` and `server-lighthouse.sock` there. Configurations that name a socket in
+  `/run/weft` can stay as they are, but `peerlark status` and the others would find such a node
+  only with `--network`, `--config` or `--local-api`.
 - **The server's variables `WEFT_SERVER_...` and its directory `/var/lib/weft-server` go.** The
   variables are `PEERLARK_SERVER_...`, with the old ones for those that aren't set, and the
   directory is `/var/lib/peerlark-server`, unless the old one exists. Compose files would have to

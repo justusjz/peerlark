@@ -318,51 +318,62 @@ pub fn create_config(name: &str, text: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// The local API a network's configuration gets when `weft enroll` makes
-/// it: one of its own, beside the default one, so that networks can run
-/// side by side.
+/// Where nodes' sockets are: the first is for new networks, the other is
+/// from before Peerlark's rename (and still has the default one, for
+/// configurations without `local_api`).
+#[cfg(target_os = "linux")]
+const SOCKETS: [&str; 2] = ["/run/peerlark", "/run/weft"];
+#[cfg(not(any(target_os = "linux", windows)))]
+const SOCKETS: [&str; 2] = ["/var/run/peerlark", "/var/run/weft"];
+
+/// The local API a network's configuration gets when `peerlark enroll`
+/// makes it: one of its own, beside the default one, so that networks can
+/// run side by side.
 pub fn local_api(name: &str) -> String {
     #[cfg(windows)]
     return format!(r"\\.\pipe\weft-{name}");
     #[cfg(not(windows))]
-    {
-        let dir = Path::new(crate::sys::api::DEFAULT)
-            .parent()
-            .unwrap_or(Path::new("/run/weft"));
-        dir.join(format!("{name}.sock")).display().to_string()
-    }
+    format!("{}/{name}.sock", SOCKETS[0])
 }
 
-/// The local APIs of the nodes running now: the sockets beside the default
-/// one that take connections (Unix; elsewhere none are found).
+/// The local APIs of the nodes running now: the sockets in `SOCKETS` that
+/// take connections (Unix; elsewhere none are found).
 pub fn running() -> Vec<String> {
     #[cfg(not(windows))]
-    {
-        let Some(dir) = Path::new(crate::sys::api::DEFAULT).parent() else {
-            return Vec::new();
-        };
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return Vec::new();
-        };
-        let mut found: Vec<String> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "sock"))
-            // a socket left behind by a node that stopped takes none
-            .filter(|p| std::os::unix::net::UnixStream::connect(p).is_ok())
-            .map(|p| p.display().to_string())
-            .collect();
-        found.sort();
-        found
-    }
+    return running_in(&SOCKETS);
     #[cfg(windows)]
     Vec::new()
 }
 
-/// The network whose local API `api` is (as `local_api` names it), if any.
+#[cfg(not(windows))]
+fn running_in(dirs: &[&str]) -> Vec<String> {
+    let mut found: Vec<String> = dirs
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "sock"))
+        // a socket left behind by a node that stopped takes none
+        .filter(|p| std::os::unix::net::UnixStream::connect(p).is_ok())
+        .map(|p| p.display().to_string())
+        .collect();
+    found.sort();
+    found
+}
+
+/// The network whose local API `api` is (as `local_api` names it, or did
+/// before Peerlark's rename), if any.
 pub fn of_local_api(api: &str) -> Option<String> {
-    let name = Path::new(api).file_stem()?.to_str()?;
-    (valid_name(name) && local_api(name) == api).then(|| name.to_owned())
+    let path = Path::new(api);
+    let name = path.file_stem()?.to_str()?;
+    #[cfg(not(windows))]
+    let ours = SOCKETS
+        .iter()
+        .any(|dir| path == Path::new(dir).join(format!("{name}.sock")));
+    #[cfg(windows)]
+    let ours = local_api(name) == api;
+    (valid_name(name) && ours).then(|| name.to_owned())
 }
 
 #[cfg(test)]
@@ -470,5 +481,32 @@ mod tests {
             Some("weft")
         );
         assert_eq!(of_local_api("/tmp/home.sock"), None);
+        // one from before
+        let old = format!("{}/home.sock", SOCKETS[1]);
+        assert_ne!(old, api);
+        assert_eq!(of_local_api(&old).as_deref(), Some("home"));
+        assert_eq!(of_local_api(&old.replace(".sock", ".txt")), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn running_nodes() {
+        use std::os::unix::net::UnixListener;
+        let tmp = std::env::temp_dir().join(format!("weft-running-{}", std::process::id()));
+        let (new, old) = (tmp.join("peerlark"), tmp.join("weft"));
+        let dirs = [new.to_str().unwrap(), old.to_str().unwrap()];
+        assert_eq!(running_in(&dirs), Vec::<String>::new());
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        let _home = UnixListener::bind(new.join("home.sock")).unwrap();
+        let _work = UnixListener::bind(old.join("work.sock")).unwrap();
+        // left behind
+        drop(UnixListener::bind(old.join("gone.sock")).unwrap());
+        let path = |dir: &Path, name: &str| dir.join(name).display().to_string();
+        assert_eq!(
+            running_in(&dirs),
+            [path(&new, "home.sock"), path(&old, "work.sock")]
+        );
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

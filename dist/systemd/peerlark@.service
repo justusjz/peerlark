@@ -14,7 +14,7 @@
 # found there.
 #
 # With more than one node, give each its own local API socket in its
-# config.toml, e.g. local_api = "/run/weft/home.sock" (`peerlark enroll` does):
+# config.toml, e.g. local_api = "/run/peerlark/home.sock" (`peerlark enroll` does):
 # the default, /run/weft/weft.sock, only works for one.
 #
 # Peerlark runs as two processes: a parent, which reads the configuration and
@@ -56,7 +56,8 @@ NoNewPrivileges=yes
 UMask=0077
 # the local API's socket; kept when one node stops, since others may use
 # the directory, too
-RuntimeDirectory=weft
+# (weft: from before the rename, and the default one's)
+RuntimeDirectory=peerlark weft
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 

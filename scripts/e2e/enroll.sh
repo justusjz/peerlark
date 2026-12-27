@@ -89,7 +89,6 @@ if [ -n "$NETWORKS" ]; then
   STATE=/var/lib/peerlark
   [ "$NETWORKS" != weft ] || { STATE=/var/lib/weft; mkdir $STATE; }
   mount -t tmpfs tmpfs /run
-  mkdir /run/weft
   # networks configured by hand, as the host's own
   BY_HAND=
   for d in /etc/peerlark /etc/weft; do

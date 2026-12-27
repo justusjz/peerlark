@@ -120,8 +120,8 @@ fn check_network(name: &str) -> io::Result<()> {
             ),
         ));
     }
-    // its local API would be the default one, of a node without a network
-    // (or will be, once that is called peerlark, too)
+    // the names of the default local API, of a node without a network: now,
+    // and once that is renamed to Peerlark, too
     if ["weft", "peerlark"].contains(&name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

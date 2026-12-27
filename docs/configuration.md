@@ -499,7 +499,7 @@ rmdir /etc/weft/home
 ```
 
 and in `/var/lib/weft/home/config.toml`, set `enrollment = "/var/lib/weft/home"` (and, to run
-other networks beside it, `local_api = "/run/weft/home.sock"`), then `systemctl start
+other networks beside it, `local_api = "/run/peerlark/home.sock"`), then `systemctl start
 peerlark@home`. A node configured by hand (certificate and key files of its own) can move the same
 way, its files with it, or stay in `/etc/weft`.
 
@@ -1338,8 +1338,8 @@ changing them needs a restart, too.
 pipe `\\.\pipe\weft`; the `local_api` setting changes it. `peerlark reload --network <name>` and
 `peerlark reload --config <file>` find it in the node's configuration file, `peerlark reload --local-api
 <name>` takes it directly, and plain `peerlark reload` talks to the one node running (on Linux, macOS
-and FreeBSD: the one socket in the default's directory that takes connections), else uses the
-default. In the Docker image: `docker exec <container> /peerlark reload`.
+and FreeBSD: the one socket that takes connections in `/run/peerlark`, where new networks have theirs,
+or `/run/weft`), else uses the default. In the Docker image: `docker exec <container> /peerlark reload`.
 
 Only root can use it. Peerlark creates the socket's directory with mode 700 if it doesn't exist (an
 existing one must belong to root and be writable only by it; Peerlark warns if a directory above
@@ -1351,8 +1351,8 @@ prompt there, no other program can take the pipe's name while Peerlark runs, and
 the other commands) refuse a pipe of that name that isn't owned by SYSTEM or Administrators: one
 another program created while Peerlark wasn't running.
 
-Each node on a machine needs its own `local_api`, e.g. `local_api = "/run/weft/home.sock"` for
-`peerlark@home` and `/run/weft/work.sock` for `peerlark@work` (`peerlark enroll` sets them so): a node
+Each node on a machine needs its own `local_api`, e.g. `local_api = "/run/peerlark/home.sock"` for
+`peerlark@home` and `/run/peerlark/work.sock` for `peerlark@work` (`peerlark enroll` sets them so): a node
 doesn't start if another one listens on its `local_api` already. The socket stays behind when Peerlark stops, and the next start
 replaces it.
 

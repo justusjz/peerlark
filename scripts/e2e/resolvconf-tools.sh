@@ -112,9 +112,9 @@ done
 base() {
   printf 'certificate = "%s/%s.crt"\nkey = "%s/%s.key"\nca = ["%s/ca.crt"]\n' $1 $2 $1 $2 $1
   printf 'lock_memory = false\nreport_interval = 1\ntun_name = "weft-%s"\n' $2
-  printf 'local_api = "/run/weft/%s.sock"\n' $2
+  printf 'local_api = "/run/peerlark/%s.sock"\n' $2
 }
-mkdir -p /run/weft /etc/peerlark/home/files
+mkdir -p /run/peerlark /etc/peerlark/home/files
 cp home.crt home.key ca.crt /etc/peerlark/home/files
 { echo 'listen = "[::]:4241"'; base /tmp/w l
   printf 'am_lighthouse = true\n[dns.serve]\nzone = "internal"\n'; } > l.toml

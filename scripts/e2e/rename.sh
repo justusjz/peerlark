@@ -131,8 +131,15 @@ case $STEP in
     running "after a restart"
     grep -q ^peerlark /tmp/status || fail "still the old one: $(cat /tmp/status)"
     is "nodes" "$(pgrep -fc '[p]eerlark run --network home')" "$(pgrep -fc 'peerlark run')"
-    # the other one, by the new name
+    # without a name: the one node running, whose socket is in /run/weft
+    peerlark status >/tmp/status 2>&1 || fail "not found: $(cat /tmp/status)"
+    # the other one, by the new name, with a socket as new networks have it
+    sed -i 's,/run/weft/,/run/peerlark/,' /var/lib/weft/lab/config.toml
     systemctl start peerlark@lab
+    for _ in $(seq 50); do peerlark status --network lab >/tmp/status 2>&1 && break; sleep 0.1; done
+    peerlark status >/tmp/status 2>&1 && fail "it chose one of two"
+    grep -q /run/peerlark/lab.sock /tmp/status && grep -q /run/weft/home.sock /tmp/status ||
+      fail "not both: $(cat /tmp/status)"
     is "the network in /var/lib/weft" "$(systemctl is-active weft@lab)" active
     systemctl stop weft@lab
     [ -f /etc/weft/home/config.toml ] && [ -f /var/lib/weft/lab/config.toml ] || fail "files are gone"
