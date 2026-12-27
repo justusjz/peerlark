@@ -93,6 +93,9 @@ sudo apt install ./weft-vpn_1.2.3-1_amd64.deb      # arm64: weft-vpn_1.2.3-1_arm
 sudo dnf install ./weft-vpn-1.2.3-1.x86_64.rpm     # arm64: weft-vpn-1.2.3-1.aarch64.rpm
 ```
 
+The desktop app for Linux (beta, x86-64) is a package of its own, `weft-vpn-desktop`, installed
+together with this one, see [docs/desktop.md](docs/desktop.md).
+
 On Arch Linux, the AUR has it as `weft-vpn`. There's no package repository for the others (yet):
 updates are installed the same way. Releases
 are immutable: once published, their files can't change. `SHA512SUMS` lists every file's

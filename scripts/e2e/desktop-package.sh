@@ -22,6 +22,11 @@ check() { # image, install, remove
     python3 -I /e2e/service_request.py "{\"command\": \"networks\"}" "r[\"networks\"]"
     weft-desktop --version
     ldd /usr/bin/weft-desktop | grep "not found" && exit 1
+    # those it opens when it starts, with X11 and with Wayland
+    for lib in libEGL.so.1 libGL.so.1 libX11.so.6 libX11-xcb.so.1 libXcursor.so.1 libXi.so.6 \
+        libxkbcommon.so.0 libxkbcommon-x11.so.0 libwayland-client.so.0 libwayland-egl.so.1; do
+      /sbin/ldconfig -p | grep -q "$lib" || { echo "FAIL: $lib is missing"; exit 1; }
+    done
     desktop-file-validate /usr/share/applications/dev.nefario.weft.desktop
     test -f /usr/share/polkit-1/actions/dev.nefario.weft.policy'
   inside "$3" >/dev/null

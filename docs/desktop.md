@@ -15,8 +15,16 @@ The networks are the ones of the command line: `weft enroll` and the app see eac
 
 ## Installing It
 
-**Linux:** the package `weft-vpn-desktop` (.deb or .rpm), beside `weft-vpn`. From the source, on any
-distribution with systemd:
+**Linux (beta):** each [release](https://github.com/justusjz/weft/releases) has the package
+`weft-vpn-desktop` for x86-64, which needs `weft-vpn` of the same version or a newer one. It runs on
+Ubuntu 22.04, Debian 12, and newer ones, and on Fedora:
+
+```sh
+sudo apt install ./weft-vpn_1.2.3-1_amd64.deb ./weft-vpn-desktop_1.2.3-1_amd64.deb
+sudo dnf install ./weft-vpn-1.2.3-1.x86_64.rpm ./weft-vpn-desktop-1.2.3-1.x86_64.rpm
+```
+
+From the source, on any distribution with systemd:
 
 ```sh
 cargo build --release

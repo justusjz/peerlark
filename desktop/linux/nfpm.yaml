@@ -73,14 +73,22 @@ scripts:
   postremove: dist/linux/daemon-reload.sh
 
 # The window's libraries are opened when it starts (X11's or Wayland's), so
-# they aren't in the binary's list
+# they aren't in the binary's list (scripts/e2e/desktop-package.sh checks
+# that they're there). The C library is the one of the Ubuntu CI and the
+# release build on
 overrides:
   deb:
     depends:
       - weft-vpn (>= ${WEFT_VERSION_DEB})
-      - libc6
+      - libc6 (>= 2.35)
       - libegl1
       - libgl1
+      - libwayland-client0
+      - libwayland-egl1
+      - libx11-6
+      - libx11-xcb1
+      - libxcursor1
+      - libxi6
       - libxkbcommon0
       - libxkbcommon-x11-0
     recommends:
@@ -89,8 +97,15 @@ overrides:
   rpm:
     depends:
       - weft-vpn >= ${WEFT_VERSION_DEB}
+      - glibc >= 2.35
       - libglvnd-egl
       - libglvnd-glx
+      - libwayland-client
+      - libwayland-egl
+      - libX11
+      - libX11-xcb
+      - libXcursor
+      - libXi
       - libxkbcommon
       - libxkbcommon-x11
     recommends:
