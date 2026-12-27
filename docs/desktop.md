@@ -1,17 +1,18 @@
 # The Desktop App
 
-`weft-desktop` is a window and an icon in the panel for the networks of a computer with Linux, macOS,
+`peerlark-desktop` is a window and an icon in the panel for the networks of a computer with Linux, macOS,
 Windows or FreeBSD: join a network with an invite, connect and disconnect it, see its devices, and
 decide which of its routes, names and segments to use and what gets through the firewall. It does the
 same as the Android app, except that several networks can be connected at the same time.
 
 ![The window: the networks on the left, one of them with its offers, addresses and devices on the right](assets/desktop.png)
 
-The app has no rights of its own. It asks a small service, `weft service run`, which runs as root (on
+The app has no rights of its own. It asks a small service, `peerlark service run`, which runs as root (on
 Windows as SYSTEM) and decides what the user may do.
 
-The networks are the ones of the command line: `weft enroll` and the app see each other's, in
-`/var/lib/peerlark` (Windows: `C:\ProgramData\weft`) and `/etc/peerlark`, or those from before the rename (see "Networks" in [configuration.md](configuration.md)).
+The networks are the ones of the command line: `peerlark enroll` and the app see each other's, in
+`/var/lib/peerlark` (Windows: `C:\ProgramData\Peerlark`) and `/etc/peerlark`, or those from before the rename (see
+"Networks" in [configuration.md](configuration.md)).
 
 ## Installing It
 
@@ -35,20 +36,29 @@ sudo desktop/linux/install.sh
 The window opens with X11 and Wayland and needs OpenGL. The icon in the panel is a StatusNotifierItem:
 KDE, Xfce, Cinnamon and others show it, GNOME with the extension "AppIndicator and KStatusNotifierItem
 Support" (Ubuntu has it already). Without one, there are still the window and the notifications. The
-icon starts with the session, from `/etc/xdg/autostart/dev.nefario.weft.tray.desktop`; turn it off in
+icon starts with the session, from `/etc/xdg/autostart/dev.peerlark.Peerlark.tray.desktop`; turn it off in
 the desktop's settings, or for one user with a file of that name in `~/.config/autostart` that contains
 `Hidden=true`.
 
 **macOS:** `desktop/macos/package.sh` builds an installer, which puts the app into `/Applications` and
-`weft` into `/Library/Application Support/Weft`, and starts the service. **Windows:** `desktop/windows/install.ps1` puts `weft.exe` and `weft-desktop.exe`
-from its own directory into `C:\Program Files\Weft` and installs the service. Neither is signed. The
+`peerlark` into `/Library/Application Support/Peerlark`, and starts the service. **Windows:**
+`desktop/windows/install.ps1` puts `peerlark.exe` and `peerlark-desktop.exe` from its own directory
+into `C:\Program Files\Peerlark` and installs the service. Neither is signed. The
 service must be in a place only administrators can write to, and refuses to be installed elsewhere.
 
-**FreeBSD:** build it as on Linux (without `install.sh`), and run `weft service run` as root.
+**FreeBSD:** build it as on Linux (without `install.sh`), and run `peerlark service run` as root.
 
 Links with invites (`weft://…`) open the app on Linux and Windows. On macOS, paste the invite.
 If the window is open already, the link goes to it, over a socket (Windows: a named pipe) that only
 the same user can open; a join that was waiting for a sign-in there is cancelled for the new one.
+
+### Updating from Weft
+
+Weft was renamed to Peerlark, and an update from it keeps the networks and who may manage them.
+`weft-desktop` and the unit `weft-service` are other names of `peerlark-desktop` and
+`peerlark-service` on Linux. To the desktop, it's a new app, though: pin it again if it was pinned,
+turn its icon's autostart off again if it was off, and choose it again for links with invites if the
+desktop asks. On Windows and macOS, the installers remove the old app.
 
 ## Who May Do What
 
@@ -56,7 +66,7 @@ the same user can open; a join that was waiting for a sign-in there is cancelled
 |---|---|---|---|
 | | see the networks and their devices, connect and disconnect, sign in again, read the log | join and leave, rename, routes, names and segments, firewall rules | import a configuration |
 | root, programs run as administrator | yes | yes | yes |
-| users allowed with `weft service allow` | yes | yes | Linux: with an administrator's password |
+| users allowed with `peerlark service allow` | yes | yes | Linux: with an administrator's password |
 | who is logged in at the computer | yes | Linux: with an administrator's password | Linux: with an administrator's password |
 | everyone else (e.g. over SSH) | Linux: with an administrator's password | Linux: with an administrator's password | Linux: with an administrator's password |
 
@@ -64,10 +74,10 @@ So whoever sits at the computer can turn a network on and off, as with Wi-Fi, bu
 are, and what they may do, is an administrator's decision. For a computer that only you use:
 
 ```sh
-sudo weft service allow          # you: whoever ran sudo
-sudo weft service allow alice    # or someone else
-sudo weft service users          # who may
-sudo weft service deny alice
+sudo peerlark service allow          # you: whoever ran sudo
+sudo peerlark service allow alice    # or someone else
+sudo peerlark service users          # who may
+sudo peerlark service deny alice
 ```
 
 Such a user can join a network whose routes take over the computer's traffic, or open its ports: only
@@ -75,7 +85,8 @@ allow those you'd trust with that. They still can't read a network's key, or imp
 (which can name any file on the computer).
 
 On Linux, polkit decides about everyone else, with the actions `dev.nefario.weft.use`,
-`dev.nefario.weft.manage` and `dev.nefario.weft.administer`; an administrator's password counts for a
+`dev.nefario.weft.manage` and `dev.nefario.weft.administer` (still with the names from before Weft
+was renamed to Peerlark, so that existing rules keep working); an administrator's password counts for a
 few minutes, except for importing. Rules in `/etc/polkit-1/rules.d` change that, e.g. to let the group `vpn` manage networks:
 
 ```js
@@ -85,7 +96,7 @@ polkit.addRule(function(action, subject) {
 ```
 
 On macOS and Windows, "Unlock" in the app asks for an administrator once, and allows the user from then
-on (`weft service allow`). On FreeBSD, and on Linux without polkit, only root and allowed users may use
+on (`peerlark service allow`). On FreeBSD, and on Linux without polkit, only root and allowed users may use
 the app.
 
 ## What the Service Does
@@ -105,6 +116,6 @@ settings (the allowed users, names of networks) in `/var/lib/peerlark/*.json`.
 
 ## Trying It
 
-`weft-desktop --demo` shows the app with a few networks that only exist in it. The tests in
+`peerlark-desktop --demo` shows the app with a few networks that only exist in it. The tests in
 `desktop/src/app_tests.rs` use the same, and draw screenshots with `WEFT_SCREENSHOTS=<directory>`.
 `scripts/e2e/service.sh` and `scripts/e2e/service_system.py` test the service with real networks.

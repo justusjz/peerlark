@@ -27,7 +27,7 @@ IMAGE
     -v "$BIN:/usr/bin/peerlark:ro" -v "$BIN:/usr/bin/weft:ro" -v "$HERE:/e2e:ro" \
     -v "$(dirname "$BIN")/peerlark-server:/usr/bin/weft-server:ro" \
     -v "$DIST/systemd/peerlark@.service:/etc/systemd/system/peerlark@.service:ro" \
-    -v "$DIST/systemd/weft-service.service:/etc/systemd/system/weft-service.service:ro" \
+    -v "$DIST/systemd/peerlark-service.service:/etc/systemd/system/peerlark-service.service:ro" \
     -v "$DIST/linux/dev.nefario.weft.policy:/usr/share/polkit-1/actions/dev.nefario.weft.policy:ro" \
     $IMAGE)
   trap 'podman kill $C >/dev/null' EXIT
@@ -38,7 +38,7 @@ fi
 fail() {
   echo "FAIL: $*"
   tail -5 /tmp/w/server.log
-  journalctl --no-pager -n 40 -u 'peerlark@*' -u weft-service -u polkit
+  journalctl --no-pager -n 40 -u 'peerlark@*' -u peerlark-service -u polkit
   exit 1
 }
 wait_for() {
@@ -100,13 +100,13 @@ lan weft-server run --state /tmp/w/server --secret-file secret --listen 10.9.0.1
   --lighthouse-lock-memory false --lighthouse-local-api /tmp/w/lh.sock 2>server.log &
 wait_for "the server doesn't start" test -S server.sock
 cp tls-ca.pem /etc/peerlark-tls-ca.pem
-for unit in weft-service.service peerlark@.service; do
+for unit in peerlark-service.service peerlark@.service; do
   mkdir -p /etc/systemd/system/$unit.d
   printf '[Service]\nEnvironment=SSL_CERT_FILE=/etc/peerlark-tls-ca.pem\n' > /etc/systemd/system/$unit.d/ca.conf
 done
-systemd-analyze verify /etc/systemd/system/weft-service.service || fail "the unit has mistakes"
+systemd-analyze verify /etc/systemd/system/peerlark-service.service || fail "the unit has mistakes"
 systemctl daemon-reload
-systemctl start weft-service
+systemctl start peerlark-service
 wait_for "no socket" test -S /run/weft-service/service.sock
 
 echo "- who may what"
@@ -126,8 +126,8 @@ expect bob "$NETWORKS" 'r["networks"]["manage"], r["networks"]["unlock"]' "(Fals
 expect bob '{"command": "join", "invite": "x"}' 'r.get("denied")' True
 expect bob '{"command": "unlock"}' 'r.get("denied")' True
 expect alice "$NETWORKS" 'r.get("denied")' True
-weft service allow alice
-weft service users | grep -q '^alice ' || fail "alice isn't in the list"
+peerlark service allow alice
+peerlark service users | grep -q '^alice ' || fail "alice isn't in the list"
 expect alice "$NETWORKS" 'r["networks"]["manage"]' True
 expect alice '{"command": "import", "label": "x", "text": ""}' 'r.get("denied")' True
 
@@ -187,7 +187,7 @@ done
 
 echo "- the service restarts: the network doesn't"
 pid=$(systemctl show -P MainPID peerlark@e2e-ca)
-systemctl restart weft-service
+systemctl restart peerlark-service
 wait_for "no socket" ask bob "$NETWORKS"
 [ "$(systemctl show -P MainPID peerlark@e2e-ca)" = "$pid" ] || fail "the network was restarted"
 
@@ -198,7 +198,7 @@ expect bob "$NETWORKS" 'n["e2e-ca"]["state"], n["e2e-ca"]["autostart"]' "('stopp
 expect alice '{"command": "delete", "network": "e2e-ca"}' 'r["ok"]' True
 expect alice "$NETWORKS" 'n' "{}"
 [ ! -e /var/lib/peerlark/e2e-ca ] || fail "its key is left"
-weft service deny alice
+peerlark service deny alice
 expect alice "$NETWORKS" 'r.get("denied")' True
 
 echo "- nonsense"

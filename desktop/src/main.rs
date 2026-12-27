@@ -1,5 +1,5 @@
 //! The desktop app: a window for this computer's networks, and an icon in
-//! the panel. Both ask Weft's service (`weft::desktop`), and may only do
+//! the panel. Both ask Peerlark's service (`weft::desktop`), and may only do
 //! what it lets this user do.
 
 // no console window
@@ -28,18 +28,21 @@ use backend::{Backend, Demo, Service};
 use eframe::egui::{IconData, ViewportBuilder};
 use instance::{Claim, Role};
 
+/// Also the name of the .desktop file and the icon.
+pub const APP_ID: &str = "dev.peerlark.Peerlark";
+
 const USAGE: &str = "\
-Usage: weft-desktop [--demo] [--tray | <invite>]
+Usage: peerlark-desktop [--demo] [--tray | <invite>]
 
   <invite>  Join a network: weft://enroll?... or a join link
   --tray    Only the icon in the panel, and notifications
-  --demo    Imitate Weft's service, with a few networks";
+  --demo    Imitate Peerlark's service, with a few networks";
 
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("weft-desktop: {e}");
+            eprintln!("peerlark-desktop: {e}");
             ExitCode::FAILURE
         }
     }
@@ -53,7 +56,7 @@ fn run() -> Result<(), String> {
             "--demo" => demo = true,
             "--tray" => only_tray = true,
             "--version" => {
-                println!("weft-desktop {}", env!("CARGO_PKG_VERSION"));
+                println!("peerlark-desktop {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             "--help" | "-h" => {
@@ -70,7 +73,7 @@ fn run() -> Result<(), String> {
     };
     #[cfg(windows)]
     if let Err(e) = integrate::set_up() {
-        eprintln!("weft-desktop: {e}");
+        eprintln!("peerlark-desktop: {e}");
     }
     if only_tray {
         return tray::run(backend, !demo);
@@ -81,7 +84,7 @@ fn run() -> Result<(), String> {
         Ok(Claim::First(listener)) => Some(listener),
         Err(e) => {
             // a second window is better than none
-            eprintln!("weft-desktop: {e}");
+            eprintln!("peerlark-desktop: {e}");
             None
         }
     };
@@ -91,9 +94,8 @@ fn run() -> Result<(), String> {
     }
     const ICON: u32 = 128;
     let window = ViewportBuilder::default()
-        .with_title("Weft")
-        // the name of the .desktop file
-        .with_app_id("dev.nefario.weft")
+        .with_title("Peerlark")
+        .with_app_id(APP_ID)
         .with_inner_size([940.0, 720.0])
         .with_min_inner_size([640.0, 420.0])
         .with_icon(IconData {
@@ -106,7 +108,7 @@ fn run() -> Result<(), String> {
         ..eframe::NativeOptions::default()
     };
     let ran = eframe::run_native(
-        "dev.nefario.weft",
+        APP_ID,
         options,
         Box::new(move |cc| {
             let app = App::new(&cc.egui_ctx, backend, invite);

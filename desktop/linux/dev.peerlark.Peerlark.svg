@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+<title>Peerlark</title>
+<rect width="64" height="64" rx="14" fill="#2a5db0"/>
+<g transform="translate(10.2 10.5) scale(.69)">
+<path d="M46 12L63 24L46 36Z" fill="#a9c5f5"/>
+<path fill-rule="evenodd" d="M12 26V62C20 58 25 52 26 44H32A20 20 0 0 0 32 4C23 4 15 4 7 1C9 6 12 9 16 12C11 13 6 13 1 11C8 15 12 19 12 26ZM39 21A5 5 0 1 0 29 21A5 5 0 1 0 39 21Z" fill="#fff"/>
+</g>
+</svg>

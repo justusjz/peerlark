@@ -1,22 +1,22 @@
 #!/bin/bash
-# Build the macOS installer, assets/weft-desktop-<version>-macos.pkg: the app
-# in /Applications, and weft, which the service runs as root, where only root
+# Build the macOS installer, assets/peerlark-desktop-<version>-macos.pkg: the app
+# in /Applications, and peerlark, which the service runs as root, where only root
 # can write (unlike /Applications, which the group admin can). Not signed:
 # macOS only opens it after its quarantine attribute is removed
 # (xattr -d com.apple.quarantine <file>).
 #
-#   package.sh <version> <weft> <weft-desktop>
+#   package.sh <version> <peerlark> <peerlark-desktop>
 set -euo pipefail
-version=$1 weft=$(realpath "$2") desktop=$(realpath "$3")
+version=$1 peerlark=$(realpath "$2") desktop=$(realpath "$3")
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
-app="$work/root/Applications/Weft.app/Contents"
-installed="/Library/Application Support/Weft"
+app="$work/root/Applications/Peerlark.app/Contents"
+installed="/Library/Application Support/Peerlark"
 umask 022
 mkdir -p "$app/MacOS" "$app/Resources" "$work/root$installed" "$work/scripts" assets
-install -m755 "$weft" "$work/root$installed/weft"
-ln -s "$installed/weft" "$app/MacOS/weft"
-install -m755 "$desktop" "$app/MacOS/weft-desktop"
+install -m755 "$peerlark" "$work/root$installed/peerlark"
+ln -s "$installed/peerlark" "$app/MacOS/peerlark"
+install -m755 "$desktop" "$app/MacOS/peerlark-desktop"
 cp LICENSE desktop/assets/fonts/LICENSE.txt "$app/Resources/"
 # the numbers alone, as Apple wants them
 numbers=${version%%-*}
@@ -25,11 +25,11 @@ cat > "$app/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>dev.nefario.weft</string>
-  <key>CFBundleName</key><string>Weft</string>
-  <key>CFBundleDisplayName</key><string>Weft</string>
-  <key>CFBundleExecutable</key><string>weft-desktop</string>
-  <key>CFBundleIconFile</key><string>weft</string>
+  <key>CFBundleIdentifier</key><string>dev.peerlark.Peerlark</string>
+  <key>CFBundleName</key><string>Peerlark</string>
+  <key>CFBundleDisplayName</key><string>Peerlark</string>
+  <key>CFBundleExecutable</key><string>peerlark-desktop</string>
+  <key>CFBundleIconFile</key><string>peerlark</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$numbers</string>
   <key>CFBundleVersion</key><string>$numbers</string>
@@ -39,24 +39,29 @@ cat > "$app/Info.plist" <<PLIST
 </plist>
 PLIST
 # the icon, drawn from the .svg by Quick Look
-qlmanage -t -s 1024 -o "$work" desktop/linux/dev.nefario.weft.svg >/dev/null
-mkdir "$work/weft.iconset"
+qlmanage -t -s 1024 -o "$work" desktop/linux/dev.peerlark.Peerlark.svg >/dev/null
+mkdir "$work/peerlark.iconset"
 for size in 16 32 128 256 512; do
-    sips -z $size $size "$work/dev.nefario.weft.svg.png" \
-        --out "$work/weft.iconset/icon_${size}x$size.png" >/dev/null
-    sips -z $((size * 2)) $((size * 2)) "$work/dev.nefario.weft.svg.png" \
-        --out "$work/weft.iconset/icon_${size}x$size@2x.png" >/dev/null
+    sips -z $size $size "$work/dev.peerlark.Peerlark.svg.png" \
+        --out "$work/peerlark.iconset/icon_${size}x$size.png" >/dev/null
+    sips -z $((size * 2)) $((size * 2)) "$work/dev.peerlark.Peerlark.svg.png" \
+        --out "$work/peerlark.iconset/icon_${size}x$size@2x.png" >/dev/null
 done
-iconutil -c icns -o "$app/Resources/weft.icns" "$work/weft.iconset"
+iconutil -c icns -o "$app/Resources/peerlark.icns" "$work/peerlark.iconset"
 cat > "$work/scripts/postinstall" <<'SCRIPT'
 #!/bin/sh
-exec "/Library/Application Support/Weft/weft" service install
+set -e
+"/Library/Application Support/Peerlark/peerlark" service install
+# an installation from before the rename
+rm -rf /Applications/Weft.app
+rm -f "/Library/Application Support/Weft/weft"
+rmdir "/Library/Application Support/Weft" 2>/dev/null || true
 SCRIPT
 chmod 755 "$work/scripts/postinstall"
 # always there, not wherever another copy of the app is
 pkgbuild --analyze --root "$work/root" "$work/components.plist" >/dev/null
 plutil -replace 0.BundleIsRelocatable -bool false "$work/components.plist"
 pkgbuild --root "$work/root" --component-plist "$work/components.plist" \
-    --scripts "$work/scripts" --identifier dev.nefario.weft --version "$numbers" \
-    --ownership recommended "assets/weft-desktop-$version-macos.pkg"
+    --scripts "$work/scripts" --identifier dev.peerlark.Peerlark --version "$numbers" \
+    --ownership recommended "assets/peerlark-desktop-$version-macos.pkg"
 rm -r "$work"

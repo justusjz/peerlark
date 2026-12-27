@@ -33,6 +33,8 @@ pub enum Claim {
 }
 
 fn file(role: Role) -> io::Result<PathBuf> {
+    // the names from before the rename to Peerlark: after an update, the old
+    // version may still be running
     let name = match role {
         Role::Window => "weft-window",
         Role::Tray => "weft-tray",

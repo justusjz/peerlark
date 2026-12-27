@@ -60,7 +60,7 @@ impl Menu {
     fn of(networks: Option<&Networks>) -> Menu {
         let Some(networks) = networks else {
             return Menu {
-                summary: "Weft's service doesn't answer".into(),
+                summary: "Peerlark's service doesn't answer".into(),
                 ..Menu::default()
             };
         };
@@ -151,7 +151,7 @@ fn follow(
                 };
                 if let Some(failure) = failure {
                     notify(News {
-                        title: "Weft".into(),
+                        title: "Peerlark".into(),
                         text: crate::format::sentence(&failure),
                     });
                 }
@@ -191,7 +191,7 @@ fn notify(news: News) {
     std::thread::spawn(move || {
         let mut notification = notify_rust::Notification::new();
         notification
-            .appname("Weft")
+            .appname("Peerlark")
             .summary(&news.title)
             .body(&news.text);
         imp::show(notification);

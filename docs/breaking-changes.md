@@ -91,6 +91,18 @@ An entry leaves this list when a release makes the change; the release notes say
   be changed (the volume mounted at the new path), or the server would start without its database.
   It should refuse to start then, rather than offer to set a new network up.
 
+- **The desktop app's old names go.** `weft-desktop` and the unit `weft-service.service` are symlinks
+  to `peerlark-desktop` and `peerlark-service.service`. Three things still have the old name
+  itself, and would change: polkit's actions (`dev.nefario.weft.use`, `.manage` and
+  `.administer`, which administrators' rules in `/etc/polkit-1/rules.d` would have to follow), the
+  service's socket (`/run/weft-service/service.sock`, on Windows `\\.\pipe\weft-service`), and the
+  sockets by which a second start finds the running app (`weft-window` and `weft-tray`). An app that
+  still runs from before that update would have to be started again.
+- **On Windows, `C:\ProgramData\weft` and `C:\ProgramData\weft-server` aren't used anymore**, as
+  `/var/lib/weft` on Linux, and the default pipes `\\.\pipe\weft`, `weft-server` and
+  `weft-server-lighthouse` get their new names (new networks have `\\.\pipe\peerlark-<name>`
+  already).
+
 ## Files
 
 - **Networks' configurations only in `/var/lib/peerlark/<name>`.** Today `peerlark run --network home`

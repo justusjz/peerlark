@@ -3,7 +3,7 @@
 # service: the window opens, a second start hands its invite to it, and the
 # icon in the panel has a menu that connects networks.
 #
-#   xvfb-run -a dbus-run-session -- scripts/e2e/desktop.sh <weft-desktop>
+#   xvfb-run -a dbus-run-session -- scripts/e2e/desktop.sh <peerlark-desktop>
 set -eu
 APP=$(realpath "$1")
 WORK=$(mktemp -d)
@@ -20,12 +20,12 @@ wait_for() {
 
 "$APP" --demo >"$WORK/window.log" 2>&1 &
 WINDOW=$!
-wait_for "no window" xdotool search --name '^Weft$'
+wait_for "no window" xdotool search --name '^Peerlark$'
 sleep 2
 kill -0 $WINDOW || fail "the window ended"
 timeout 5 "$APP" --demo 'weft://enroll?server=https://friends.example.net' ||
   fail "a second start doesn't end"
-[ "$(xdotool search --name '^Weft$' | wc -l)" = 1 ] || fail "a second window"
+[ "$(xdotool search --name '^Peerlark$' | wc -l)" = 1 ] || fail "a second window"
 kill -0 $WINDOW || fail "the window ended with an invite"
 
 "$APP" --demo --tray >"$WORK/tray.log" 2>&1 &

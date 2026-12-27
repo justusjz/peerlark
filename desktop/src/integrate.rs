@@ -1,12 +1,13 @@
 //! Windows: what other systems' packages do with files, for the user who
 //! starts the app: links with invites open it, the icon starts with the
-//! session, and notifications come from "Weft".
+//! session, and notifications come from "Peerlark".
 
 use std::io;
 
 use windows_registry::CURRENT_USER;
 
-pub const APP_ID: &str = "dev.nefario.weft";
+use crate::APP_ID;
+
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 pub fn set_up() -> io::Result<()> {
@@ -21,13 +22,17 @@ pub fn set_up() -> io::Result<()> {
     }
     let program = program.display();
     let class = CURRENT_USER.create(r"Software\Classes\weft")?;
-    class.set_string("", "URL:Weft invite")?;
+    class.set_string("", "URL:Peerlark invite")?;
     class.set_string("URL Protocol", "")?;
     let open = class.create(r"shell\open\command")?;
     open.set_string("", format!("\"{program}\" \"%1\""))?;
     let id = CURRENT_USER.create(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
-    id.set_string("DisplayName", "Weft")?;
+    id.set_string("DisplayName", "Peerlark")?;
     let run = CURRENT_USER.create(RUN)?;
-    run.set_string("Weft", format!("\"{program}\" --tray"))?;
+    run.set_string("Peerlark", format!("\"{program}\" --tray"))?;
+    // from before the rename to Peerlark
+    if run.get_string("Weft").is_ok() {
+        run.remove_value("Weft")?;
+    }
     Ok(())
 }

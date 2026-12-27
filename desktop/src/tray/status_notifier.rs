@@ -16,7 +16,7 @@ use ksni::{
 use notify_rust::Notification;
 
 use super::{Click, Menu};
-use crate::icon;
+use crate::{APP_ID, icon};
 
 struct Item {
     menu: Menu,
@@ -31,11 +31,11 @@ impl Item {
 
 impl Tray for Item {
     fn id(&self) -> String {
-        "dev.nefario.weft".into()
+        APP_ID.into()
     }
 
     fn title(&self) -> String {
-        "Weft".into()
+        "Peerlark".into()
     }
 
     fn category(&self) -> Category {
@@ -66,7 +66,7 @@ impl Tray for Item {
 
     fn tool_tip(&self) -> ToolTip {
         ToolTip {
-            title: "Weft".into(),
+            title: "Peerlark".into(),
             description: self.menu.summary.clone(),
             ..ToolTip::default()
         }
@@ -100,7 +100,7 @@ impl Tray for Item {
             .into()
         });
         let open = StandardItem {
-            label: "Open Weft".into(),
+            label: "Open Peerlark".into(),
             activate: Box::new(|item: &mut Item, token| item.click(Click::Open(token))),
             ..StandardItem::default()
         };
@@ -171,10 +171,10 @@ pub fn show(mut notification: Notification) {
         notification.body = plain(&notification.body);
     }
     notification
-        .icon("dev.nefario.weft")
-        .hint(notify_rust::Hint::DesktopEntry("dev.nefario.weft".into()))
+        .icon(APP_ID)
+        .hint(notify_rust::Hint::DesktopEntry(APP_ID.into()))
         // a click on it
-        .action("default", "Open Weft");
+        .action("default", "Open Peerlark");
     if let Ok(shown) = notification.show() {
         shown.wait_for_action(|action| {
             if action == "default" {

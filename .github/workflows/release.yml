@@ -411,8 +411,8 @@ jobs:
         run: |
           set -eu
           version="${TAG#v}"
-          name="weft-desktop-$version-x86_64-linux"
-          binary=desktop/target/release/weft-desktop
+          name="peerlark-desktop-$version-x86_64-linux"
+          binary=desktop/target/release/peerlark-desktop
           mkdir assets
           .github/scripts/sbom.sh "$binary" "assets/$name.spdx.json" "$version"
           .github/scripts/package-desktop.sh "$version" "$binary" amd64

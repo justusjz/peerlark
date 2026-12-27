@@ -1,4 +1,4 @@
-//! What needs an administrator, whom the system asks: starting Weft's
+//! What needs an administrator, whom the system asks: starting Peerlark's
 //! service, and letting a user manage networks where the service can't ask
 //! by itself (with polkit it can).
 
@@ -42,31 +42,31 @@ fn check(output: &Output) -> io::Result<()> {
     }))
 }
 
-/// Where the macOS installer puts weft (see `macos/package.sh`): it's run as
+/// Where the macOS installer puts peerlark (see `macos/package.sh`): it's run as
 /// root, and other programs may be able to replace what's in /Applications.
 #[cfg(target_os = "macos")]
-const INSTALLED: &str = "/Library/Application Support/Weft/weft";
+const INSTALLED: &str = "/Library/Application Support/Peerlark/peerlark";
 
-/// Weft's command line program: beside this one, or where it's installed.
-fn weft() -> io::Result<PathBuf> {
+/// Peerlark's command line program: beside this one, or where it's installed.
+fn peerlark() -> io::Result<PathBuf> {
     #[cfg(target_os = "macos")]
     if std::path::Path::new(INSTALLED).exists() {
         return Ok(INSTALLED.into());
     }
-    let weft = std::env::current_exe()?.with_file_name(match cfg!(windows) {
-        true => "weft.exe",
-        false => "weft",
+    let peerlark = std::env::current_exe()?.with_file_name(match cfg!(windows) {
+        true => "peerlark.exe",
+        false => "peerlark",
     });
-    match weft.exists() {
-        true => Ok(weft),
+    match peerlark.exists() {
+        true => Ok(peerlark),
         false => Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("{} is missing", weft.display()),
+            format!("{} is missing", peerlark.display()),
         )),
     }
 }
 
-/// The arguments of `weft` for a task. The user's ID comes from the
+/// The arguments of `peerlark` for a task. The user's ID comes from the
 /// service: nothing in it may mean anything to a shell.
 fn arguments(task: &Task) -> io::Result<Vec<&str>> {
     match task {
@@ -83,7 +83,7 @@ fn arguments(task: &Task) -> io::Result<Vec<&str>> {
 
 #[cfg(target_os = "macos")]
 fn command(task: &Task) -> io::Result<Command> {
-    let weft = weft()?;
+    let peerlark = peerlark()?;
     let mut command = Command::new("/usr/bin/osascript");
     // the path as an argument, quoted by AppleScript
     command
@@ -97,7 +97,7 @@ fn command(task: &Task) -> io::Result<Command> {
         ])
         .args(["-e", "do shell script c with administrator privileges"])
         .args(["-e", "end run"])
-        .arg(weft)
+        .arg(peerlark)
         .args(arguments(task)?);
     Ok(command)
 }
@@ -110,11 +110,11 @@ fn command(task: &Task) -> io::Result<Command> {
     // the path in the environment, where nothing in it is code
     let arguments = arguments(task)?.join(" ");
     command
-        .env("WEFT_EXE", weft()?)
+        .env("PEERLARK_EXE", peerlark()?)
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(format!(
             "$ErrorActionPreference = 'Stop'; \
-             $p = Start-Process -FilePath $env:WEFT_EXE -ArgumentList '{arguments}' \
+             $p = Start-Process -FilePath $env:PEERLARK_EXE -ArgumentList '{arguments}' \
              -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode"
         ))
         .creation_flags(CREATE_NO_WINDOW);
@@ -127,15 +127,15 @@ fn command(task: &Task) -> io::Result<Command> {
         Task::StartService => {
             let mut command = Command::new("systemctl");
             // it asks through polkit by itself
-            command.args(["enable", "--now", "weft-service.service"]);
+            command.args(["enable", "--now", "peerlark-service.service"]);
             Ok(command)
         }
         Task::Allow(_) => {
             let arguments = arguments(task)?.join(" ");
-            let weft = weft()?;
+            let peerlark = peerlark()?;
             Err(io::Error::other(format!(
                 "run sudo {} {arguments}",
-                weft.display()
+                peerlark.display()
             )))
         }
     }

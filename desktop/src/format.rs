@@ -10,7 +10,7 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Weft's errors are written to follow a colon: as a sentence.
+/// Peerlark's errors are written to follow a colon: as a sentence.
 pub fn sentence(text: &str) -> String {
     let text = text.trim();
     let mut chars = text.chars();

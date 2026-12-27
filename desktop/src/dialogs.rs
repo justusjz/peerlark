@@ -698,11 +698,11 @@ fn import(
     title(ui, "Import a configuration");
     muted(
         ui,
-        "A Weft configuration made elsewhere, with its certificate, key and CA inline. This needs \
+        "A Peerlark configuration made elsewhere, with its certificate, key and CA inline. This needs \
          an administrator.",
     );
     if ui.button("Choose a file…").clicked() {
-        let dialog = rfd::FileDialog::new().add_filter("Weft configuration", &["toml"]);
+        let dialog = rfd::FileDialog::new().add_filter("Peerlark configuration", &["toml"]);
         if let Some(path) = dialog.pick_file() {
             match std::fs::read_to_string(&path) {
                 Ok(read) => {
@@ -766,7 +766,7 @@ fn permissions(ui: &mut Ui, networks: Option<&Networks>, actions: &mut Vec<Actio
     small(ui, "To let a user manage networks without a password:");
     let user = networks.map_or("", |n| &n.user);
     let sudo = if cfg!(windows) { "" } else { "sudo " };
-    let command = |what| format!("{sudo}weft service {what} {user}");
+    let command = |what| format!("{sudo}peerlark service {what} {user}");
     copyable(ui, &command("allow"));
     small(ui, "And to take that back:");
     copyable(ui, &command("deny"));
@@ -774,7 +774,7 @@ fn permissions(ui: &mut Ui, networks: Option<&Networks>, actions: &mut Vec<Actio
 }
 
 fn about(ui: &mut Ui, networks: Option<&Networks>, actions: &mut Vec<Action>) {
-    title(ui, "Weft");
+    title(ui, "Peerlark");
     let app = env!("CARGO_PKG_VERSION");
     match networks.map(|n| n.version.as_str()) {
         Some(service) if service != app => {

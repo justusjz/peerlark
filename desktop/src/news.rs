@@ -87,17 +87,27 @@ impl Memory {
 fn file() -> Option<PathBuf> {
     let set = |name| std::env::var_os(name).map(PathBuf::from);
     let absolute = |dir: &PathBuf| dir.is_absolute();
-    let dir = match () {
-        _ if cfg!(windows) => set("LOCALAPPDATA").filter(absolute)?.join("Weft"),
-        _ if cfg!(target_os = "macos") => {
-            std::env::home_dir()?.join("Library/Application Support/Weft")
-        }
-        _ => set("XDG_STATE_HOME")
-            .filter(absolute)
-            .or_else(|| Some(std::env::home_dir()?.join(".local/state")))?
-            .join("weft"),
+    let (dir, name, old) = match () {
+        _ if cfg!(windows) => (set("LOCALAPPDATA").filter(absolute)?, "Peerlark", "Weft"),
+        _ if cfg!(target_os = "macos") => (
+            std::env::home_dir()?.join("Library/Application Support"),
+            "Peerlark",
+            "Weft",
+        ),
+        _ => (
+            set("XDG_STATE_HOME")
+                .filter(absolute)
+                .or_else(|| Some(std::env::home_dir()?.join(".local/state")))?,
+            "peerlark",
+            "weft",
+        ),
     };
-    Some(dir.join("told.json"))
+    // from before the rename to Peerlark, or it would all be told again
+    let old = dir.join(old).join("told.json");
+    Some(match old.exists() {
+        true => old,
+        false => dir.join(name).join("told.json"),
+    })
 }
 
 fn compare(network: &Network, before: Option<&Told>) -> (Told, Vec<News>) {

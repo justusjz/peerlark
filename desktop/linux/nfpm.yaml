@@ -1,6 +1,6 @@
 # The desktop app's .deb and .rpm, built with nFPM by
 # .github/scripts/package-desktop.sh: the app, and what lets it do its work:
-# the service's unit, and polkit's actions. Weft itself is in weft-vpn (see
+# the service's unit, and polkit's actions. Peerlark itself is in weft-vpn (see
 # dist/linux/nfpm.yaml), which computers without a desktop don't need more
 # than.
 name: weft-vpn-desktop
@@ -13,7 +13,7 @@ section: net
 priority: optional
 maintainer: Justus Zorn <84742176+justusjz@users.noreply.github.com>
 description: |-
-  Desktop app for the Weft overlay network
+  Desktop app for the Peerlark overlay network
   A window and an icon in the panel to join networks, connect and
   disconnect them.
 homepage: https://github.com/justusjz/weft
@@ -21,29 +21,36 @@ license: Apache-2.0
 
 contents:
   - src: ${WEFT_BINARY}
-    dst: /usr/bin/weft-desktop
+    dst: /usr/bin/peerlark-desktop
     expand: true
     file_info:
       mode: 0755
-  - src: dist/systemd/weft-service.service
+  # the names from before the rename, of the app and its service
+  - src: peerlark-desktop
+    dst: /usr/bin/weft-desktop
+    type: symlink
+  - src: peerlark-service.service
     dst: /usr/lib/systemd/system/weft-service.service
+    type: symlink
+  - src: dist/systemd/peerlark-service.service
+    dst: /usr/lib/systemd/system/peerlark-service.service
     file_info:
       mode: 0644
   - src: dist/linux/dev.nefario.weft.policy
     dst: /usr/share/polkit-1/actions/dev.nefario.weft.policy
     file_info:
       mode: 0644
-  - src: desktop/linux/dev.nefario.weft.desktop
-    dst: /usr/share/applications/dev.nefario.weft.desktop
+  - src: desktop/linux/dev.peerlark.Peerlark.desktop
+    dst: /usr/share/applications/dev.peerlark.Peerlark.desktop
     file_info:
       mode: 0644
-  - src: desktop/linux/dev.nefario.weft.tray.desktop
-    dst: /etc/xdg/autostart/dev.nefario.weft.tray.desktop
+  - src: desktop/linux/dev.peerlark.Peerlark.tray.desktop
+    dst: /etc/xdg/autostart/dev.peerlark.Peerlark.tray.desktop
     type: config
     file_info:
       mode: 0644
-  - src: desktop/linux/dev.nefario.weft.svg
-    dst: /usr/share/icons/hicolor/scalable/apps/dev.nefario.weft.svg
+  - src: desktop/linux/dev.peerlark.Peerlark.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/dev.peerlark.Peerlark.svg
     file_info:
       mode: 0644
   - src: docs/desktop.md

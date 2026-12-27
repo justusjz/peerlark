@@ -434,7 +434,7 @@ impl App {
                         if ui.button("Who may manage networks…").clicked() {
                             actions.push(Action::Open(Dialog::Permissions));
                         }
-                        if ui.button("About Weft…").clicked() {
+                        if ui.button("About Peerlark…").clicked() {
                             actions.push(Action::Open(Dialog::About));
                         }
                     });
@@ -577,7 +577,7 @@ impl App {
             return;
         };
         in_the_middle(ui, |ui| {
-            ui.label(RichText::new("Weft's service doesn't answer").font(strong(20.0)));
+            ui.label(RichText::new("Peerlark's service doesn't answer").font(strong(20.0)));
             muted(
                 ui,
                 "It connects this computer to its networks, and has to run for this app to work.",
@@ -590,7 +590,7 @@ impl App {
                         actions.push(Action::Elevate(Task::StartService));
                     }
                 }
-                false => copyable(ui, "sudo weft service run"),
+                false => copyable(ui, "sudo peerlark service run"),
             }
         });
     }
@@ -816,7 +816,7 @@ fn in_the_middle(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
 
 fn welcome(ui: &mut Ui, actions: &mut Vec<Action>) {
     in_the_middle(ui, |ui| {
-        ui.label(RichText::new("Welcome to Weft").font(strong(22.0)));
+        ui.label(RichText::new("Welcome to Peerlark").font(strong(22.0)));
         ui.add_space(4.0);
         muted(
             ui,
@@ -978,7 +978,7 @@ fn offers(
     card(ui, "Routes, names and segments", |ui| {
         small(
             ui,
-            "What the network offers. Weft only uses what you accept.",
+            "What the network offers. Peerlark only uses what you accept.",
         );
         ui.add_space(4.0);
         let may = networks.manage || networks.unlock;

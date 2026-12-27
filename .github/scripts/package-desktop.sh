@@ -1,6 +1,6 @@
 #!/bin/bash
 # Package the desktop app as a .deb and an .rpm (see
-# desktop/linux/nfpm.yaml), into assets/, as package-linux.sh does for Weft
+# desktop/linux/nfpm.yaml), into assets/, as package-linux.sh does for Peerlark
 # itself:
 #
 #   package-desktop.sh <version> <binary> <arch: amd64 or arm64>

@@ -4,13 +4,15 @@
 <!-- Who may do what with the desktop app (see docs/desktop.md). Change it with
      rules in /etc/polkit-1/rules.d. -->
 <policyconfig>
-  <vendor>Weft</vendor>
+  <!-- the actions have the names from before the rename to Peerlark, for the
+       rules of administrators, in /etc/polkit-1/rules.d -->
+  <vendor>Peerlark</vendor>
   <vendor_url>https://github.com/justusjz/weft</vendor_url>
   <action id="dev.nefario.weft.use">
-    <description>Connect and disconnect Weft networks</description>
-    <message>Authentication is required to use Weft's networks</message>
-    <message xml:lang="de">Zur Benutzung der Weft-Netzwerke ist eine Anmeldung nötig</message>
-    <icon_name>dev.nefario.weft</icon_name>
+    <description>Connect and disconnect Peerlark networks</description>
+    <message>Authentication is required to use Peerlark's networks</message>
+    <message xml:lang="de">Zur Benutzung der Peerlark-Netzwerke ist eine Anmeldung nötig</message>
+    <icon_name>dev.peerlark.Peerlark</icon_name>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
@@ -18,10 +20,10 @@
     </defaults>
   </action>
   <action id="dev.nefario.weft.manage">
-    <description>Join, change and leave Weft networks</description>
-    <message>Authentication is required to change this computer's Weft networks</message>
-    <message xml:lang="de">Zum Ändern der Weft-Netzwerke dieses Computers ist eine Anmeldung nötig</message>
-    <icon_name>dev.nefario.weft</icon_name>
+    <description>Join, change and leave Peerlark networks</description>
+    <message>Authentication is required to change this computer's Peerlark networks</message>
+    <message xml:lang="de">Zum Ändern der Peerlark-Netzwerke dieses Computers ist eine Anmeldung nötig</message>
+    <icon_name>dev.peerlark.Peerlark</icon_name>
     <defaults>
       <allow_any>auth_admin_keep</allow_any>
       <allow_inactive>auth_admin_keep</allow_inactive>
@@ -29,10 +31,10 @@
     </defaults>
   </action>
   <action id="dev.nefario.weft.administer">
-    <description>Import a Weft configuration</description>
-    <message>Authentication is required to import a Weft configuration</message>
-    <message xml:lang="de">Zum Importieren einer Weft-Konfiguration ist eine Anmeldung nötig</message>
-    <icon_name>dev.nefario.weft</icon_name>
+    <description>Import a Peerlark configuration</description>
+    <message>Authentication is required to import a Peerlark configuration</message>
+    <message xml:lang="de">Zum Importieren einer Peerlark-Konfiguration ist eine Anmeldung nötig</message>
+    <icon_name>dev.peerlark.Peerlark</icon_name>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

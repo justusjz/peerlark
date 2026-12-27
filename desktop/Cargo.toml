@@ -1,10 +1,10 @@
 # The desktop app: a window and an icon in the panel, for Linux, macOS,
-# Windows and FreeBSD. It has no rights of its own: it asks Weft's service
+# Windows and FreeBSD. It has no rights of its own: it asks Peerlark's service
 # (src/service), which decides what the user may do. A crate of its own,
 # outside the main project, like the phone apps', so that the GUI's many
-# dependencies never end up in Weft.
+# dependencies never end up in Peerlark.
 [package]
-name = "weft-desktop"
+name = "peerlark-desktop"
 version = "0.3.3"
 edition = "2024"
 license = "Apache-2.0"

@@ -268,6 +268,6 @@ fn welcomes() {
     let demo = Demo::new(true);
     demo.networks().networks.clear();
     let mut window = Window::new(demo, None);
-    window.wait("Welcome to Weft");
+    window.wait("Welcome to Peerlark");
     window.shot("welcome");
 }

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Peerlark
+GenericName=VPN
+GenericName[de]=VPN
+Comment=Connect this computer to Peerlark networks
+Comment[de]=Verbindet diesen Computer mit Peerlark-Netzwerken
+Exec=peerlark-desktop %u
+Icon=dev.peerlark.Peerlark
+Terminal=false
+Categories=Network;
+Keywords=VPN;Peerlark;Weft;Network;Overlay;
+MimeType=x-scheme-handler/weft;
+StartupNotify=true
+StartupWMClass=dev.peerlark.Peerlark

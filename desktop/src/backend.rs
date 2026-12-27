@@ -1,4 +1,4 @@
-//! Where the app's requests go: Weft's service, or (`--demo`, and in the
+//! Where the app's requests go: Peerlark's service, or (`--demo`, and in the
 //! tests) an imitation that keeps everything in memory.
 
 use std::{
@@ -51,7 +51,7 @@ impl Demo {
             autostart: true,
             removable: true,
             enrollment: Some(Enrollment {
-                server: "https://weft.example.org".into(),
+                server: "https://peerlark.example.org".into(),
                 notices: vec![NoticeStatus {
                     id: 3,
                     time: 1_798_000_000,
@@ -221,7 +221,9 @@ impl Demo {
             }
             return Ok(Response {
                 denied: true,
-                ..Response::error("you aren't allowed to change Weft's networks on this computer")
+                ..Response::error(
+                    "you aren't allowed to change Peerlark's networks on this computer",
+                )
             });
         }
         let mut networks: BTreeMap<String, &mut Network> = all
@@ -279,7 +281,7 @@ impl Demo {
             }
             Request::Reauth { .. } => {
                 return Ok(Response {
-                    url: Some("https://weft.example.org/reauth".into()),
+                    url: Some("https://peerlark.example.org/reauth".into()),
                     ..Response::ok()
                 });
             }

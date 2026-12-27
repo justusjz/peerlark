@@ -46,7 +46,7 @@ impl Tray {
             menu.append(&CheckMenuItem::with_id(id, text, true, network.on, None))?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
-        menu.append(&MenuItem::with_id(OPEN, "Open Weft", true, None))?;
+        menu.append(&MenuItem::with_id(OPEN, "Open Peerlark", true, None))?;
         menu.append(&MenuItem::with_id(QUIT, "Quit", true, None))?;
         Ok(menu)
     }
@@ -60,7 +60,7 @@ impl Tray {
             Some(icon) => {
                 icon.set_menu(Some(Box::new(menu)));
                 let _ = icon.set_icon(Some(image));
-                let _ = icon.set_tooltip(Some(format!("Weft: {}", self.menu.summary)));
+                let _ = icon.set_tooltip(Some(format!("Peerlark: {}", self.menu.summary)));
             }
             None => {
                 let icon = TrayIconBuilder::new()
@@ -68,7 +68,7 @@ impl Tray {
                     // Windows: the right button; the left one opens the window
                     .with_menu_on_left_click(cfg!(target_os = "macos"))
                     .with_icon(image)
-                    .with_tooltip("Weft")
+                    .with_tooltip("Peerlark")
                     .build()
                     .map_err(|e| e.to_string())?;
                 self.icon = Some(icon);
@@ -164,6 +164,6 @@ pub fn run(
 
 pub fn show(#[allow(unused_mut)] mut notification: Notification) {
     #[cfg(windows)]
-    notification.app_id(crate::integrate::APP_ID);
+    notification.app_id(crate::APP_ID);
     let _ = notification.show();
 }
