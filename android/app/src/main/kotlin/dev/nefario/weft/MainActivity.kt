@@ -361,7 +361,7 @@ private fun App(profiles: Profiles, invite: String?, inviteShown: () -> Unit) {
             dismissButton = {
                 TextButton(onClick = {
                     context.getSystemService(ClipboardManager::class.java)
-                        .setPrimaryClip(ClipData.newPlainText("Weft crash", crash.text))
+                        .setPrimaryClip(ClipData.newPlainText("Peerlark crash", crash.text))
                 }) { Text(stringResource(R.string.copy)) }
             },
         )

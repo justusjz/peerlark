@@ -65,13 +65,13 @@ struct OffersView: View {
                     }
                 } header: {
                     Text("""
-                        Networks to reach through Weft, e.g. a home network, and names the network has DNS \
+                        Networks to reach through Peerlark, e.g. a home network, and names the network has DNS \
                         servers of its own for, e.g. of its devices; and segments, in which apps like LocalSend \
-                        find each other. Weft only uses those you accept.
+                        find each other. Peerlark only uses those you accept.
                         """)
                         .textCase(nil)
                 } footer: {
-                    if changed && model.runs(profile) { Text("Weft connects again to use your choices.") }
+                    if changed && model.runs(profile) { Text("Peerlark connects again to use your choices.") }
                 }
                 Button("Check for updates") { Task { await model.refresh(profile) } }
                 if let error { Text(error).foregroundStyle(.red) }
@@ -179,7 +179,7 @@ struct FirewallView: View {
                 } header: {
                     Text("New rule")
                 } footer: {
-                    if changed && model.runs(profile) { Text("Weft connects again to use the new rules.") }
+                    if changed && model.runs(profile) { Text("Peerlark connects again to use the new rules.") }
                 }
             }
             .navigationTitle("Firewall")
@@ -293,7 +293,7 @@ struct DetailsView: View {
                 if summary.machine { Text("A machine: the server manages its firewall, routes and DNS zones.") }
                 LabeledContent("Addresses", value: list(summary.addresses))
                 LabeledContent("Groups", value: list(summary.groups))
-                if let networks { LabeledContent("Networks through Weft", value: list(networks)) }
+                if let networks { LabeledContent("Networks through Peerlark", value: list(networks)) }
                 if summary.valid {
                     LabeledContent("Certificate expires", value: time(Int64(clamping: summary.notAfter)))
                 } else {
@@ -338,7 +338,7 @@ private struct DNSDetails: View {
     private func n(_ counter: String) -> Int64 { dns.counters[counter] ?? 0 }
 
     private func text(_ zone: DNSStatus.Zone) -> String {
-        let servers = zone.servers.map { $0.overlay ? "\($0.address) (through Weft)" : $0.address }
+        let servers = zone.servers.map { $0.overlay ? "\($0.address) (through Peerlark)" : $0.address }
         return "\(zone.zones.joined(separator: ", ")): \(servers.joined(separator: ", "))"
             + (zone.fallback ? "" : ", nowhere else")
     }

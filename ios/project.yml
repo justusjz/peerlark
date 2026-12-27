@@ -49,7 +49,7 @@ targets:
     info:
       path: build/project/Weft-Info.plist
       properties:
-        CFBundleDisplayName: Weft
+        CFBundleDisplayName: Peerlark
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # read at run time (Shared/Group.swift)
@@ -64,7 +64,7 @@ targets:
           - CFBundleURLName: $(WEFT_BUNDLE_ID)
             CFBundleURLSchemes: [weft, peerlark]
         NSLocalNetworkUsageDescription: >-
-          Weft connects directly to your network's devices when they are nearby.
+          Peerlark connects directly to your network's devices when they are nearby.
     entitlements:
       path: build/project/Weft.entitlements
       properties:
@@ -90,7 +90,7 @@ targets:
     info:
       path: build/project/WeftTunnel-Info.plist
       properties:
-        CFBundleDisplayName: Weft
+        CFBundleDisplayName: Peerlark
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WeftAppGroup: $(WEFT_APP_GROUP)

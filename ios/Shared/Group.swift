@@ -23,7 +23,7 @@ enum Group {
 /// Tells the other process that something changed (a Darwin notification:
 /// without content, and only while the other runs).
 enum Changes {
-    private static let name = "dev.nefario.weft.changed" as CFString
+    private static let name = "dev.peerlark.ios.changed" as CFString
 
     static func post() {
         CFNotificationCenterPostNotification(

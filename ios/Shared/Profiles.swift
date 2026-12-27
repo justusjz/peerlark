@@ -282,7 +282,7 @@ enum ProfileKey {
     private static var query: [CFString: Any] {
         var query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: "dev.nefario.weft",
+            kSecAttrService: "dev.peerlark.ios",
             kSecAttrAccount: "profiles",
             kSecUseDataProtectionKeychain: true,
         ]

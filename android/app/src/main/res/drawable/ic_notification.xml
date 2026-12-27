@@ -1,15 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A woven W: two strands crossing. -->
+<!-- The bird of docs/assets/peerlark-favicon.svg, for small sizes. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.2"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M3,5 L7.5,19 L12,8 L16.5,19 L21,5" />
+    <group
+        android:translateX="1.12"
+        android:translateY="1.29"
+        android:scaleX="0.34"
+        android:scaleY="0.34">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M46,12L63,24L46,36Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M12,26V62C20,58 25,52 26,44H32A20,20 0,0 0,32 4C22,4 13,4 4,1C7,7 11,11 17,14C11,16 6,16 1,15C8,19 12,22 12,28ZM40.5,21A6.5,6.5 0,1 0,27.5 21A6.5,6.5 0,1 0,40.5 21Z" />
+    </group>
 </vector>

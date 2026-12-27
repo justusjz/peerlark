@@ -1,6 +1,6 @@
-# Weft for iOS
+# Peerlark for iOS
 
-A VPN app that runs a Weft node on an iPhone or iPad, with what the Android
+A VPN app that runs a Peerlark node on an iPhone or iPad, with what the Android
 app has: importing profiles, joining a network with an invite, renewing and
 signing in again, deciding on a network's routes and DNS zones, its notices, and split
 DNS. Needs iOS 17 or newer.
@@ -12,7 +12,7 @@ packet tunnels. What has been checked, and what hasn't, is under "Tests".
 - `App/`: the app (SwiftUI).
 - `Tunnel/`: the packet tunnel extension, a process of its own, which runs
   the node. The system starts it, also without the app.
-- `Shared/`: what both use: Weft's functions for Swift, the profiles, the
+- `Shared/`: what both use: Peerlark's functions for Swift, the profiles, the
   enrollment's events.
 - `native/`: the bridge, a Rust library with a C interface
   (`native/include/weft.h`) on top of the `weft` crate.
@@ -28,10 +28,10 @@ about 50 MiB, so the node's buffers are smaller there (`SMALL` in
 
 **DNS**: with `[dns] resolver` (on by itself if an enrolled profile's network has
 zones), the names in
-the zones of `[[dns.forward]]`, the profile's or the network's, go to Weft's
+the zones of `[[dns.forward]]`, the profile's or the network's, go to Peerlark's
 resolver, and only those: the system asks the network's DNS servers for all
-other names, as without a VPN, also with a default route through Weft. What
-a zone's servers don't know, Weft asks the system, bound to the network's
+other names, as without a VPN, also with a default route through Peerlark. What
+a zone's servers don't know, Peerlark asks the system, bound to the network's
 interface. See "DNS Resolver" in docs/configuration.md.
 
 **Profiles** are files in the app group's directory, encrypted with a key in
@@ -50,9 +50,9 @@ connects by itself, and again after an interruption. "Disconnect" in the app
 turns it off; in the Settings app, it has to be turned off there. If it's on
 for a profile that can't connect (e.g. a removed device), iOS keeps trying.
 
-A bug in Weft (a panic) ends the process it happens in. Weft writes why to a
+A bug in Peerlark (a panic) ends the process it happens in. Peerlark writes why to a
 file first, which the app shows. The log is in the system's (subsystem
-`dev.nefario.weft`, in Console on a Mac).
+`dev.peerlark.ios`, in Console on a Mac).
 
 ## Building
 
@@ -81,8 +81,8 @@ the app runs, but can't connect: there are no packet tunnels there.
    Extensions (packet tunnel). With automatic signing, Xcode does this.
 4. Try it on devices, first of all what's listed below.
 5. Raise `CURRENT_PROJECT_VERSION` in `project.yml` for every upload; the
-   version is Weft's.
-6. Decide on export compliance: Weft encrypts with its own protocol, made of
+   version is Peerlark's.
+6. Decide on export compliance: Peerlark encrypts with its own protocol, made of
    standard algorithms. This is a legal question for the publisher, so the
    app says nothing about it (`ITSAppUsesNonExemptEncryption`), and App Store
    Connect asks at each upload.
@@ -110,12 +110,12 @@ To try on a device, as nothing above covers it:
 
 - **DNS fallback**: whether a question bound to the network's interface
   (`Tunnel/SystemResolver.swift`) really stays out of the tunnel's DNS
-  settings, rather than coming back to Weft in a loop; also on cellular, and
+  settings, rather than coming back to Peerlark in a loop; also on cellular, and
   with encrypted DNS.
-- That names in the zones reach Weft's resolver, and others don't.
+- That names in the zones reach Peerlark's resolver, and others don't.
 - The extension's memory under load (Xcode's memory gauge): below 50 MiB.
 - Networks with only IPv6 (NAT64), which App Review tests with: peers and
-  servers given as IPv4 addresses aren't translated by Weft, and probably
+  servers given as IPv4 addresses aren't translated by Peerlark, and probably
   can't be reached there; host names may work.
 - Changing between Wi-Fi and cellular, and waking up after a longer sleep.
 - Connect On Demand, also right after the device starts.

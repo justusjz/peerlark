@@ -1091,7 +1091,7 @@ fn init_logging() {
 fn panic_text(info: &std::panic::PanicHookInfo) -> String {
     let thread = std::thread::current();
     format!(
-        "Weft {}: thread '{}' {info}",
+        "Peerlark {}: thread '{}' {info}",
         env!("CARGO_PKG_VERSION"),
         thread.name().unwrap_or("<unnamed>")
     )

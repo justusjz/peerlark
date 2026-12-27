@@ -191,7 +191,7 @@ private struct JoinSteps: View {
                         .monospaced()
                         .textSelection(.enabled)
                 } header: {
-                    Text("When connected, traffic to these networks goes through Weft:")
+                    Text("When connected, traffic to these networks goes through Peerlark:")
                 } footer: {
                     Text("If that isn't what you expected, delete the profile before connecting.")
                 }

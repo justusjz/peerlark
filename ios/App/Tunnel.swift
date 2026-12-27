@@ -39,9 +39,9 @@ final class Tunnel {
         let configuration = NETunnelProviderProtocol()
         configuration.providerBundleIdentifier = (Bundle.main.bundleIdentifier ?? "") + ".tunnel"
         // required; there's no one server
-        configuration.serverAddress = "Weft"
+        configuration.serverAddress = "Peerlark"
         manager.protocolConfiguration = configuration
-        manager.localizedDescription = "Weft"
+        manager.localizedDescription = "Peerlark"
         manager.isEnabled = true
         manager.onDemandRules = [NEOnDemandRuleConnect()]
         manager.isOnDemandEnabled = onDemand

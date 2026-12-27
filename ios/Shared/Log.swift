@@ -1,7 +1,7 @@
 import Foundation
 import os
 
-private let logger = Logger(subsystem: "dev.nefario.weft", category: "weft")
+private let logger = Logger(subsystem: "dev.peerlark.ios", category: "weft")
 
 /// The app's and the extension's log, with Weft's own lines: in the
 /// device's system log (Console on a Mac shows it). As in Weft's log

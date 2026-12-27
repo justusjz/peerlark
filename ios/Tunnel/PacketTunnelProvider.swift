@@ -254,7 +254,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 // by itself: an error, or the server removed the device
                 let state = try? Profiles().state(running.profile.id)
                 let removed = state.flatMap { try? Weft.summary(state: $0) }?.removed ?? false
-                next = { self.fail(removed ? Texts.removed : reason ?? "Weft stopped.") }
+                next = { self.fail(removed ? Texts.removed : reason ?? "Peerlark stopped.") }
             }
         }
         ended()
@@ -292,7 +292,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         report.failure = message
         report.write()
         let error = NSError(
-            domain: "dev.nefario.weft", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+            domain: "dev.peerlark.ios", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
         if let starting {
             self.starting = nil
             starting(error)

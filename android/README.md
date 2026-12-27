@@ -1,24 +1,24 @@
-# Weft for Android
+# Peerlark for Android
 
-A VPN app that runs a Weft node on the phone: import a profile (a Weft
+A VPN app that runs a Peerlark node on the phone: import a profile (a Peerlark
 configuration with its certificate, key and CA inline), connect, and the VPN
 keeps running in the background, also as Android's always-on VPN. Needs
 Android 10 or newer.
 
 - `app/`: the app (Kotlin, Compose). The VPN service runs in a process of its
-  own, and excludes the app itself from the VPN, so Weft's own packets go
+  own, and excludes the app itself from the VPN, so Peerlark's own packets go
   over the underlying network.
 - `native/`: the JNI bridge, a Rust library on top of the `weft` crate.
 
-A bug in Weft (a panic) ends the process it happens in, the app's or the
-VPN service's, at once. Before that, Weft writes why to a file in the app's
+A bug in Peerlark (a panic) ends the process it happens in, the app's or the
+VPN service's, at once. Before that, Peerlark writes why to a file in the app's
 private storage, and the app shows it, at its next start or, for the VPN
 service, right away, for the user to copy into a bug report; the same goes
 to logcat (tag `weft`).
 
 ## Profiles
 
-A profile is an ordinary Weft configuration, with `certificate`, `key`, `ca`
+A profile is an ordinary Peerlark configuration, with `certificate`, `key`, `ca`
 (and `psk`, if any) inline, and whatever `[hosts]`, `lighthouses` and rules
 the phone needs. The app stores it encrypted with a key in the Android
 Keystore. The TUN device gets the certificate's addresses, and routes to
@@ -42,9 +42,9 @@ opens the app, to choose another.
 Host names in `[hosts]` are resolved with the DNS servers of the network the
 phone is on, unless the profile sets `dns_servers`.
 
-With `[dns] resolver = true`, Weft is the phone's DNS resolver while connected
+With `[dns] resolver = true`, Peerlark is the phone's DNS resolver while connected
 (see "DNS Resolver" in docs/configuration.md): apps going through the VPN ask
-Weft, which asks the resolvers of the network the phone is on.
+Peerlark, which asks the resolvers of the network the phone is on.
 
 ## Joining a network
 
@@ -82,7 +82,7 @@ With a full tunnel, turn it on (with "Always-on VPN") if nothing may go past
 the network: the app connects again by itself, with a new VPN, when the
 network changes what the VPN needs (addresses or routes from the server, a
 route or zone accepted or rejected, a firewall rule, another profile), and
-when Weft ends by a fault, the VPN is off. Between the old VPN and the new
+when Peerlark ends by a fault, the VPN is off. Between the old VPN and the new
 one, and after such an end, Android sends everything through the underlying
 network, unless that setting blocks it.
 

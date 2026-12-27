@@ -30,7 +30,7 @@ enum Notifications {
         show(
             "routes", title: "New offers in \(profile)",
             text: """
-                The network offers new routes, names or segments. Open Weft to accept or reject them; until then, they \
+                The network offers new routes, names or segments. Open Peerlark to accept or reject them; until then, they \
                 aren't used.
                 """)
     }

@@ -843,7 +843,7 @@ pub unsafe extern "C" fn weft_init(crash_file: *const c_char, log: LogFunction) 
         std::panic::set_hook(Box::new(move |info| {
             let thread = std::thread::current();
             let text = format!(
-                "Weft {}: thread '{}' {info}",
+                "Peerlark {}: thread '{}' {info}",
                 env!("CARGO_PKG_VERSION"),
                 thread.name().unwrap_or("<unnamed>")
             );

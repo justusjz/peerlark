@@ -17,7 +17,7 @@ struct MainView: View {
                 Section("Profiles") {
                     if model.list.isEmpty {
                         Text("""
-                            No profiles yet. Join a network with an invite, or import a Weft configuration \
+                            No profiles yet. Join a network with an invite, or import a Peerlark configuration \
                             with its certificate, key and CA inline.
                             """)
                             .foregroundStyle(.secondary)
@@ -32,7 +32,7 @@ struct MainView: View {
                     Button("Import profile") { importing = true }
                 }
             }
-            .navigationTitle("Weft")
+            .navigationTitle("Peerlark")
         }
         .sheet(item: $model.sheet) { sheet in
             switch sheet {
@@ -172,7 +172,7 @@ struct MessageAlert: ViewModifier {
         let shown = Binding(
             get: { model.message != nil && (model.sheet != nil) == sheet },
             set: { if !$0 { model.message = nil } })
-        content.alert("Weft", isPresented: shown) {
+        content.alert("Peerlark", isPresented: shown) {
             Button("OK") {}
         } message: {
             Text(model.message ?? "")
@@ -185,7 +185,7 @@ private struct CrashAlert: ViewModifier {
 
     func body(content: Content) -> some View {
         let shown = Binding(get: { !model.crashes.isEmpty && model.sheet == nil }, set: { _ in })
-        content.alert("Weft crashed", isPresented: shown, presenting: model.crashes.first) { crash in
+        content.alert("Peerlark crashed", isPresented: shown, presenting: model.crashes.first) { crash in
             Button("Copy") {
                 UIPasteboard.general.string = crash.text
                 model.seen(crash)
@@ -193,7 +193,7 @@ private struct CrashAlert: ViewModifier {
             Button("OK") { model.seen(crash) }
         } message: { crash in
             Text("""
-                A bug in Weft ended the \(crash.tunnel ? "VPN" : "app"). Please report it at \
+                A bug in Peerlark ended the \(crash.tunnel ? "VPN" : "app"). Please report it at \
                 github.com/justusjz/weft/issues, with this message (it may contain addresses or names from \
                 your network):
 
