@@ -1,4 +1,4 @@
-//! How networks run: as `weft@<name>` with systemd, so that they're the
+//! How networks run: as `peerlark@<name>` with systemd, so that they're the
 //! same ones as on the command line, survive the service, and keep their
 //! own sandboxing; elsewhere as processes of the service's (`weft run`),
 //! started again when they fail, and stopped with it.
@@ -117,7 +117,7 @@ mod systemd {
 
     fn unit(network: &str) -> String {
         // a valid name (see `networks::valid_name`) needs no escaping
-        format!("weft@{network}.service")
+        format!("peerlark@{network}.service")
     }
 
     fn run(program: &str, args: &[&str]) -> io::Result<String> {
@@ -164,7 +164,9 @@ mod systemd {
                     .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
                     .unwrap_or_default()
             };
-            let name = get("Id").strip_prefix("weft@")?.strip_suffix(".service")?;
+            let name = get("Id")
+                .strip_prefix("peerlark@")?
+                .strip_suffix(".service")?;
             let state = match (get("ActiveState"), get("SubState")) {
                 ("active" | "reloading", _) => State::Connected,
                 // it ended with an error, and starts again soon
@@ -494,17 +496,17 @@ mod tests {
     #[test]
     fn systemd_states() {
         let output = "\
-Id=weft@home.service
+Id=peerlark@home.service
 ActiveState=active
 SubState=running
 UnitFileState=enabled
 
-Id=weft@my-net_2.service
+Id=peerlark@my-net_2.service
 ActiveState=activating
 SubState=auto-restart
 UnitFileState=disabled
 
-Id=weft@gone.service
+Id=peerlark@gone.service
 ActiveState=inactive
 SubState=dead
 UnitFileState=

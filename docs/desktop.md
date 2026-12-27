@@ -11,7 +11,7 @@ The app has no rights of its own. It asks a small service, `weft service run`, w
 Windows as SYSTEM) and decides what the user may do.
 
 The networks are the ones of the command line: `weft enroll` and the app see each other's, in
-`/var/lib/weft` (Windows: `C:\ProgramData\weft`) and `/etc/weft`.
+`/var/lib/peerlark` (Windows: `C:\ProgramData\weft`) and `/etc/peerlark`, or those from before the rename (see "Networks" in [configuration.md](configuration.md)).
 
 ## Installing It
 
@@ -90,7 +90,7 @@ the app.
 
 ## What the Service Does
 
-With systemd, a connected network is the unit `weft@<name>`, as on the command line: connecting enables
+With systemd, a connected network is the unit `peerlark@<name>`, as on the command line: connecting enables
 and starts it, so it's connected again when the computer starts, before anyone logs in; disconnecting
 stops and disables it. The networks don't depend on the service, and stay connected while it restarts or
 after the app is removed.
@@ -101,7 +101,7 @@ fail, and when the service starts.
 It listens on `/run/weft-service/service.sock` (macOS and FreeBSD: `/var/run/…`), or the named pipe
 `\\.\pipe\weft-service`, where every user of the computer can connect; who they are comes from the
 operating system. Requests and answers are lines of JSON (see `src/service/api.rs`). It keeps its own
-settings (the allowed users, names of networks) in `/var/lib/weft/*.json`.
+settings (the allowed users, names of networks) in `/var/lib/peerlark/*.json`.
 
 ## Trying It
 

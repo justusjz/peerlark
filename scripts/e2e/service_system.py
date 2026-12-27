@@ -18,7 +18,7 @@ import time
 
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
-STATE = r"C:\ProgramData\weft" if WINDOWS else "/var/lib/weft"
+STATE = r"C:\ProgramData\weft" if WINDOWS else "/var/lib/peerlark"
 
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("request", os.path.join(here, "service_request.py"))

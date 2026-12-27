@@ -28,7 +28,7 @@ IMAGE
     echo "=== $tool"
     C=$(podman run -d --rm --systemd=always --privileged --network none \
       -v "$BIN:/usr/bin/peerlark:ro" -v "$BIN:/usr/bin/weft:ro" -v "$HERE:/e2e:ro" \
-      -v "$HERE/../../dist/systemd/weft@.service:/etc/systemd/system/weft@.service:ro" $IMAGE)
+      -v "$HERE/../../dist/systemd/peerlark@.service:/etc/systemd/system/peerlark@.service:ro" $IMAGE)
     podman exec "$C" /e2e/resolvconf-tools.sh --inside $tool
     podman kill "$C" >/dev/null
     C=
@@ -40,7 +40,7 @@ TOOL=$2
 CONF=/etc/resolv.conf
 fail() {
   echo "FAIL: $*"
-  journalctl --no-pager -n 60 -u 'weft@*'
+  journalctl --no-pager -n 60 -u 'peerlark@*'
   resolvconf -l
   ls -l /etc/resolv.conf* /run/resolvconf; cat $CONF
   exit 1
@@ -114,20 +114,20 @@ base() {
   printf 'lock_memory = false\nreport_interval = 1\ntun_name = "weft-%s"\n' $2
   printf 'local_api = "/run/weft/%s.sock"\n' $2
 }
-mkdir -p /run/weft /etc/weft/home/files
-cp home.crt home.key ca.crt /etc/weft/home/files
+mkdir -p /run/weft /etc/peerlark/home/files
+cp home.crt home.key ca.crt /etc/peerlark/home/files
 { echo 'listen = "[::]:4241"'; base /tmp/w l
   printf 'am_lighthouse = true\n[dns.serve]\nzone = "internal"\n'; } > l.toml
-{ echo 'listen = "[::]:4242"'; base /etc/weft/home/files home
+{ echo 'listen = "[::]:4242"'; base /etc/peerlark/home/files home
   printf 'lighthouses = ["fd00::1"]\n[hosts]\n"fd00::1" = ["10.9.0.1:4241"]\n'
   printf '[dns]\nresolver = true\n[[dns.forward]]\nzones = ["internal"]\nservers = ["fd00::1"]\n'
-} > /etc/weft/home/config.toml
+} > /etc/peerlark/home/config.toml
 lan weft run --config l.toml 2>/tmp/l.log &
 
 lease 10.9.0.1
 expect www.example.com 192.0.2.1 "before"
 cp $CONF before
-systemctl start weft@home
+systemctl start peerlark@home
 expect home.internal 10.42.0.2 "from the lighthouse"
 expect www.example.com 192.0.2.1 "not a zone's"
 expect printer.internal 192.0.2.2 "the LAN's server knows it"
@@ -141,15 +141,15 @@ expect home.internal 10.42.0.2 "still"
 registered
 echo "- stopped"
 lease 10.9.0.1
-systemctl stop weft@home
+systemctl stop peerlark@home
 nothing_left
 cmp before $CONF || fail "not as before"
 echo "- killed"
-systemctl start weft@home
+systemctl start peerlark@home
 expect home.internal 10.42.0.2 "to be killed"
 registered
-systemctl kill -s KILL weft@home
-systemctl stop weft@home
+systemctl kill -s KILL peerlark@home
+systemctl stop peerlark@home
 nothing_left
 cmp before $CONF || fail "not as before, killed"
 echo "- the administrator has a server that comes first: in its place, then"
@@ -161,11 +161,11 @@ else
   resolvconf -u
 fi
 cp $CONF before
-systemctl start weft@home
+systemctl start peerlark@home
 expect home.internal 10.42.0.2 "in resolvconf's place"
 expect www.example.com 192.0.2.1 "in resolvconf's place"
 [ -e $CONF.before-weft ] || [ -L $CONF.before-weft ] || fail "no backup"
-systemctl stop weft@home
+systemctl stop peerlark@home
 nothing_left
 cmp before $CONF || fail "not as before, replaced"
 echo PASS

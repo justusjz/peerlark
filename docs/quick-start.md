@@ -114,7 +114,7 @@ peerlark enroll
 
 It asks for the invite, shows the server and the CA, makes the device's key, and gets its
 certificate. Then it asks for a name for the network on this device (`home`, say), and writes
-its configuration, `/var/lib/weft/home/config.toml`. Have a look: that's where firewall rules go,
+its configuration, `/var/lib/peerlark/home/config.toml`. Have a look: that's where firewall rules go,
 what other devices may reach on this one, by their groups (pings are allowed by default), e.g.
 SSH from admins:
 
@@ -125,7 +125,7 @@ port = 22
 groups = ["admins"]
 ```
 
-Then start it, with systemd: `systemctl enable --now weft@home` (elsewhere `peerlark run --network
+Then start it, with systemd: `systemctl enable --now peerlark@home` (elsewhere `peerlark run --network
 home`; see [configuration.md](configuration.md) for the settings, the firewall rules in
 particular).
 

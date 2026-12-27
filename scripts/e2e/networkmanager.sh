@@ -24,7 +24,7 @@ CMD ["/sbin/init"]
 IMAGE
   C=$(podman run -d --rm --systemd=always --privileged --network none \
     -v "$BIN:/usr/bin/peerlark:ro" -v "$BIN:/usr/bin/weft:ro" -v "$HERE:/e2e:ro" \
-    -v "$HERE/../../dist/systemd/weft@.service:/etc/systemd/system/weft@.service:ro" $IMAGE)
+    -v "$HERE/../../dist/systemd/peerlark@.service:/etc/systemd/system/peerlark@.service:ro" $IMAGE)
   trap 'podman kill $C >/dev/null' EXIT
   podman exec "$C" /e2e/networkmanager.sh --inside
   exit
@@ -33,7 +33,7 @@ fi
 CONF=/etc/resolv.conf
 fail() {
   echo "FAIL: $*"
-  journalctl --no-pager -n 60 -u 'weft@*' -u NetworkManager
+  journalctl --no-pager -n 60 -u 'peerlark@*' -u NetworkManager
   nmcli --terse device show lan0
   ls -l /etc/resolv.conf*; cat $CONF
   exit 1
@@ -89,14 +89,14 @@ base() {
   printf 'certificate = "%s/%s.crt"\nkey = "%s/%s.key"\nca = ["%s/ca.crt"]\n' $1 $2 $1 $2 $1
   printf 'lock_memory = false\nreport_interval = 1\nlocal_api = "/run/weft/%s.sock"\n' $2
 }
-mkdir -p /run/weft /etc/weft/home/files
-cp home.crt home.key ca.crt /etc/weft/home/files
+mkdir -p /run/weft /etc/peerlark/home/files
+cp home.crt home.key ca.crt /etc/peerlark/home/files
 { echo 'listen = "[::]:4241"'; base /tmp/w l
   printf 'am_lighthouse = true\n[dns.serve]\nzone = "internal"\n'; } > l.toml
-{ echo 'listen = "[::]:4242"'; base /etc/weft/home/files home
+{ echo 'listen = "[::]:4242"'; base /etc/peerlark/home/files home
   printf 'lighthouses = ["fd00::1"]\n[hosts]\n"fd00::1" = ["10.9.0.1:4241"]\n'
   printf '[dns]\nresolver = true\n[[dns.forward]]\nzones = ["internal"]\nservers = ["fd00::1"]\n'
-} > /etc/weft/home/config.toml
+} > /etc/peerlark/home/config.toml
 lan weft run --config l.toml 2>/tmp/l.log &
 
 round() { # the local server's address, if there is one
@@ -104,7 +104,7 @@ round() { # the local server's address, if there is one
   nmcli connection up lan >/dev/null
   wait_for "NetworkManager's settings" grep -q "nameserver ${1:-10.9.0.1}" $CONF
   expect www.example.com 192.0.2.1 "before"
-  systemctl start weft@home
+  systemctl start peerlark@home
   expect home.internal 10.42.0.2 "from the lighthouse"
   expect www.example.com 192.0.2.1 "not a zone's"
   expect printer.internal 192.0.2.2 "the LAN's server knows it"
@@ -116,14 +116,14 @@ round() { # the local server's address, if there is one
   expect home.internal 10.42.0.2 "still"
   wait_for "not ours" ours
   echo "- stopped"
-  systemctl stop weft@home
+  systemctl stop peerlark@home
   ours && fail "not restored"
   expect www.example.com 192.0.2.11 "without Weft"
   echo "- killed"
-  systemctl start weft@home
+  systemctl start peerlark@home
   expect home.internal 10.42.0.2 "to be killed"
-  systemctl kill -s KILL weft@home
-  systemctl stop weft@home
+  systemctl kill -s KILL peerlark@home
+  systemctl stop peerlark@home
   ours && fail "not restored after it was killed"
   expect www.example.com 192.0.2.11 "after it was killed"
 }
@@ -137,11 +137,11 @@ FILE=/etc/NetworkManager/dnsmasq.d/weft.conf
 [ -d /etc/NetworkManager/dnsmasq.d ] || fail "no directory for dnsmasq's settings"
 round 127.0.0.1
 [ ! -e $FILE ] || fail "our file is left"
-systemctl start weft@home
+systemctl start peerlark@home
 expect home.internal 10.42.0.2 "with dnsmasq"
 grep -q "^nameserver 127" $CONF || fail "resolv.conf was changed"
 before=$(queries)
 expect www.example.com 192.0.2.11 "not a zone's"
 [ -n "$before" ] && [ "$(queries)" = "$before" ] || fail "Weft was asked for a name outside its zones"
-systemctl stop weft@home
+systemctl stop peerlark@home
 echo PASS

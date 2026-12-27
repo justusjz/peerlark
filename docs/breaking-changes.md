@@ -69,12 +69,20 @@ An entry leaves this list when a release makes the change; the release notes say
   are `peerlark` and `peerlark-server`, and packages, archives and images have the old names as
   symlinks (on Windows, a second copy), so that scripts and units keep working. Only the new
   names would remain.
+- **The unit `weft@.service` goes.** It's a symlink to `peerlark@.service` now, which makes
+  `weft@home` another name of `peerlark@home`. What `systemctl edit weft@home` made (in
+  `/etc/systemd/system/weft@home.service.d`) applies through it too, and would have to be renamed
+  first.
+- **`/var/lib/weft` and `/etc/weft` aren't looked in anymore.** Networks there are still found, and
+  new ones go to `/var/lib/weft` where it exists. They would have to be moved to
+  `/var/lib/peerlark` and `/etc/peerlark` first (see "Networks" in
+  [configuration.md](configuration.md)), by hand or by the packages.
 
 ## Files
 
-- **Networks' configurations only in `/var/lib/weft/<name>`.** Today `peerlark run --network home`
-  (and `weft@home`) also finds a configuration made by hand in `/etc/weft/home/config.toml`, as
+- **Networks' configurations only in `/var/lib/peerlark/<name>`.** Today `peerlark run --network home`
+  (and `peerlark@home`) also finds a configuration made by hand in `/etc/peerlark/home/config.toml`, as
   before networks had directories of their own. That lookup would go: a network's configuration
   is in its directory, next to its enrollment, and only there (`--config` still runs any file).
-  Configurations in `/etc/weft` would need moving first (see "Networks" in
-  [configuration.md](configuration.md)), and the packages would stop making `/etc/weft`.
+  Configurations in `/etc/peerlark` would need moving first (see "Networks" in
+  [configuration.md](configuration.md)), and the packages would stop making `/etc/peerlark`.

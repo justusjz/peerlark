@@ -795,7 +795,7 @@ fn menu(ui: &mut Ui, networks: &Networks, network: &Network, actions: &mut Vec<A
         .add_enabled(may && network.removable, delete)
         .on_disabled_hover_text(match network.removable {
             true => "This needs an administrator.",
-            false => "An administrator set this network up in /etc/weft.",
+            false => "An administrator set this network up in /etc.",
         });
     if delete.clicked() {
         actions.push(Action::Open(Dialog::Delete {

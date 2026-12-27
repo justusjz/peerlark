@@ -240,7 +240,7 @@ pub struct Network {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// It can be deleted here (not one whose configuration an administrator
-    /// made in /etc/weft).
+    /// made in /etc/peerlark).
     pub removable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enrollment: Option<Enrollment>,

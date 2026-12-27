@@ -8,10 +8,10 @@ the wire, see [wire-format.md](wire-format.md).
 
 ```toml
 # The node's identity, from `peerlark keygen` and `peerlark sign` (or `peerlark cert`, see "Without a CA")
-certificate = "/etc/weft/web1.crt"
-key = "/etc/weft/web1.key"
+certificate = "/etc/peerlark/web1.crt"
+key = "/etc/peerlark/web1.key"
 # Trusted CAs (several, e.g. while rotating CAs)
-ca = ["/etc/weft/ca.crt"]
+ca = ["/etc/peerlark/ca.crt"]
 
 listen = "[::]:4242"
 
@@ -46,7 +46,7 @@ TOML.
 | `key` | (required) | The node's private key |
 | `ca` | none | Trusted CAs |
 | `trusted` | none | IDs of certificates trusted without a CA (see "Without a CA") |
-| `enrollment` | none | The directory `peerlark enroll` stored the enrollment in (e.g. `"/var/lib/weft/home"`): the node's certificate, key, CAs, blocklist, lighthouses and relays come from there, and from the enrollment server (see "Enrollment") |
+| `enrollment` | none | The directory `peerlark enroll` stored the enrollment in (e.g. `"/var/lib/peerlark/home"`): the node's certificate, key, CAs, blocklist, lighthouses and relays come from there, and from the enrollment server (see "Enrollment") |
 | `tun_name` | chosen by the kernel | Name of the TUN device, as the system takes them (on Linux, at most 15 bytes); not starting with `-`, and without `/`, `\` or control characters |
 | `mtu` | `1420` | MTU of the TUN device: the largest packet sent through any tunnel. 1420 fills a 1500-byte underlay MTU over IPv6 (40 bytes IPv6, 8 UDP, 32 Peerlark). Paths that take less (e.g. mobile networks) are detected, and get smaller packets automatically (see "Path MTU" in [wire-format.md](wire-format.md)): there's no need to lower it for them |
 | `tunnel_lifetime` | `900` | Seconds a tunnel lives before it's replaced by a new handshake (at least 10) |
@@ -312,8 +312,8 @@ peerlark cert --public-key laptop.pub --name laptop --addresses fd00::2/64 --gro
 certificate's contents). On every peer that should trust the laptop:
 
 ```toml
-certificate = "/etc/weft/server.crt"
-key = "/etc/weft/server.key"
+certificate = "/etc/peerlark/server.crt"
+key = "/etc/peerlark/server.key"
 # laptop, phone
 trusted = [
     "9a3b...07",
@@ -360,7 +360,7 @@ read, for as long as `peerlark enroll` runs.) `peerlark enroll` shows the server
 machine), and enrolls: with the code in the invite, or by signing in, in a browser, and typing the
 code the server then shows back into the terminal. Then it asks for the network's name on this
 device, suggesting one from the network's own (`--network` names it, `--yes` takes the
-suggestion), and makes the network's directory, `/var/lib/weft/<name>` (on Windows
+suggestion), and makes the network's directory, `/var/lib/peerlark/<name>` (on Windows
 `C:\ProgramData\weft\<name>`), which only root can read: the key, the server's signed bundle,
 and a configuration, `config.toml`, with a port and local API of its own (so that networks don't
 clash) and examples of firewall rules:
@@ -369,17 +369,17 @@ clash) and examples of firewall rules:
 $ peerlark enroll
 ...
 Name of the network on this device [home]:
-The network's configuration is /var/lib/weft/home/config.toml.
+The network's configuration is /var/lib/peerlark/home/config.toml.
 Start it with:
 
-  systemctl enable --now weft@home
+  systemctl enable --now peerlark@home
 ```
 
-`peerlark enroll` doesn't start the node: `systemctl enable --now weft@home` does (elsewhere
+`peerlark enroll` doesn't start the node: `systemctl enable --now peerlark@home` does (elsewhere
 `peerlark run --network home`), after a look at the configuration, perhaps. The configuration is
 the device's own from then on, to edit like any other (`peerlark reload` applies changes). The node
 stores renewed certificates and new bundles in the directory too, so it must stay writable:
-Peerlark refuses to start otherwise (the systemd unit has `StateDirectory=weft`). What it stores
+Peerlark refuses to start otherwise (the systemd unit has `StateDirectory=peerlark`). What it stores
 there is readable by the user Peerlark runs as only: the keys, and also the bundle and what the user
 accepted, which say who's in the network and where its routes go.
 
@@ -388,10 +388,10 @@ configuration of one's own, which names it:
 
 ```toml
 listen = "[::]:4242"
-enrollment = "/var/lib/weft"
+enrollment = "/var/lib/peerlark"
 ```
 
-(Outside `/var/lib/weft`, the systemd unit needs the directory added with `ReadWritePaths=`.)
+(Outside `/var/lib/peerlark` and `/var/lib/weft`, the systemd unit needs the directory added with `ReadWritePaths=`.)
 Before networks had directories of their own, this was what `peerlark enroll` did, with
 `/var/lib/weft` by default; such configurations keep working, see "Networks" for moving them.
 
@@ -466,9 +466,9 @@ enrollment server manages (see "Machines" in [enrollment-server.md](enrollment-s
 ### Networks
 
 A node runs one network, and a machine can run several, one node each, by name: `peerlark run
---network home` runs the configuration `/var/lib/weft/home/config.toml` (as the systemd unit
-`weft@home` does), which `peerlark enroll` makes. A configuration made by hand can be
-`/etc/weft/home/config.toml` instead, as before; `peerlark run` refuses a name with both, rather
+--network home` runs the configuration `/var/lib/peerlark/home/config.toml` (as the systemd unit
+`peerlark@home` does), which `peerlark enroll` makes. A configuration made by hand can be
+`/etc/peerlark/home/config.toml` instead; `peerlark run` refuses a name with both, rather
 than guess. Names are lowercase letters, digits, `-` and `_`. `peerlark run --config <file>` still
 runs any file.
 
@@ -479,11 +479,19 @@ which.
 
 Only one of a machine's networks can have DNS zones for now, see "On Computers" under "DNS Resolver".
 
-To move an enrolled network from `/etc/weft` and the old state directory into a directory of its
-own (not needed: both keep working), e.g. `home`:
+Before Peerlark was renamed, these directories were `/var/lib/weft` and `/etc/weft`, and the unit
+`weft@home`. An existing installation needs no changes: networks in the old directories are found
+there, new ones go to `/var/lib/weft` too as long as it exists, and `weft@home` is another name of
+`peerlark@home`. To move to the new directories anyway, stop the networks, move `/var/lib/weft` to
+`/var/lib/peerlark` (and `/etc/weft` to `/etc/peerlark`), and change the paths in each
+`config.toml` (`enrollment`, or `certificate`, `key` and `ca`).
+
+A network enrolled before networks had directories of their own has its configuration in
+`/etc/weft` and its enrollment directly in `/var/lib/weft`. To move it into a directory of its own
+(not needed: both keep working), e.g. `home`:
 
 ```
-systemctl stop weft@home
+systemctl stop peerlark@home
 mkdir -m 700 /var/lib/weft/home
 mv /var/lib/weft/key /var/lib/weft/bundle /var/lib/weft/home/
 mv /etc/weft/home/config.toml /var/lib/weft/home/
@@ -492,7 +500,7 @@ rmdir /etc/weft/home
 
 and in `/var/lib/weft/home/config.toml`, set `enrollment = "/var/lib/weft/home"` (and, to run
 other networks beside it, `local_api = "/run/weft/home.sock"`), then `systemctl start
-weft@home`. A node configured by hand (certificate and key files of its own) can move the same
+peerlark@home`. A node configured by hand (certificate and key files of its own) can move the same
 way, its files with it, or stay in `/etc/weft`.
 
 ### Finding Peers
@@ -1344,7 +1352,7 @@ the other commands) refuse a pipe of that name that isn't owned by SYSTEM or Adm
 another program created while Peerlark wasn't running.
 
 Each node on a machine needs its own `local_api`, e.g. `local_api = "/run/weft/home.sock"` for
-`weft@home` and `/run/weft/work.sock` for `weft@work` (`peerlark enroll` sets them so): a node
+`peerlark@home` and `/run/weft/work.sock` for `peerlark@work` (`peerlark enroll` sets them so): a node
 doesn't start if another one listens on its `local_api` already. The socket stays behind when Peerlark stops, and the next start
 replaces it.
 

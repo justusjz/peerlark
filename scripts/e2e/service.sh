@@ -26,7 +26,7 @@ IMAGE
   C=$(podman run -d --rm --systemd=always --privileged --network none \
     -v "$BIN:/usr/bin/peerlark:ro" -v "$BIN:/usr/bin/weft:ro" -v "$HERE:/e2e:ro" \
     -v "$(dirname "$BIN")/peerlark-server:/usr/bin/weft-server:ro" \
-    -v "$DIST/systemd/weft@.service:/etc/systemd/system/weft@.service:ro" \
+    -v "$DIST/systemd/peerlark@.service:/etc/systemd/system/peerlark@.service:ro" \
     -v "$DIST/systemd/weft-service.service:/etc/systemd/system/weft-service.service:ro" \
     -v "$DIST/linux/dev.nefario.weft.policy:/usr/share/polkit-1/actions/dev.nefario.weft.policy:ro" \
     $IMAGE)
@@ -38,7 +38,7 @@ fi
 fail() {
   echo "FAIL: $*"
   tail -5 /tmp/w/server.log
-  journalctl --no-pager -n 40 -u 'weft@*' -u weft-service -u polkit
+  journalctl --no-pager -n 40 -u 'peerlark@*' -u weft-service -u polkit
   exit 1
 }
 wait_for() {
@@ -99,10 +99,10 @@ lan weft-server run --state /tmp/w/server --secret-file secret --listen 10.9.0.1
   --tls-certificate tls.pem --tls-key tls.key --lighthouse --lighthouse-endpoint 10.9.0.1:4242 \
   --lighthouse-lock-memory false --lighthouse-local-api /tmp/w/lh.sock 2>server.log &
 wait_for "the server doesn't start" test -S server.sock
-cp tls-ca.pem /etc/weft-tls-ca.pem
-for unit in weft-service.service weft@.service; do
+cp tls-ca.pem /etc/peerlark-tls-ca.pem
+for unit in weft-service.service peerlark@.service; do
   mkdir -p /etc/systemd/system/$unit.d
-  printf '[Service]\nEnvironment=SSL_CERT_FILE=/etc/weft-tls-ca.pem\n' > /etc/systemd/system/$unit.d/ca.conf
+  printf '[Service]\nEnvironment=SSL_CERT_FILE=/etc/peerlark-tls-ca.pem\n' > /etc/systemd/system/$unit.d/ca.conf
 done
 systemd-analyze verify /etc/systemd/system/weft-service.service || fail "the unit has mistakes"
 systemctl daemon-reload
@@ -140,10 +140,10 @@ expect alice "$NETWORKS" 'n["e2e-ca"]["state"], n["e2e-ca"]["removable"], n["e2e
   "('stopped', True, ['staff'])"
 expect alice "$NETWORKS" '[(x["prefix"], x["state"]) for x in n["e2e-ca"]["enrollment"]["routes"]]' \
   "[('10.77.0.0/16', 'undecided')]"
-[ "$(stat -c %a /var/lib/weft/e2e-ca)" = 700 ] || fail "others may read the network's directory"
+[ "$(stat -c %a /var/lib/peerlark/e2e-ca)" = 700 ] || fail "others may read the network's directory"
 
 echo "- a network that can't start says why"
-CONFIG=/var/lib/weft/e2e-ca/config.toml
+CONFIG=/var/lib/peerlark/e2e-ca/config.toml
 cp -p $CONFIG config.before
 sed -i "s/^listen = .*/listen = '203.0.113.1:4242'/" $CONFIG
 expect alice '{"command": "connect", "network": "e2e-ca"}' 'r["ok"]' True
@@ -157,7 +157,7 @@ expect bob '{"command": "connect", "network": "e2e-ca"}' 'r["ok"]' True
 connected() { [ "$(ask bob "$NETWORKS" 'n["e2e-ca"]["state"]')" = connected ]; }
 wait_for "it doesn't connect" connected
 wait_for "no lighthouse" ping -c1 -W1 fd00::1
-[ "$(systemctl is-enabled weft@e2e-ca)" = enabled ] || fail "it won't start with the computer"
+[ "$(systemctl is-enabled peerlark@e2e-ca)" = enabled ] || fail "it won't start with the computer"
 expect bob '{"command": "status", "network": "e2e-ca"}' '[p["state"] for p in r["status"]["peers"]]' "['up']"
 expect bob '{"command": "log", "network": "e2e-ca"}' '" INFO started " in r["log"]' True
 expect bob '{"command": "refresh", "network": "e2e-ca"}' 'r["ok"]' True
@@ -186,10 +186,10 @@ for name in ../e2e-ca -x 'a b' e2e-ca/..; do
 done
 
 echo "- the service restarts: the network doesn't"
-pid=$(systemctl show -P MainPID weft@e2e-ca)
+pid=$(systemctl show -P MainPID peerlark@e2e-ca)
 systemctl restart weft-service
 wait_for "no socket" ask bob "$NETWORKS"
-[ "$(systemctl show -P MainPID weft@e2e-ca)" = "$pid" ] || fail "the network was restarted"
+[ "$(systemctl show -P MainPID peerlark@e2e-ca)" = "$pid" ] || fail "the network was restarted"
 
 echo "- disconnect, delete"
 expect bob '{"command": "delete", "network": "e2e-ca"}' 'r.get("denied")' True
@@ -197,7 +197,7 @@ expect bob '{"command": "disconnect", "network": "e2e-ca"}' 'r["ok"]' True
 expect bob "$NETWORKS" 'n["e2e-ca"]["state"], n["e2e-ca"]["autostart"]' "('stopped', False)"
 expect alice '{"command": "delete", "network": "e2e-ca"}' 'r["ok"]' True
 expect alice "$NETWORKS" 'n' "{}"
-[ ! -e /var/lib/weft/e2e-ca ] || fail "its key is left"
+[ ! -e /var/lib/peerlark/e2e-ca ] || fail "its key is left"
 weft service deny alice
 expect alice "$NETWORKS" 'r.get("denied")' True
 

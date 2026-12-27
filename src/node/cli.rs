@@ -48,7 +48,7 @@ struct Cli {
 /// node running (or the default local API).
 #[derive(Args)]
 struct NodeArgs {
-    /// The node's network (its configuration in /var/lib/weft/<name>, as
+    /// The node's network (its configuration in /var/lib/peerlark/<name>, as
     /// for `peerlark run --network`)
     #[arg(long, conflicts_with_all = ["config", "local_api"], global = true)]
     network: Option<String>,
@@ -122,10 +122,13 @@ impl Node {
 
     /// The enrollment's directory, as for `enrollment_server`.
     fn enrollment(&self) -> io::Result<Option<PathBuf>> {
-        use crate::enroll::{cli::DEFAULT_STATE, state};
+        use crate::{enroll::state, node::networks::STATE};
         Ok(match &self.config {
             Some(path) => Config::load(path).map_err(io::Error::other)?.enrollment,
-            None => state::exists(Path::new(DEFAULT_STATE)).then(|| DEFAULT_STATE.into()),
+            None => STATE
+                .iter()
+                .map(PathBuf::from)
+                .find(|dir| state::exists(dir)),
         })
     }
 
@@ -247,9 +250,11 @@ enum Command {
         /// The configuration file
         #[arg(long, required_unless_present = "network", conflicts_with = "network")]
         config: Option<PathBuf>,
-        /// The network: its configuration is /var/lib/weft/<name>/config.toml
-        /// (on Windows in C:\ProgramData\weft), or one made by hand in
-        /// /etc/weft/<name>/config.toml (not both)
+        /// The network: its configuration is
+        /// /var/lib/peerlark/<name>/config.toml (on Windows in
+        /// C:\ProgramData\weft), or one made by hand in
+        /// /etc/peerlark/<name>/config.toml (not both). Those in
+        /// /var/lib/weft and /etc/weft from before the rename work too
         #[arg(long)]
         network: Option<String>,
         /// Stop at the end of standard input: for the service, which

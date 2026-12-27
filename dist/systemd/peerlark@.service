@@ -1,34 +1,40 @@
-# One Weft node per network, each with its own directory:
+# One Peerlark node per network, each with its own directory:
 #
-#   systemctl enable --now weft@home     # `weft run --network home`: reads
-#                                        # /var/lib/weft/home/config.toml
-#                                        # (or, made by hand before,
-#                                        # /etc/weft/home/config.toml)
-#   systemctl reload weft@home           # `weft reload`: configuration,
-#                                        # certificates, CAs and blocklist
-#                                        # again; fails with the reason if
-#                                        # anything is wrong
+#   systemctl enable --now peerlark@home   # `peerlark run --network home`:
+#                                          # /var/lib/peerlark/home/config.toml
+#                                          # (or, made by hand,
+#                                          # /etc/peerlark/home/config.toml)
+#   systemctl reload peerlark@home         # `peerlark reload`: configuration,
+#                                          # certificates, CAs and blocklist
+#                                          # again; fails with the reason if
+#                                          # anything is wrong
+#
+# Peerlark was called Weft: weft@home is the same unit (weft@.service is a
+# symlink to this one), and networks in /var/lib/weft and /etc/weft are still
+# found there.
 #
 # With more than one node, give each its own local API socket in its
-# config.toml, e.g. local_api = "/run/weft/home.sock" (`weft enroll` does):
+# config.toml, e.g. local_api = "/run/weft/home.sock" (`peerlark enroll` does):
 # the default, /run/weft/weft.sock, only works for one.
 #
-# Weft runs as two processes: a parent, which reads the configuration and
+# Peerlark runs as two processes: a parent, which reads the configuration and
 # its files, sets up the TUN device and sockets, and starts the node, which
 # runs the tunnels in its own sandbox (hardly any capabilities, Landlock with no file
 # access, seccomp). Both run as root, with at most the three capabilities
-# Weft needs (CAP_NET_ADMIN for the TUN device and its routes, CAP_IPC_LOCK
+# Peerlark needs (CAP_NET_ADMIN for the TUN device and its routes, CAP_IPC_LOCK
 # to lock its memory, CAP_NET_RAW to keep its own connections out of the
 # tunnel); the node drops those it doesn't need. The settings below are a second
 # layer around that. There is deliberately no SystemCallFilter=: the node
 # installs its own seccomp filter, and a second list here would only break
 # when the two drift apart.
 [Unit]
-Description=Weft overlay network (%i)
+Description=Peerlark overlay network (%i)
 Documentation=https://github.com/justusjz/weft
 After=network-online.target nss-lookup.target
 Wants=network-online.target
-# either (`weft run` refuses both)
+# one of them (`peerlark run` refuses a network that has two)
+ConditionPathExists=|/var/lib/peerlark/%i/config.toml
+ConditionPathExists=|/etc/peerlark/%i/config.toml
 ConditionPathExists=|/var/lib/weft/%i/config.toml
 ConditionPathExists=|/etc/weft/%i/config.toml
 
@@ -55,20 +61,22 @@ RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 
 # the networks' directories: enrolled nodes store their renewed
-# certificates and bundles here (where `weft enroll` puts them); with
+# certificates and bundles here (where `peerlark enroll` puts them); with
 # `enrollment` elsewhere, add that directory with ReadWritePaths=, or the
 # node refuses to start
-StateDirectory=weft
+StateDirectory=peerlark
 StateDirectoryMode=0700
+# from before the rename, where it exists
+ReadWritePaths=-/var/lib/weft
 
 DevicePolicy=closed
 DeviceAllow=/dev/net/tun rw
 ProtectSystem=strict
-# only for DNS zones without systemd-resolved: there, Weft puts its resolver
+# only for DNS zones without systemd-resolved: there, Peerlark puts its resolver
 # into /etc/resolv.conf, which takes the whole directory (the file is
 # replaced, by others too), or has resolvconf do it, or sets up
 # NetworkManager's dnsmasq. With systemd-resolved, this line can go
-# (systemctl edit weft@: ReadWritePaths= with nothing, then those needed)
+# (systemctl edit peerlark@: ReadWritePaths= with nothing, then those needed)
 ReadWritePaths=/etc -/run/resolvconf -/run/dnsmasq
 ProtectHome=yes
 PrivateTmp=yes

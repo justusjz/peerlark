@@ -13,8 +13,8 @@
 //!   the computer). Only for administrators; naming operators needs
 //!   root itself (`weft service allow`).
 //!
-//! The networks are those of the command line: `/var/lib/weft/<name>`, run
-//! as `weft@<name>` with systemd, else as processes of the service's. The
+//! The networks are those of the command line: `/var/lib/peerlark/<name>`, run
+//! as `peerlark@<name>` with systemd, else as processes of the service's. The
 //! app talks to the service over a socket (`sys::service`), one request
 //! and answer per connection, in lines of JSON like the nodes' local API
 //! (`api`).

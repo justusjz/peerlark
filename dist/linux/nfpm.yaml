@@ -35,10 +35,14 @@ contents:
   - src: peerlark
     dst: /usr/bin/weft
     type: symlink
-  - src: dist/systemd/weft@.service
-    dst: /usr/lib/systemd/system/weft@.service
+  - src: dist/systemd/peerlark@.service
+    dst: /usr/lib/systemd/system/peerlark@.service
     file_info:
       mode: 0644
+  # as the binary: weft@home is another name of peerlark@home
+  - src: peerlark@.service
+    dst: /usr/lib/systemd/system/weft@.service
+    type: symlink
   - src: README.md
     dst: /usr/share/doc/weft-vpn/README.md
     file_info:
@@ -64,20 +68,22 @@ contents:
     packager: rpm
     file_info:
       mode: 0644
-  # one directory per network (see weft@.service): weft enroll's in
-  # /var/lib/weft, those made by hand in /etc/weft; removing the package
-  # leaves them if anything is in them
-  - dst: /etc/weft
+  # one directory per network (see peerlark@.service): peerlark enroll's in
+  # /var/lib/peerlark, those made by hand in /etc/peerlark; removing the
+  # package leaves them if anything is in them. An upgrade does the same
+  # with /var/lib/weft and /etc/weft, which packages had before: where they
+  # have anything in them, they stay, and are used
+  - dst: /etc/peerlark
     type: dir
     file_info:
       mode: 0700
-  - dst: /var/lib/weft
+  - dst: /var/lib/peerlark
     type: dir
     file_info:
       mode: 0700
 
 scripts:
-  postinstall: dist/linux/daemon-reload.sh
+  postinstall: dist/linux/installed.sh
   postremove: dist/linux/daemon-reload.sh
 
 rpm:

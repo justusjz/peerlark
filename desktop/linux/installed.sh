@@ -1,6 +1,6 @@
 #!/bin/sh
 # After the desktop app's package installs or upgrades: the service has to
-# run for the app to work. Networks are units of their own (weft@<name>):
+# run for the app to work. Networks are units of their own (peerlark@<name>):
 # a restart of the service doesn't interrupt them.
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true

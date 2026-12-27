@@ -1,5 +1,5 @@
-# The service behind the desktop app (`weft service run`): it joins networks
-# and connects them, as weft@<name>.service, for the users who may (see
+# The service behind the desktop app (`peerlark service run`): it joins networks
+# and connects them, as peerlark@<name>.service, for the users who may (see
 # "The Desktop App" in docs/desktop.md). Not needed without the app: then
 # nothing should run that isn't.
 [Unit]
@@ -22,7 +22,7 @@ NoNewPrivileges=yes
 UMask=0077
 RuntimeDirectory=weft-service
 RuntimeDirectoryMode=0755
-StateDirectory=weft
+StateDirectory=peerlark
 StateDirectoryMode=0700
 # a joining network's key passes through it (it also says so itself)
 LimitCORE=0
@@ -31,7 +31,9 @@ DevicePolicy=closed
 PrivateDevices=yes
 ProtectSystem=strict
 # networks an administrator made there: their firewall rules
-ReadWritePaths=-/etc/weft
+ReadWritePaths=-/etc/peerlark
+# both from before the rename to Peerlark
+ReadWritePaths=-/etc/weft -/var/lib/weft
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelTunables=yes

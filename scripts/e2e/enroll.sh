@@ -47,10 +47,11 @@
 # device without the sandbox.
 #
 # With NETWORKS=1 (and a mount namespace, unshare -Urnm), the device
-# enrolls as a network of its own: weft enroll without --state writes
-# /var/lib/weft/<name> with its config.toml (tmpfs over /var/lib, /run and
-# /etc/weft here), it runs with weft run --network, and weft status and
-# weft reauth find it without arguments.
+# enrolls as a network of its own: peerlark enroll without --state writes
+# /var/lib/peerlark/<name> with its config.toml (tmpfs over /var/lib, /run
+# and /etc/peerlark here), it runs with peerlark run --network, and peerlark
+# status and peerlark reauth find it without arguments. With NETWORKS=weft,
+# there's a /var/lib/weft from before the rename: then it goes there.
 set -e
 BIN=$(realpath "$1")
 SERVER_BIN=$(realpath "${SERVER_BIN:-$(dirname "$BIN")/peerlark-server}")
@@ -85,13 +86,17 @@ DEVCONF="--config dev.toml"
 DEVAPI="--local-api $WORK/dev.sock"
 if [ -n "$NETWORKS" ]; then
   mount -t tmpfs tmpfs /var/lib
-  mkdir /var/lib/weft
+  STATE=/var/lib/peerlark
+  [ "$NETWORKS" != weft ] || { STATE=/var/lib/weft; mkdir $STATE; }
   mount -t tmpfs tmpfs /run
   mkdir /run/weft
   # networks configured by hand, as the host's own
-  [ -d /etc/weft ] && mount -t tmpfs tmpfs /etc/weft
+  BY_HAND=
+  for d in /etc/peerlark /etc/weft; do
+    if [ -d $d ]; then mount -t tmpfs tmpfs $d; BY_HAND=$d; fi
+  done
   # the CA "e2e CA" suggests the name
-  DEVSTATE=/var/lib/weft/e2e-ca
+  DEVSTATE=$STATE/e2e-ca
   DEVCONF="--network e2e-ca"
   DEVAPI=
 fi
@@ -372,7 +377,7 @@ else
   if [ -n "$NETWORKS" ]; then
     echo "$INVITE" | inb "$BIN" enroll --yes >enroll.out
     cat enroll.out
-    grep -q "weft@e2e-ca" enroll.out || fail "weft enroll didn't name the network"
+    grep -q "peerlark@e2e-ca" enroll.out || fail "peerlark enroll didn't name the network"
     # the generated configuration, for running here
     printf 'lock_memory = false\nsandbox = %s\n%s\n' "${DEV_SANDBOX:-true}" "$DNS" \
       >>"$DEVSTATE/config.toml"
@@ -489,10 +494,10 @@ case $SCENARIO in
     if [ -n "$NETWORKS" ]; then
       # the one node running, found without arguments
       inb "$BIN" status >status.out 2>&1 || fail "weft status: $(cat status.out)"
-      if mountpoint -q /etc/weft; then
-        # a configuration by hand in /etc/weft too: which one is meant?
-        mkdir /etc/weft/e2e-ca
-        cp "$DEVSTATE/config.toml" /etc/weft/e2e-ca/
+      if [ -n "$BY_HAND" ]; then
+        # a configuration by hand in /etc too: which one is meant?
+        mkdir "$BY_HAND/e2e-ca"
+        cp "$DEVSTATE/config.toml" "$BY_HAND/e2e-ca/"
         "$BIN" run --network e2e-ca 2>two.out && fail "ran with two configurations"
         grep -q "two configurations" two.out || fail "two configurations: $(cat two.out)"
       fi

@@ -1,23 +1,32 @@
-//! Networks by name: `weft run --network home`, `weft@home`. Each network
-//! has a directory of its own, `/var/lib/weft/home` (on Windows
+//! Networks by name: `peerlark run --network home`, `peerlark@home`. Each
+//! network has a directory of its own, `/var/lib/peerlark/home` (on Windows
 //! `C:\ProgramData\weft\home`), with its configuration (`config.toml`)
 //! and, if enrolled, its enrollment's files. Configurations made by hand
-//! before, in `/etc/weft/home/config.toml`, are still found there: a name
-//! is one of the two, never both.
+//! can be `/etc/peerlark/home/config.toml` instead: a name is one of the
+//! two, never both.
+//!
+//! Before Peerlark's rename, these were `/var/lib/weft` and `/etc/weft`.
+//! What is there is still found there, and as long as `/var/lib/weft`
+//! exists, new networks go there, too: it may be a volume of a container's,
+//! or in a backup.
 
 use std::{
     io,
     path::{Path, PathBuf},
 };
 
-/// Where the networks' directories are.
-pub const BASE: &str = crate::enroll::cli::DEFAULT_STATE;
-
-/// Where configurations of networks were before: still read.
+/// Where the networks' directories may be: the first is for a new
+/// installation, the others are from before (see `base`).
 #[cfg(not(windows))]
-const LEGACY: Option<&str> = Some("/etc/weft");
+pub const STATE: &[&str] = &["/var/lib/peerlark", "/var/lib/weft"];
 #[cfg(windows)]
-const LEGACY: Option<&str> = None;
+pub const STATE: &[&str] = &[r"C:\ProgramData\weft"];
+
+/// Where configurations made by hand may be, too.
+#[cfg(not(windows))]
+const BY_HAND: &[&str] = &["/etc/peerlark", "/etc/weft"];
+#[cfg(windows)]
+const BY_HAND: &[&str] = &[];
 
 /// A network's configuration file, in its directory.
 pub const CONFIG_FILE: &str = "config.toml";
@@ -51,15 +60,27 @@ fn check_name(name: &str) -> io::Result<()> {
     }
 }
 
-/// Where the networks' directories are.
+/// Where new networks' directories go, and what the service keeps beside
+/// them.
 pub fn base() -> PathBuf {
-    BASE.into()
+    base_of(STATE).into()
+}
+
+/// The one from before, if it's there.
+fn base_of<'a>(state: &[&'a str]) -> &'a str {
+    let old = state.iter().skip(1).find(|dir| Path::new(dir).is_dir());
+    old.unwrap_or(&state[0])
+}
+
+/// All directories that networks may be in.
+fn all() -> impl Iterator<Item = &'static str> {
+    STATE.iter().chain(BY_HAND).copied()
 }
 
 /// All networks (those with a configuration), by name.
 pub fn list() -> io::Result<Vec<String>> {
     let mut names = std::collections::BTreeSet::new();
-    for base in std::iter::once(BASE).chain(LEGACY) {
+    for base in all() {
         let entries = match std::fs::read_dir(base) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -78,20 +99,27 @@ pub fn list() -> io::Result<Vec<String>> {
     Ok(names.into_iter().collect())
 }
 
-/// The network's directory (whether it exists or not).
+/// The network's directory: where it is, or for a new one, where it goes.
 pub fn dir(name: &str) -> PathBuf {
-    Path::new(BASE).join(name)
+    dir_in(STATE, name)
 }
 
-/// Where the network's configuration may be: in its directory, then
-/// where configurations were before.
+fn dir_in(state: &[&str], name: &str) -> PathBuf {
+    let existing = state.iter().map(|base| Path::new(base).join(name));
+    existing
+        .into_iter()
+        .find(|dir| dir.is_dir())
+        .unwrap_or_else(|| Path::new(base_of(state)).join(name))
+}
+
+/// Where the network's configuration may be.
 fn candidates(name: &str) -> Vec<PathBuf> {
-    candidates_in(Path::new(BASE), LEGACY.map(Path::new), name)
+    candidates_in(all(), name)
 }
 
-fn candidates_in(base: &Path, legacy: Option<&Path>, name: &str) -> Vec<PathBuf> {
-    std::iter::once(base.join(name).join(CONFIG_FILE))
-        .chain(legacy.map(|legacy| legacy.join(name).join(CONFIG_FILE)))
+fn candidates_in<'a>(bases: impl Iterator<Item = &'a str>, name: &str) -> Vec<PathBuf> {
+    bases
+        .map(|base| Path::new(base).join(name).join(CONFIG_FILE))
         .collect()
 }
 
@@ -105,20 +133,28 @@ pub fn config(name: &str) -> io::Result<PathBuf> {
 }
 
 /// On Windows, a network is one that the administrators made: an older
-/// `weft enroll` created `BASE` with the access rights of `%ProgramData%`,
+/// `weft enroll` created `STATE` with the access rights of `%ProgramData%`,
 /// in which Users may create folders and files, so one of them could have
 /// put a network there (which the service would run as SYSTEM). It stays
 /// where it is, for an administrator to look at and remove.
 fn check_ours(config: &Path) -> io::Result<()> {
     let dir = config.parent().unwrap_or(config);
-    crate::sys::system::check_state(&[Path::new(BASE), dir, config])
+    let base = dir.parent().unwrap_or(dir);
+    crate::sys::system::check_state(&[base, dir, config])
 }
 
 fn find(name: &str, all: Vec<PathBuf>) -> io::Result<PathBuf> {
     let mut found = Vec::new();
     for path in &all {
         match std::fs::metadata(path) {
-            Ok(_) => found.push(path.clone()),
+            Ok(_) => {
+                // the same one, where one directory is a symbolic link to
+                // the other
+                let real = std::fs::canonicalize(path)?;
+                if !found.iter().any(|(_, r)| *r == real) {
+                    found.push((path.clone(), real));
+                }
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
         }
@@ -130,6 +166,7 @@ fn find(name: &str, all: Vec<PathBuf>) -> io::Result<PathBuf> {
             .collect::<Vec<_>>()
             .join(" and ")
     };
+    let mut found: Vec<PathBuf> = found.into_iter().map(|(path, _)| path).collect();
     match found.len() {
         1 => Ok(found.remove(0)),
         0 => Err(io::Error::new(
@@ -146,7 +183,7 @@ fn find(name: &str, all: Vec<PathBuf>) -> io::Result<PathBuf> {
     }
 }
 
-/// Whether a network of this name exists (a configuration in either place).
+/// Whether a network of this name exists (a configuration in any of the places).
 pub fn exists(name: &str) -> bool {
     candidates(name).iter().any(|p| p.exists())
 }
@@ -173,11 +210,11 @@ pub fn suggest(network: &str) -> String {
 pub const FIRST_PORT: u16 = 4242;
 
 /// A port for a new network's configuration: 4242, or the next one that
-/// no other configuration (of a network, or the old `/etc/weft/config.toml`)
+/// no other configuration (of a network, or e.g. `/etc/weft/config.toml`)
 /// listens on, so that networks can run side by side.
 pub fn free_port() -> u16 {
     let mut files = Vec::new();
-    for base in std::iter::once(BASE).chain(LEGACY) {
+    for base in all() {
         let base = Path::new(base);
         files.push(base.join(CONFIG_FILE));
         if let Ok(entries) = std::fs::read_dir(base) {
@@ -213,7 +250,7 @@ fn listen_port(path: &Path) -> Option<u16> {
 /// in its directory, its own port and local API, and examples.
 pub fn config_text(name: &str, network: &str, port: u16) -> String {
     let start = if cfg!(target_os = "linux") {
-        format!("systemctl enable --now weft@{name}")
+        format!("systemctl enable --now peerlark@{name}")
     } else {
         format!("peerlark run --network {name}")
     };
@@ -260,7 +297,7 @@ pub fn create_config(name: &str, text: &str) -> io::Result<PathBuf> {
         ));
     }
     let dir = dir(name);
-    // not `create_dir_all`: on Windows, `BASE` would get the access rights
+    // not `create_dir_all`: on Windows, `base()` would get the access rights
     // of `%ProgramData%`, and the configuration those until it's written
     crate::sys::system::secure_state(&dir, &[])?;
     let path = dir.join(CONFIG_FILE);
@@ -339,7 +376,7 @@ mod tests {
         assert_eq!(config.listen.port(), 4243);
         assert_eq!(config.enrollment.as_deref(), Some(dir("home").as_path()));
         assert_eq!(config.local_api, local_api("home"));
-        assert!(text.contains("weft@home") || text.contains("peerlark run --network home"));
+        assert!(text.contains("peerlark@home") || text.contains("peerlark run --network home"));
         // the examples are valid, too
         let examples: String = text
             .lines()
@@ -373,7 +410,8 @@ mod tests {
     fn one_configuration_or_none() {
         let tmp = std::env::temp_dir().join(format!("weft-networks-{}", std::process::id()));
         let (base, legacy) = (tmp.join("lib"), tmp.join("etc"));
-        let at = |name: &str| find(name, candidates_in(&base, Some(&legacy), name));
+        let bases = [base.to_str().unwrap(), legacy.to_str().unwrap()];
+        let at = |name: &str| find(name, candidates_in(bases.into_iter(), name));
         assert_eq!(at("home").unwrap_err().kind(), io::ErrorKind::NotFound);
         let write = |dir: &Path| {
             std::fs::create_dir_all(dir.join("home")).unwrap();
@@ -390,8 +428,34 @@ mod tests {
         );
         std::fs::remove_file(legacy.join("home").join(CONFIG_FILE)).unwrap();
         assert_eq!(at("home").unwrap(), base.join("home").join(CONFIG_FILE));
+        // moved, with a link where it was
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir_all(&legacy).unwrap();
+            std::os::unix::fs::symlink(&base, &legacy).unwrap();
+            assert_eq!(at("home").unwrap(), base.join("home").join(CONFIG_FILE));
+        }
         std::fs::remove_dir_all(&tmp).unwrap();
         assert!(config("../x").is_err());
+    }
+
+    #[test]
+    fn directories_from_before() {
+        let tmp = std::env::temp_dir().join(format!("weft-bases-{}", std::process::id()));
+        let (new, old) = (tmp.join("peerlark"), tmp.join("weft"));
+        let state = [new.to_str().unwrap(), old.to_str().unwrap()];
+        // a new installation, also once systemd made the directory
+        assert_eq!(dir_in(&state, "home"), new.join("home"));
+        std::fs::create_dir_all(new.join("work")).unwrap();
+        assert_eq!(dir_in(&state, "home"), new.join("home"));
+        // the old directory exists: new networks go there, and each one that
+        // exists is where it is
+        std::fs::create_dir_all(old.join("lab")).unwrap();
+        assert_eq!(base_of(&state), old.to_str().unwrap());
+        assert_eq!(dir_in(&state, "home"), old.join("home"));
+        assert_eq!(dir_in(&state, "lab"), old.join("lab"));
+        assert_eq!(dir_in(&state, "work"), new.join("work"));
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[cfg(not(windows))]

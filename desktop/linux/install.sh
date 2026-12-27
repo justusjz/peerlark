@@ -17,8 +17,9 @@ dir=${1:-}
 if [ -n "$weft" ]; then
   install -Dm755 target/release/peerlark "$dir/usr/bin/peerlark"
   ln -sf peerlark "$dir/usr/bin/weft"
-  install -Dm644 dist/systemd/weft@.service -t "$dir/usr/lib/systemd/system/"
-  install -dm700 "$dir/etc/weft" "$dir/var/lib/weft"
+  install -Dm644 dist/systemd/peerlark@.service -t "$dir/usr/lib/systemd/system/"
+  ln -sf peerlark@.service "$dir/usr/lib/systemd/system/weft@.service"
+  install -dm700 "$dir/etc/peerlark" "$dir/var/lib/peerlark"
 fi
 install -Dm755 desktop/target/release/weft-desktop "$dir/usr/bin/weft-desktop"
 install -Dm644 dist/systemd/weft-service.service -t "$dir/usr/lib/systemd/system/"
@@ -27,6 +28,7 @@ install -Dm644 desktop/linux/dev.nefario.weft.desktop -t "$dir/usr/share/applica
 install -Dm644 desktop/linux/dev.nefario.weft.tray.desktop -t "$dir/etc/xdg/autostart/"
 install -Dm644 desktop/linux/dev.nefario.weft.svg -t "$dir/usr/share/icons/hicolor/scalable/apps/"
 if [ -z "$dir" ]; then
+  [ -z "$weft" ] || dist/linux/installed.sh
   desktop/linux/installed.sh
   # so that links and the icon work without logging in again
   ! command -v update-desktop-database >/dev/null || update-desktop-database -q || true

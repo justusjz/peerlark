@@ -29,13 +29,6 @@ use crate::{
     util::prefix::Prefix,
 };
 
-/// Where enrolled devices keep their key and bundle by default.
-pub const DEFAULT_STATE: &str = if cfg!(windows) {
-    r"C:\ProgramData\weft"
-} else {
-    "/var/lib/weft"
-};
-
 #[derive(Args)]
 pub struct EnrollArgs {
     /// The invite: weft://enroll?server=... (or a join link,
@@ -44,9 +37,10 @@ pub struct EnrollArgs {
     /// one-time code stays out of the process list
     invite: Option<String>,
     /// The network's name on this device (lowercase letters, digits, - and
-    /// _): its directory is /var/lib/weft/<name> (on Windows in
-    /// C:\ProgramData\weft), with the key, the bundle and a config.toml,
-    /// and it runs with `peerlark run --network <name>` (`weft@<name>`).
+    /// _): its directory is /var/lib/peerlark/<name> (on Windows in
+    /// C:\ProgramData\weft; elsewhere /var/lib/weft, where that exists
+    /// from before the rename), with the key, the bundle and a config.toml,
+    /// and it runs with `peerlark run --network <name>` (`peerlark@<name>`).
     /// Default: asked for, suggested from the network's own name
     #[arg(long, conflicts_with = "state")]
     network: Option<String>,
@@ -126,11 +120,12 @@ fn check_network(name: &str) -> io::Result<()> {
             ),
         ));
     }
-    // its local API would be the one of /etc/weft/config.toml's node
-    if name == "weft" {
+    // its local API would be the default one, of a node without a network
+    // (or will be, once that is called peerlark, too)
+    if ["weft", "peerlark"].contains(&name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "network \"weft\": taken by Peerlark's own configuration, choose another name",
+            "network {name:?}: taken by Peerlark's own configuration, choose another name",
         ));
     }
     if networks::exists(name) || state::exists(&networks::dir(name)) {
@@ -376,7 +371,7 @@ pub fn enroll(args: EnrollArgs) -> io::Result<()> {
                     "The network's configuration is {}.\nStart it with:\n\n  {}\n",
                     config.display(),
                     if cfg!(target_os = "linux") {
-                        format!("systemctl enable --now weft@{name}")
+                        format!("systemctl enable --now peerlark@{name}")
                     } else {
                         format!("peerlark run --network {name}")
                     }

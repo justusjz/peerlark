@@ -2,7 +2,7 @@
 # End-to-end test of the zones on Linux with systemd-resolved, the real one:
 # in a container that runs systemd, without a network and with its own D-Bus,
 # so that the host's DNS isn't touched. A node with the zone `internal` runs
-# as weft@home; the lighthouse that answers for it, and the LAN's DNS
+# as peerlark@home; the lighthouse that answers for it, and the LAN's DNS
 # server, are in a network namespace of the container's.
 #
 # Needs podman (no root), and once a network, to build the image:
@@ -23,7 +23,7 @@ CMD ["/sbin/init"]
 IMAGE
   C=$(podman run -d --rm --systemd=always --privileged --network none \
     -v "$BIN:/usr/bin/peerlark:ro" -v "$BIN:/usr/bin/weft:ro" -v "$HERE:/e2e:ro" \
-    -v "$HERE/../../dist/systemd/weft@.service:/etc/systemd/system/weft@.service:ro" $IMAGE)
+    -v "$HERE/../../dist/systemd/peerlark@.service:/etc/systemd/system/peerlark@.service:ro" $IMAGE)
   trap 'podman kill $C >/dev/null' EXIT
   podman exec "$C" /e2e/resolved.sh --inside
   exit
@@ -31,7 +31,7 @@ fi
 
 fail() {
   echo "FAIL: $*"
-  journalctl --no-pager -n 40 -u 'weft@*' -u systemd-resolved
+  journalctl --no-pager -n 40 -u 'peerlark@*' -u systemd-resolved
   resolvectl --no-pager
   cat /tmp/l.log
   exit 1
@@ -100,24 +100,24 @@ printf 'am_lighthouse = true\n[dns.serve]\nzone = "internal"\n' >> l.toml
 mkdir -p /run/weft
 lan weft run --config l.toml 2>/tmp/l.log &
 for n in home second; do
-  mkdir -p /etc/weft/$n
+  mkdir -p /etc/peerlark/$n
   # the unit has a /tmp of its own
-  mkdir -p /etc/weft/$n/files
-  cp $n.crt $n.key ca.crt /etc/weft/$n/files
-  sed -i "s,/tmp/w,/etc/weft/$n/files," $n.toml
+  mkdir -p /etc/peerlark/$n/files
+  cp $n.crt $n.key ca.crt /etc/peerlark/$n/files
+  sed -i "s,/tmp/w,/etc/peerlark/$n/files," $n.toml
   printf 'lighthouses = ["fd00::1"]\n[hosts]\n"fd00::1" = ["10.9.0.1:4241"]\n' >> $n.toml
-  cp $n.toml /etc/weft/$n/config.toml
+  cp $n.toml /etc/peerlark/$n/config.toml
 done
 zones() { # network, zones
   cp "$1.toml" new.toml
   [ -z "$2" ] || printf '[dns]\nresolver = true\n[[dns.forward]]\nzones = [%s]\nservers = [%s]\n' \
     "$2" '"fd00::1"' >> new.toml
-  cp new.toml "/etc/weft/$1/config.toml"
+  cp new.toml "/etc/peerlark/$1/config.toml"
 }
 zones home '"internal"'
 expect www.example.com 192.0.2.1 "before"
 expect home.internal "" "before"
-systemctl start weft@home
+systemctl start peerlark@home
 
 expect home.internal 10.42.0.2 "from the lighthouse"
 [ "$(getent ahostsv6 home.internal | cut -d' ' -f1 | sort -u)" = fd00::2 ] ||
@@ -146,44 +146,44 @@ expect home.internal 10.42.0.2 "after its restart"
 
 echo "- a second network"
 zones second '"other"'
-systemctl start weft@second
+systemctl start peerlark@second
 wait_for "no message about the second network" \
-  sh -c 'journalctl -u weft@second | grep -q "Only one network per machine"'
-systemctl is-active -q weft@second || fail "the second network doesn't run"
+  sh -c 'journalctl -u peerlark@second | grep -q "Only one network per machine"'
+systemctl is-active -q peerlark@second || fail "the second network doesn't run"
 resolvectl flush-caches
 expect home.internal 10.42.0.2 "with a second network"
 # the first gives its zones up: a reload is enough for the second
 zones home ""
-systemctl reload weft@home
-systemctl reload weft@second
+systemctl reload peerlark@home
+systemctl reload peerlark@second
 resolvectl domain | grep -q '~other' || fail "the second network has no zones: $(resolvectl domain)"
 zones second ""
-systemctl reload weft@second
+systemctl reload peerlark@second
 zones home '"internal"'
-systemctl reload weft@home
+systemctl reload peerlark@home
 [ "$(resolvectl domain | grep -c '~')" = 1 ] || fail "zones of the second network"
-systemctl stop weft@second
+systemctl stop peerlark@second
 
 echo "- other zones"
 zones home '"home.arpa", "internal"'
-systemctl reload weft@home
+systemctl reload peerlark@home
 resolvectl domain | grep -q '~home.arpa' || fail "the new zone isn't there: $(resolvectl domain)"
 zones home '"home.arpa"'
-systemctl reload weft@home
+systemctl reload peerlark@home
 resolvectl flush-caches
 expect home.internal "" "its zone is gone"
 zones home ""
-systemctl reload weft@home
+systemctl reload peerlark@home
 resolvectl domain | grep -q '~' && fail "zones are left: $(resolvectl domain)"
 ip route show table all | grep -q 100.100.100.53 && fail "the resolver's route is left"
 zones home '"internal"'
-systemctl reload weft@home
+systemctl reload peerlark@home
 resolvectl flush-caches
 expect home.internal 10.42.0.2 "its zone is back"
 
 echo "- killed"
-systemctl kill -s KILL weft@home
-systemctl stop weft@home
+systemctl kill -s KILL peerlark@home
+systemctl stop peerlark@home
 resolvectl domain | grep -q '~' && fail "zones are left: $(resolvectl domain)"
 resolvectl flush-caches
 expect www.example.com 192.0.2.11 "without Weft"

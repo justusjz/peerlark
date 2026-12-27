@@ -89,7 +89,7 @@ Each [release](https://github.com/justusjz/weft/releases) has a static Linux bin
 `weft-1.2.3-x86_64-linux-musl.tar.gz` (x86-64) and `weft-1.2.3-aarch64-linux-musl.tar.gz`
 (arm64), along with the macOS, Windows, FreeBSD and Android builds.
 The same binary also comes as a Debian/Ubuntu and a Fedora/RHEL package, with the systemd unit
-(`weft@.service`, see `dist/systemd`); they have no dependencies, so they work on any
+(`peerlark@.service`, see `dist/systemd`); they have no dependencies, so they work on any
 distribution with systemd:
 
 ```
@@ -141,7 +141,7 @@ peerlark print web1.pub
 peerlark print web1.crt
 
 # on the node
-peerlark run --config /etc/weft/config.toml
+peerlark run --config /etc/peerlark/config.toml
 ```
 
 The CA's key is the network's most valuable secret, so `peerlark ca` encrypts it with a passphrase
