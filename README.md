@@ -86,8 +86,9 @@ and protocol in [docs/wire-format.md](docs/wire-format.md).
 ## Installing
 
 Each [release](https://github.com/justusjz/weft/releases) has a static Linux binary,
-`weft-1.2.3-x86_64-linux-musl.tar.gz` (x86-64) and `weft-1.2.3-aarch64-linux-musl.tar.gz`
-(arm64), along with the macOS, Windows, FreeBSD and Android builds.
+`peerlark-1.2.3-x86_64-linux-musl.tar.gz` (x86-64) and `peerlark-1.2.3-aarch64-linux-musl.tar.gz`
+(arm64), along with the macOS, Windows, FreeBSD and Android builds. Until 0.3.3, their names started
+with `weft`.
 The same binary also comes as a Debian/Ubuntu and a Fedora/RHEL package, with the systemd unit
 (`peerlark@.service`, see `dist/systemd`); they have no dependencies, so they work on any
 distribution with systemd:

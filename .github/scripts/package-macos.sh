@@ -1,6 +1,6 @@
 #!/bin/bash
-# Build weft for macOS as a universal binary (Intel and Apple silicon) and
-# package it: assets/weft-<version>-macos.tar.gz, and its SBOM next to it
+# Build peerlark for macOS as a universal binary (Intel and Apple silicon) and
+# package it: assets/peerlark-<version>-macos.tar.gz, and its SBOM next to it
 # (.spdx.json). Run on a macOS runner, by the release workflow and, to keep
 # it working, by CI, after install-tools.sh. Prints the package's name on
 # its last line.
@@ -10,7 +10,7 @@
 # the gzip header.
 set -euo pipefail
 version="$1"
-name="weft-$version-macos"
+name="peerlark-$version-macos"
 targets=(x86_64-apple-darwin aarch64-apple-darwin)
 # the oldest macOS that Rust supports on Apple silicon, for both
 export MACOSX_DEPLOYMENT_TARGET=11.0

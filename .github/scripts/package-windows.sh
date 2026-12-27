@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build peerlark.exe and package it: assets/weft-<version>-windows-x86_64.zip,
+# Build peerlark.exe and package it: assets/peerlark-<version>-windows-x86_64.zip,
 # and its SBOM next to it (.spdx.json). Run with bash (Git Bash) on a
 # Windows runner, by the release workflow and, to keep it working, by CI,
 # after install-tools.sh. Prints the package's name on its last line.
@@ -11,7 +11,7 @@
 # fixed file order and times (the commit's).
 set -euo pipefail
 version="$1"
-name="weft-$version-windows-x86_64"
+name="peerlark-$version-windows-x86_64"
 cargo auditable build --release --locked >&2
 rm -rf "assets" "$name"
 mkdir "assets" "$name"

@@ -23,30 +23,30 @@
 # The release's files, and how to check them:
 #
 #   SHA512SUMS                              the SHA-512 of every other file
-#   weft-1.2.3-x86_64-linux-musl.tar.gz    the static binary from the image
+#   peerlark-1.2.3-x86_64-linux-musl.tar.gz the static binary from the image
 #   peerlark_1.2.3-1_amd64.deb             the same binary, with the systemd
 #   peerlark-1.2.3-1.x86_64.rpm            unit, as packages (see
 #                                           dist/linux/nfpm.yaml)
 #   peerlark-desktop_1.2.3-1_amd64.deb     the desktop app, which needs the
 #   peerlark-desktop-1.2.3-1.x86_64.rpm    package above (see
 #                                           desktop/linux/nfpm.yaml)
-#   weft-1.2.3-macos.tar.gz                a universal binary (Intel and
+#   peerlark-1.2.3-macos.tar.gz            a universal binary (Intel and
 #                                           Apple silicon)
-#   weft-1.2.3-windows-x86_64.zip          weft.exe (with Wintun's license,
+#   peerlark-1.2.3-windows-x86_64.zip      peerlark.exe (with Wintun's license,
 #                                           since it contains Wintun's DLL)
-#   weft-1.2.3-x86_64-freebsd.tar.gz       for FreeBSD 14.5 and newer
-#   weft-1.2.3-android.apk                 the Android app
-#   weft-1.2.3-*.spdx.json                 each one's SBOM (SPDX): the
+#   peerlark-1.2.3-x86_64-freebsd.tar.gz   for FreeBSD 14.5 and newer
+#   peerlark-1.2.3-android.apk             the Android app
+#   peerlark-1.2.3-*.spdx.json             each one's SBOM (SPDX): the
 #                                           crates in it, as cargo-auditable
 #                                           embedded them in the binaries
-#   weft-1.2.3-image.txt                   the Docker image, by digest
-#   weft-server-1.2.3-image.txt            the enrollment server's image (only
+#   peerlark-1.2.3-image.txt               the Docker image, by digest
+#   peerlark-server-1.2.3-image.txt        the enrollment server's image (only
 #                                           an image: Linux, amd64 and arm64)
 #
 #   by="--repo <owner>/weft --signer-workflow <owner>/weft/.github/workflows/release.yml --source-ref refs/tags/v<version>"
 #   gh attestation verify SHA512SUMS $by
 #   sha512sum -c --ignore-missing SHA512SUMS
-#   gh attestation verify weft-<version>-x86_64-linux-musl.tar.gz $by
+#   gh attestation verify peerlark-<version>-x86_64-linux-musl.tar.gz $by
 #   gh attestation verify oci://ghcr.io/<owner>/weft:<version> $by
 #   gh attestation verify oci://ghcr.io/<owner>/weft-server:<version> $by
 #
@@ -62,13 +62,13 @@
 #
 # The macOS binary isn't signed with an Apple Developer ID nor notarized:
 # macOS refuses to open it from a browser download until its quarantine
-# attribute is removed (xattr -d com.apple.quarantine weft). weft.exe isn't
+# attribute is removed (xattr -d com.apple.quarantine peerlark). peerlark.exe isn't
 # code-signed: SmartScreen warns about it when it's first run. The APK is
 # signed with hybrid (RSA + ML-DSA-87) keys for Android 17 and newer, and
 # the original RSA key for older versions (see the android job and
 # android/README.md); check the signers with:
 #
-#   apksigner verify -v --print-certs weft-<version>-android.apk
+#   apksigner verify -v --print-certs peerlark-<version>-android.apk
 name: Release
 
 on:
@@ -226,8 +226,8 @@ jobs:
 
   # The multi-architecture images: each an index of the image job's builds,
   # pushed by digest (see image-index.sh), and attested like them. These are
-  # the images the release names (weft-1.2.3-image.txt and
-  # weft-server-1.2.3-image.txt, written by the checksums job, from this
+  # the images the release names (peerlark-1.2.3-image.txt and
+  # peerlark-server-1.2.3-image.txt, written by the checksums job, from this
   # job's artifacts: a matrix job's outputs would overwrite each other) and
   # publishing tags.
   image-index:
@@ -345,7 +345,7 @@ jobs:
         run: |
           set -eu
           version="${TAG#v}"
-          name="weft-$version-$MACHINE-linux-musl"
+          name="peerlark-$version-$MACHINE-linux-musl"
           mkdir "assets" "$name"
           cp out/peerlark LICENSE README.md "$name/"
           ln -s peerlark "$name/weft"
@@ -655,7 +655,7 @@ jobs:
           trap 'rm -f "$ks"' EXIT
           (umask 077 && printf '%s' "$KEYSTORE" | base64 -d > "$ks")
           version="${TAG#v}"
-          name="weft-$version-android"
+          name="peerlark-$version-android"
           mkdir assets
           pass=env:WEFT_SIGNING_STOREPASSWORD
           "$bt/apksigner" sign --out "assets/$name.apk" \
@@ -695,7 +695,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" --clobber assets/*
 
-  # The images' digests (weft-1.2.3-image.txt, weft-server-1.2.3-image.txt),
+  # The images' digests (peerlark-1.2.3-image.txt, peerlark-server-1.2.3-image.txt),
   # and SHA512SUMS, over all the draft's files, once they're all there. Any
   # job above could have changed the draft's files (they all write to it),
   # so each file is first checked against its build provenance: this
@@ -725,7 +725,7 @@ jobs:
           mkdir assets
           gh release download "$TAG" --dir assets
           # written below (again, in a re-run)
-          rm -f assets/SHA512SUMS "assets/weft-$version-image.txt" "assets/weft-server-$version-image.txt"
+          rm -f assets/SHA512SUMS "assets/peerlark-$version-image.txt" "assets/peerlark-server-$version-image.txt"
           for file in assets/*; do
             gh attestation verify "$file" --repo "$GH_REPO" \
               --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
@@ -733,8 +733,8 @@ jobs:
           done
           for target in client server; do
             case $target in
-              client) name=weft repo="$GH_REPO" ;;
-              server) name=weft-server repo="$GH_REPO-server" ;;
+              client) name=peerlark repo="$GH_REPO" ;;
+              server) name=peerlark-server repo="$GH_REPO-server" ;;
             esac
             image=$(cat "index/$target")
             if ! printf '%s\n' "$image" | grep -qxE "ghcr.io/$repo@sha256:[0-9a-f]{64}"; then

@@ -5,8 +5,8 @@
 # :latest, or for a pre-release (v1.3.0-rc1) only its version. A fix for an
 # older version doesn't take the tags of newer ones: :1.2 only moves to the
 # highest 1.2.x published, :latest to the highest version of all. Each image
-# is the one the release names (weft-1.2.3-image.txt,
-# weft-server-1.2.3-image.txt), and only if its build provenance says this
+# is the one the release names (peerlark-1.2.3-image.txt,
+# peerlark-server-1.2.3-image.txt), and only if its build provenance says this
 # repository's release workflow built it from the release's tag and commit.
 # Nothing is built here.
 name: Publish
@@ -23,9 +23,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - name: weft
+          - name: peerlark
             suffix: ""
-          - name: weft-server
+          - name: peerlark-server
             suffix: -server
     runs-on: ubuntu-latest
     permissions:

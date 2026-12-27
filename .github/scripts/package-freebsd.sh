@@ -1,7 +1,7 @@
 #!/bin/bash
-# Build weft for FreeBSD (amd64) in the FreeBSD VM (scripts/freebsd-vm.sh,
+# Build peerlark for FreeBSD (amd64) in the FreeBSD VM (scripts/freebsd-vm.sh,
 # started and set up before), and package it on this (Linux) machine:
-# assets/weft-<version>-x86_64-freebsd.tar.gz, and its SBOM next to it
+# assets/peerlark-<version>-x86_64-freebsd.tar.gz, and its SBOM next to it
 # (.spdx.json). Run by the release workflow and, to keep it working, by
 # CI, after `install-tools.sh syft`, with the VM on FreeBSD 14.5: built on
 # the oldest supported release, the binary runs on later ones too. Prints
@@ -11,7 +11,7 @@
 # and times, the commit's; no name or time in the gzip header).
 set -euo pipefail
 version="$1"
-name="weft-$version-x86_64-freebsd"
+name="peerlark-$version-x86_64-freebsd"
 vm="$(dirname "$0")/../../scripts/freebsd-vm.sh"
 # the same version as install-tools.sh and the Dockerfile
 "$vm" ssh 'cargo auditable --version >/dev/null 2>&1 || cargo install --locked cargo-auditable@0.7.8' >&2
