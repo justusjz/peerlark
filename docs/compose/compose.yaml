@@ -21,21 +21,21 @@ services:
     command: ["run"]
     restart: unless-stopped
     environment:
-      WEFT_SERVER_SECRET_FILE: /run/secrets/server.secret
+      PEERLARK_SERVER_SECRET_FILE: /run/secrets/server.secret
       # where devices and browsers reach the server (through Caddy)
-      WEFT_SERVER_URL: https://weft.example.com
+      PEERLARK_SERVER_URL: https://weft.example.com
       # plain HTTP behind Caddy, which sets X-Forwarded-For
-      WEFT_SERVER_LISTEN: "[::]:8080"
-      WEFT_SERVER_FORWARDED: "true"
+      PEERLARK_SERVER_LISTEN: "[::]:8080"
+      PEERLARK_SERVER_FORWARDED: "true"
       # the network's lighthouse, also a relay (for devices behind NATs
       # that can't reach each other directly)
-      WEFT_SERVER_LIGHTHOUSE: "true"
-      WEFT_SERVER_LIGHTHOUSE_ENDPOINT: weft.example.com:4242
-      WEFT_SERVER_LIGHTHOUSE_RELAY: "true"
+      PEERLARK_SERVER_LIGHTHOUSE: "true"
+      PEERLARK_SERVER_LIGHTHOUSE_ENDPOINT: weft.example.com:4242
+      PEERLARK_SERVER_LIGHTHOUSE_RELAY: "true"
     secrets:
       - server.secret
     volumes:
-      - weft-state:/var/lib/weft-server
+      - weft-state:/var/lib/peerlark-server
     ports:
       - "4242:4242/udp"
     # None of the capabilities Docker gives a container by default, and no

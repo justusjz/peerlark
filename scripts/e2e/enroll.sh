@@ -262,7 +262,7 @@ head -c 32 /dev/urandom | base64 > secret
 if [ "$SCENARIO" != setup ]; then
   "$SERVER_BIN" import --config server.toml --state "$WORK/server" --secret-file "$WORK/secret"
 fi
-export WEFT_SERVER_ADMIN="$WORK/server.sock"
+export PEERLARK_SERVER_ADMIN="$WORK/server.sock"
 LIGHTHOUSE=
 if [ -n "$BUILTIN" ]; then
   LIGHTHOUSE="--lighthouse --lighthouse-endpoint 10.9.0.1:4242 --lighthouse-lock-memory false

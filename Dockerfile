@@ -17,8 +17,10 @@
 # The enrollment server, ghcr.io/justusjz/weft-server: weft-server, built
 # with the feature `server` (its web interface, its SQLite store, and a
 # Weft node for its lighthouse); see docs/compose/compose.yaml and
-# docs/quick-start.md. Its state directory, /var/lib/weft-server, is only
+# docs/quick-start.md. Its state directory, /var/lib/peerlark-server, is only
 # root's (mode 0700), and so is a new named volume mounted there.
+# /var/lib/weft-server, its name before the rename, must not be in the image:
+# the server uses that one if it exists, i.e. if a volume is mounted there.
 
 # On Alpine, Rust targets musl natively, so the binary is static. The base
 # image is pinned by digest (the multi-architecture index), so a moved tag
@@ -51,7 +53,7 @@ RUN cargo auditable build --release --locked --features server --bin peerlark-se
     && cp target/release/peerlark-server /peerlark-server
 # its state directory, only root's: a named volume mounted there starts as
 # a copy of it, mode included
-RUN mkdir -p /rootfs/var/lib/weft-server && chmod 700 /rootfs/var/lib/weft-server \
+RUN mkdir -p /rootfs/var/lib/peerlark-server && chmod 700 /rootfs/var/lib/peerlark-server \
     && ln -s peerlark-server /rootfs/weft-server
 
 FROM scratch AS server

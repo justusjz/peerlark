@@ -94,7 +94,7 @@ groups = ["staff"]
 CONF
 head -c 32 /dev/urandom | base64 > secret
 weft-server import --config server.toml --state /tmp/w/server --secret-file secret
-export WEFT_SERVER_ADMIN=/tmp/w/server.sock
+export PEERLARK_SERVER_ADMIN=/tmp/w/server.sock
 lan weft-server run --state /tmp/w/server --secret-file secret --listen 10.9.0.1:8443 \
   --tls-certificate tls.pem --tls-key tls.key --lighthouse --lighthouse-endpoint 10.9.0.1:4242 \
   --lighthouse-lock-memory false --lighthouse-local-api /tmp/w/lh.sock 2>server.log &

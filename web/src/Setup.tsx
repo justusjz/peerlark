@@ -63,7 +63,7 @@ export default function Setup(props: { done: () => void }) {
           fallback={
             <p class="muted">
               Devices reach this server at <span class="mono">{suggestion()!.url}</span>{" "}
-              (WEFT_SERVER_URL).
+              (PEERLARK_SERVER_URL).
             </p>
           }
         >
@@ -71,7 +71,7 @@ export default function Setup(props: { done: () => void }) {
             <span>Server URL</span>
             <input required value={url()} onInput={(e) => setUrl(e.currentTarget.value)} />
             <small>
-              Where devices reach this server, exactly as in invites. WEFT_SERVER_URL sets it
+              Where devices reach this server, exactly as in invites. PEERLARK_SERVER_URL sets it
               instead.
             </small>
           </label>

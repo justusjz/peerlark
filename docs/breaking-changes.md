@@ -36,7 +36,7 @@ An entry leaves this list when a release makes the change; the release notes say
 
 ## Enrollment Server
 
-- **`--url` (`WEFT_SERVER_URL`) becomes required (planned for 0.4.0).** Today the URL a network
+- **`--url` (`PEERLARK_SERVER_URL`) becomes required (planned for 0.4.0).** Today the URL a network
   was set up with is in the database, and `--url` takes its place where given. Then the URL would
   only come from the option: the setup never asks for it, and the database stops keeping it, so
   that changing it is a matter of the server's options.
@@ -77,6 +77,11 @@ An entry leaves this list when a release makes the change; the release notes say
   new ones go to `/var/lib/weft` where it exists. They would have to be moved to
   `/var/lib/peerlark` and `/etc/peerlark` first (see "Networks" in
   [configuration.md](configuration.md)), by hand or by the packages.
+- **The server's variables `WEFT_SERVER_...` and its directory `/var/lib/weft-server` go.** The
+  variables are `PEERLARK_SERVER_...`, with the old ones for those that aren't set, and the
+  directory is `/var/lib/peerlark-server`, unless the old one exists. Compose files would have to
+  be changed (the volume mounted at the new path), or the server would start without its database.
+  It should refuse to start then, rather than offer to set a new network up.
 
 ## Files
 

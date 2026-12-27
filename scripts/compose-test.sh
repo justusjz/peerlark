@@ -12,6 +12,9 @@
 #   podman build --target client -t localhost/weft:compose-test .
 #   scripts/compose-test.sh
 #
+# With OLD=1, with the variables and the volume's path that the file had
+# before the rename to Peerlark.
+#
 # Leaves nothing behind (compose down -v), unless KEEP=1.
 set -eu
 
@@ -35,6 +38,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+ENV=PEERLARK OLD_NAMES=
+if [ "${OLD:-}" = 1 ]; then
+  ENV=WEFT
+  OLD_NAMES='s|PEERLARK_SERVER_|WEFT_SERVER_|; s|/var/lib/peerlark-server|/var/lib/weft-server|'
+fi
+
 # the file as users get it, with the test's domain, image and ports; the
 # devices reach the lighthouse inside the compose network
 sed -e "s|weft.example.com:4242|weft:4242|" \
@@ -42,7 +51,7 @@ sed -e "s|weft.example.com:4242|weft:4242|" \
   -e "s|\"weft.example.com\"|\"weft.test:8443\", \"--internal-certs\"|" \
   -e "s|ghcr.io/justusjz/weft-server:.*|$IMAGE|" \
   -e '/"80:80"/d; s|"443:443"|"8443:8443"|; /"443:443\/udp"/d' \
-  "$ROOT/docs/compose/compose.yaml" > compose.yaml
+  -e "$OLD_NAMES" "$ROOT/docs/compose/compose.yaml" > compose.yaml
 grep -q 8443 compose.yaml && ! grep -v "^ *#" compose.yaml | grep -q example.com || fail "the compose file changed shape"
 
 podman build -q -t localhost/weft:compose-device -f - . >/dev/null <<EOF
@@ -56,7 +65,7 @@ cat > compose.override.yaml <<EOF
 services:
   weft:
     environment:
-      WEFT_SERVER_LIGHTHOUSE_LOCK_MEMORY: "false"
+      ${ENV}_SERVER_LIGHTHOUSE_LOCK_MEMORY: "false"
   caddy:
     networks:
       default:

@@ -38,9 +38,9 @@ interface (see "The Web Interface"):
 
 ```
 # the secret for the database (any text; its first line counts)
-head -c 32 /dev/urandom | base64 > /etc/weft/server.secret
-peerlark-server run --secret-file /etc/weft/server.secret --listen '[::]:443' \
-  --tls-certificate /etc/weft/tls/fullchain.pem --tls-key /etc/weft/tls/privkey.pem \
+head -c 32 /dev/urandom | base64 > /etc/peerlark/server.secret
+peerlark-server run --secret-file /etc/peerlark/server.secret --listen '[::]:443' \
+  --tls-certificate /etc/peerlark/tls/fullchain.pem --tls-key /etc/peerlark/tls/privkey.pem \
   --lighthouse --lighthouse-endpoint weft.example.com:4242
 # on the same machine: a link to the web interface
 peerlark-server login --name alice
@@ -62,10 +62,10 @@ the web interface doesn't have yet (lighthouses and relays of your own, `[hosts]
 # the CA (asks for a passphrase to encrypt its key; put it into a file for passphrase_file)
 peerlark ca --name "example online CA" --out ca
 # the secret for the database (any text; its first line counts)
-head -c 32 /dev/urandom | base64 > /etc/weft/server.secret
-peerlark-server import --config server.toml --secret-file /etc/weft/server.secret
-peerlark-server run --secret-file /etc/weft/server.secret --listen '[::]:443' \
-  --tls-certificate /etc/weft/tls/fullchain.pem --tls-key /etc/weft/tls/privkey.pem \
+head -c 32 /dev/urandom | base64 > /etc/peerlark/server.secret
+peerlark-server import --config server.toml --secret-file /etc/peerlark/server.secret
+peerlark-server run --secret-file /etc/peerlark/server.secret --listen '[::]:443' \
+  --tls-certificate /etc/peerlark/tls/fullchain.pem --tls-key /etc/peerlark/tls/privkey.pem \
   --lighthouse --lighthouse-endpoint weft.example.com:4242
 ```
 
@@ -99,12 +99,13 @@ lighthouses = ["fd00::1"]
 
 ### Options of `peerlark-server run`
 
-Each option can also be an environment variable, e.g. `WEFT_SERVER_SECRET_FILE` for
-`--secret-file` (for switches, `true` or `false`).
+Each option can also be an environment variable, e.g. `PEERLARK_SERVER_SECRET_FILE` for
+`--secret-file` (for switches, `true` or `false`). Before Peerlark was renamed, these were
+`WEFT_SERVER_...`: each of them still counts where the new one isn't set.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
-| `--state` | `/var/lib/weft-server`, on Windows `C:\ProgramData\weft-server` | This replica's own directory: the database (unless `--database`), its lighthouse's files and its ID (`replica`). Unix: created with mode 0700 (an existing one is used as it is, with a warning if others may read it). Windows: it gets access rights for SYSTEM and Administrators only, and the server refuses to start if it or a file in it belongs to anyone else |
+| `--state` | `/var/lib/peerlark-server` (or `/var/lib/weft-server`, from before the rename, where that exists), on Windows `C:\ProgramData\weft-server` | This replica's own directory: the database (unless `--database`), its lighthouse's files and its ID (`replica`). Unix: created with mode 0700 (an existing one is used as it is, with a warning if others may read it). Windows: it gets access rights for SYSTEM and Administrators only, and the server refuses to start if it or a file in it belongs to anyone else |
 | `--database` | `server.db` in `--state` | The database (SQLite). Replicas share it |
 | `--secret-file` | (required) | A file with the secret that encrypts the CA key and the other secrets in the database (its first line); the same for every replica |
 | `--listen` | `[::]:8080` | TCP address and port for HTTP(S). It takes 256 connections at once, 32 of one address (an IPv6 /64 counts as one) and 96 of an IPv6 /48; a request has 5 seconds for its head and 20 for all of it, and when all connections are taken, the oldest one without a head makes way for a new one |
@@ -191,7 +192,7 @@ deletes its keys and stops; its keys go on every other device's blocklist with t
 ends its sessions (see "The Web Interface").
 
 The admin commands talk to the running server through the admin socket (`--admin` or
-`WEFT_SERVER_ADMIN`, as for `peerlark-server run`). Only root can use it. `peerlark-server audit` prints
+`PEERLARK_SERVER_ADMIN`, as for `peerlark-server run`). Only root can use it. `peerlark-server audit` prints
 the last entries of the audit log (`--last`, default 100).
 
 ## Machines
@@ -293,7 +294,7 @@ same settings as `[oidc]`:
 [oidc]
 issuer = "https://accounts.example.com"
 client_id = "weft"
-client_secret_file = "/etc/weft/oidc.secret"
+client_secret_file = "/etc/peerlark/oidc.secret"
 allowed_groups = ["staff", "admins"]
 groups = ["staff", "admins"]
 ```
@@ -357,7 +358,7 @@ hides theirs). Every page warns while the lighthouse doesn't run. `peerlark-serv
 a start without `--lighthouse` removes it, like any device.
 
 ```
-peerlark-server run --secret-file /etc/weft/server.secret --lighthouse --lighthouse-endpoint weft.example.com:4242
+peerlark-server run --secret-file /etc/peerlark/server.secret --lighthouse --lighthouse-endpoint weft.example.com:4242
 ```
 
 | Option | Default | Meaning |
@@ -369,8 +370,8 @@ peerlark-server run --secret-file /etc/weft/server.secret --lighthouse --lightho
 | `--lighthouse-lock-memory` | `true` | As a node's `lock_memory` (see [configuration.md](configuration.md)) |
 | `--lighthouse-local-api` | `/run/weft/server-lighthouse.sock`, on macOS `/var/run/weft/server-lighthouse.sock`, on Windows `\\.\pipe\weft-server-lighthouse` | The lighthouse's local API, e.g. for `peerlark status hostmap --local-api ...`; the server reloads it through it |
 
-As the other options, they can be environment variables too (`WEFT_SERVER_LIGHTHOUSE`,
-`WEFT_SERVER_LIGHTHOUSE_ENDPOINT`, ...).
+As the other options, they can be environment variables too (`PEERLARK_SERVER_LIGHTHOUSE`,
+`PEERLARK_SERVER_LIGHTHOUSE_ENDPOINT`, ...).
 
 The lighthouse's log goes to the server's standard error. It's an ordinary node, with the sandbox (see `sandbox` in
 [configuration.md](configuration.md)), so it needs what any node needs, e.g. in a

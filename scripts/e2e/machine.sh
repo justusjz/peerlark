@@ -43,7 +43,7 @@ networks = ["fd00::/64", "10.42.0.0/24"]
 CONF
 head -c 32 /dev/urandom | base64 > secret
 "$SERVER_BIN" import --config server.toml --state "$WORK/server" --secret-file secret >/dev/null
-export WEFT_SERVER_ADMIN="$WORK/server.sock"
+export PEERLARK_SERVER_ADMIN="$WORK/server.sock"
 
 # the namespaces: M, P and N, each on a link of its own to the server, and
 # the LAN's host L, whose bridge M and N are connected to

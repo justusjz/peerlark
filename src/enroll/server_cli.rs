@@ -1,9 +1,16 @@
 //! The command line of the enrollment protocol's reference server,
-//! `weft-server` (the feature `server`).
+//! `peerlark-server` (the feature `server`).
 
-use std::{io, net::SocketAddr, path::PathBuf};
+use std::{
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
-use clap::{ArgAction, Args, Parser, Subcommand, builder::FalseyValueParser};
+use clap::{
+    ArgAction, Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
+    builder::FalseyValueParser,
+};
 
 use crate::{
     enroll::{
@@ -14,12 +21,37 @@ use crate::{
     util::text::{for_terminal, safe_println},
 };
 
-/// Where a server replica keeps its database and files by default.
-pub const DEFAULT_SERVER_STATE: &str = if cfg!(windows) {
-    r"C:\ProgramData\weft-server"
-} else {
-    "/var/lib/weft-server"
-};
+/// Where a server replica keeps its database and files by default: in the
+/// last of these that exists, which may be a volume of a container's from
+/// before the rename to Peerlark, or else in the first.
+#[cfg(not(windows))]
+const STATE: &[&str] = &["/var/lib/peerlark-server", "/var/lib/weft-server"];
+#[cfg(windows)]
+const STATE: &[&str] = &[r"C:\ProgramData\weft-server"];
+
+fn default_state(state: &[&str]) -> PathBuf {
+    let existing = state.iter().rev().find(|dir| Path::new(dir).is_dir());
+    existing.unwrap_or(&state[0]).into()
+}
+
+/// The options' environment variables were `WEFT_SERVER_...`: those still
+/// count, each where the new one isn't set.
+fn with_old_names(command: Command, is_set: impl Fn(&str) -> bool + Copy) -> Command {
+    command.mut_subcommands(|command| {
+        command.mut_args(|arg| {
+            let new = arg.get_env().and_then(|name| name.to_str());
+            let old = new
+                .filter(|new| !is_set(new))
+                .and_then(|new| new.strip_prefix("PEERLARK_"))
+                .map(|name| format!("WEFT_{name}"))
+                .filter(|old| is_set(old));
+            match old {
+                Some(old) => arg.env(old),
+                None => arg,
+            }
+        })
+    })
+}
 
 #[derive(Parser)]
 #[command(
@@ -36,7 +68,7 @@ struct Cli {
 struct AdminArgs {
     /// The server's admin socket (named pipe on Windows), as given to
     /// peerlark-server run
-    #[arg(long, env = "WEFT_SERVER_ADMIN", default_value = DEFAULT_ADMIN)]
+    #[arg(long, env = "PEERLARK_SERVER_ADMIN", default_value = DEFAULT_ADMIN)]
     admin: String,
 }
 
@@ -51,14 +83,14 @@ impl AdminArgs {
 struct StoreArgs {
     /// This replica's own directory: the database (unless --database), its
     /// lighthouse's files and its ID
-    #[arg(long, env = "WEFT_SERVER_STATE", default_value = DEFAULT_SERVER_STATE)]
+    #[arg(long, env = "PEERLARK_SERVER_STATE", default_value_os_t = default_state(STATE))]
     state: PathBuf,
     /// The database (SQLite); default: server.db in --state
-    #[arg(long, env = "WEFT_SERVER_DATABASE")]
+    #[arg(long, env = "PEERLARK_SERVER_DATABASE")]
     database: Option<PathBuf>,
     /// A file with the secret that encrypts the CA key in the database
     /// (its first line), e.g. mounted into the container
-    #[arg(long, env = "WEFT_SERVER_SECRET_FILE")]
+    #[arg(long, env = "PEERLARK_SERVER_SECRET_FILE")]
     secret_file: PathBuf,
 }
 
@@ -66,31 +98,31 @@ struct StoreArgs {
 #[derive(Args)]
 struct LighthouseArgs {
     /// Run a lighthouse of this replica's own
-    #[arg(long, env = "WEFT_SERVER_LIGHTHOUSE", value_parser = FalseyValueParser::new())]
+    #[arg(long, env = "PEERLARK_SERVER_LIGHTHOUSE", value_parser = FalseyValueParser::new())]
     lighthouse: bool,
     /// Where devices reach it, e.g. lh1.example.com:4242 (every device gets
     /// every replica's)
     #[arg(
         long,
-        env = "WEFT_SERVER_LIGHTHOUSE_ENDPOINT",
+        env = "PEERLARK_SERVER_LIGHTHOUSE_ENDPOINT",
         required_if_eq("lighthouse", "true")
     )]
     lighthouse_endpoint: Option<String>,
     /// The UDP address and port it listens on
     #[arg(
         long,
-        env = "WEFT_SERVER_LIGHTHOUSE_LISTEN",
+        env = "PEERLARK_SERVER_LIGHTHOUSE_LISTEN",
         default_value = "[::]:4242"
     )]
     lighthouse_listen: SocketAddr,
     /// Also relay for the devices
-    #[arg(long, env = "WEFT_SERVER_LIGHTHOUSE_RELAY", value_parser = FalseyValueParser::new())]
+    #[arg(long, env = "PEERLARK_SERVER_LIGHTHOUSE_RELAY", value_parser = FalseyValueParser::new())]
     lighthouse_relay: bool,
     /// Its memory locked, as a node's lock_memory
-    #[arg(long, env = "WEFT_SERVER_LIGHTHOUSE_LOCK_MEMORY", default_value_t = true, action = ArgAction::Set)]
+    #[arg(long, env = "PEERLARK_SERVER_LIGHTHOUSE_LOCK_MEMORY", default_value_t = true, action = ArgAction::Set)]
     lighthouse_lock_memory: bool,
     /// Its local API (each node on a machine needs its own)
-    #[arg(long, env = "WEFT_SERVER_LIGHTHOUSE_LOCAL_API", default_value = lighthouse::DEFAULT_LOCAL_API)]
+    #[arg(long, env = "PEERLARK_SERVER_LIGHTHOUSE_LOCAL_API", default_value = lighthouse::DEFAULT_LOCAL_API)]
     lighthouse_local_api: String,
 }
 
@@ -101,30 +133,30 @@ enum ServerCommand {
         #[command(flatten)]
         store: StoreArgs,
         /// The TCP address and port for HTTP(S)
-        #[arg(long, env = "WEFT_SERVER_LISTEN", default_value = "[::]:8080")]
+        #[arg(long, env = "PEERLARK_SERVER_LISTEN", default_value = "[::]:8080")]
         listen: SocketAddr,
         /// The TLS certificate chain (PEM), e.g. from Let's Encrypt; without
         /// it, plain HTTP behind a reverse proxy that does TLS
-        #[arg(long, env = "WEFT_SERVER_TLS_CERTIFICATE", requires = "tls_key")]
+        #[arg(long, env = "PEERLARK_SERVER_TLS_CERTIFICATE", requires = "tls_key")]
         tls_certificate: Option<PathBuf>,
         /// The TLS certificate's key (PEM)
-        #[arg(long, env = "WEFT_SERVER_TLS_KEY", requires = "tls_certificate")]
+        #[arg(long, env = "PEERLARK_SERVER_TLS_KEY", requires = "tls_certificate")]
         tls_key: Option<PathBuf>,
         /// Take the client's address from X-Forwarded-For (only behind a
         /// reverse proxy that sets it), for the audit log and the
         /// per-address limits. Listen only where the proxy alone reaches
         /// the server (e.g. 127.0.0.1:8080): anyone else could claim any
         /// address
-        #[arg(long, env = "WEFT_SERVER_FORWARDED", value_parser = FalseyValueParser::new())]
+        #[arg(long, env = "PEERLARK_SERVER_FORWARDED", value_parser = FalseyValueParser::new())]
         forwarded: bool,
         /// The admin socket (named pipe on Windows), for peerlark-server code,
         /// devices, ...
-        #[arg(long, env = "WEFT_SERVER_ADMIN", default_value = DEFAULT_ADMIN)]
+        #[arg(long, env = "PEERLARK_SERVER_ADMIN", default_value = DEFAULT_ADMIN)]
         admin: String,
         /// The server's URL, as devices and browsers reach it (e.g.
         /// https://vpn.example.org): in invites and sign-in links. Without
         /// it, setting the network up in the web interface asks for it
-        #[arg(long, env = "WEFT_SERVER_URL")]
+        #[arg(long, env = "PEERLARK_SERVER_URL")]
         url: Option<String>,
         #[command(flatten)]
         lighthouse: LighthouseArgs,
@@ -221,9 +253,11 @@ enum ServerCommand {
     Node,
 }
 
-/// Run the command line of `weft-server`.
+/// Run the command line of `peerlark-server`.
 pub fn main() -> io::Result<()> {
-    match Cli::parse().command {
+    let command = with_old_names(Cli::command(), |name| std::env::var_os(name).is_some());
+    let cli = Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|e| e.exit());
+    match cli.command {
         ServerCommand::Run {
             store,
             listen,
@@ -332,5 +366,58 @@ pub fn main() -> io::Result<()> {
         }
         ServerCommand::Lighthouse { config } => crate::node::daemon::run(&config, false),
         ServerCommand::Node => crate::node::privsep::node::run(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_line() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn variables_from_before() {
+        let set = [
+            "WEFT_SERVER_URL",
+            "WEFT_SERVER_LISTEN",
+            "PEERLARK_SERVER_LISTEN",
+            "WEFT_SERVER_LIGHTHOUSE_RELAY",
+        ];
+        let command = with_old_names(Cli::command(), |name| set.contains(&name));
+        let run = command.find_subcommand("run").unwrap();
+        let env = |id: &str| {
+            let arg = run.get_arguments().find(|a| a.get_id() == id).unwrap();
+            arg.get_env().unwrap().to_str().unwrap().to_owned()
+        };
+        assert_eq!(env("url"), "WEFT_SERVER_URL");
+        assert_eq!(env("lighthouse_relay"), "WEFT_SERVER_LIGHTHOUSE_RELAY");
+        // both are set: the new one
+        assert_eq!(env("listen"), "PEERLARK_SERVER_LISTEN");
+        // neither is
+        assert_eq!(env("state"), "PEERLARK_SERVER_STATE");
+        // every option has a variable of the new name
+        for command in Cli::command().get_subcommands() {
+            for name in command.get_arguments().filter_map(|a| a.get_env()) {
+                assert!(name.to_str().unwrap().starts_with("PEERLARK_SERVER_"));
+            }
+        }
+    }
+
+    #[test]
+    fn state_from_before() {
+        let tmp = std::env::temp_dir().join(format!("weft-server-state-{}", std::process::id()));
+        let (new, old) = (tmp.join("peerlark-server"), tmp.join("weft-server"));
+        let state = [new.to_str().unwrap(), old.to_str().unwrap()];
+        assert_eq!(default_state(&state), new);
+        // as in the image, which has the new one: a volume mounted at the
+        // old one has the database
+        std::fs::create_dir_all(&new).unwrap();
+        assert_eq!(default_state(&state), new);
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(default_state(&state), old);
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

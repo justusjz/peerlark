@@ -57,7 +57,7 @@ without `cap_add` (`NET_ADMIN`, `IPC_LOCK`) and `devices` (`/dev/net/tun`), and 
 (`4242/udp`) must be published. Then:
 
 - An existing reverse proxy takes Caddy's place: it forwards HTTPS for your domain to
-  `weft:8080`, and sets `X-Forwarded-For` (`WEFT_SERVER_FORWARDED`). Don't publish port 8080.
+  `weft:8080`, and sets `X-Forwarded-For` (`PEERLARK_SERVER_FORWARDED`). Don't publish port 8080.
 - The network that carries the lighthouse's UDP port needs IPv6 (see above). If the container is
   in more than one network, that's the one Docker routes it through by default: with Docker 28
   or later, give it the highest `gw_priority`, e.g.
@@ -145,3 +145,6 @@ docker compose pull && docker compose up -d
 
 The compose file names a minor version (`ghcr.io/justusjz/weft-server:0.3`): it gets its fixes, not the
 next breaking release. For that, read the release notes first, then change the tag.
+
+A compose file from before Weft was renamed to Peerlark keeps working as it is, with its
+`WEFT_SERVER_...` variables and its volume at `/var/lib/weft-server`.

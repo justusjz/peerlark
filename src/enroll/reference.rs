@@ -327,7 +327,7 @@ pub fn run(mut config: RunOptions) -> io::Result<()> {
     {
         log::info!(
             url = url.as_str(), set_up_with = network.url.as_str();
-            "the server's URL comes from --url (WEFT_SERVER_URL), not from the setup; devices \
+            "the server's URL comes from --url (PEERLARK_SERVER_URL), not from the setup; devices \
              enrolled before still use the old one"
         );
         network.url.clone_from(url);
