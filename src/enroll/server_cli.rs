@@ -27,10 +27,15 @@ use crate::{
 #[cfg(not(windows))]
 const STATE: &[&str] = &["/var/lib/peerlark-server", "/var/lib/weft-server"];
 #[cfg(windows)]
-const STATE: &[&str] = &[r"C:\ProgramData\weft-server"];
+const STATE: &[&str] = &[
+    r"C:\ProgramData\Peerlark-Server",
+    r"C:\ProgramData\weft-server",
+];
 
 fn default_state(state: &[&str]) -> PathBuf {
-    let existing = state.iter().rev().find(|dir| Path::new(dir).is_dir());
+    // on Windows, any user may have created the other one
+    let ours = |dir: &Path| dir.is_dir() && crate::node::networks::may_be_ours(dir);
+    let existing = state.iter().rev().find(|dir| ours(Path::new(dir)));
     existing.unwrap_or(&state[0]).into()
 }
 

@@ -344,7 +344,7 @@ pub fn create(
     let wintun = wintun::wintun()?;
     let guid = adapter_guid(name);
     let wide_name = wide(OsStr::new(name));
-    let tunnel_type = wide(OsStr::new("Weft"));
+    let tunnel_type = wide(OsStr::new("Peerlark"));
     // SAFETY: zero-terminated strings and a live GUID
     let handle =
         unsafe { (wintun.create_adapter)(wide_name.as_ptr(), tunnel_type.as_ptr(), &guid) };

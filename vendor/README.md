@@ -224,7 +224,7 @@ Copied unchanged from the zip file:
 - `README.md`, Wintun's own
 
 At runtime, Weft writes the DLL for its architecture to
-`%ProgramData%\Weft` (a directory only Administrators and SYSTEM can
+`%ProgramData%\Peerlark` (a directory only Administrators and SYSTEM can
 change), checks its hash through a handle that keeps others from changing
 it, and loads it by its full path while holding that handle. A test checks
 the embedded DLL's hash against the one above.

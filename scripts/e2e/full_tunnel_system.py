@@ -94,7 +94,7 @@ def default_routes():
 
 def configure(name, default_route, host_name="weft.invalid", sandbox=True):
     number = {"home": 1, "second": 3}[name]
-    api = rf"\\.\pipe\weft-{name}" if WINDOWS else f"{work}/{name}.sock"
+    api = rf"\\.\pipe\peerlark-{name}" if WINDOWS else f"{work}/{name}.sock"
     text = f"""
 listen = "[::]:{PORT + number - 1}"
 certificate = '{name}.crt'

@@ -1,4 +1,4 @@
-//! The service with launchd: a LaunchDaemon for `weft service run`.
+//! The service with launchd: a LaunchDaemon for `peerlark service run`.
 
 use std::{
     fs, io,
@@ -7,9 +7,12 @@ use std::{
     process::{Command, Stdio},
 };
 
-const LABEL: &str = "dev.nefario.weft.service";
-const PLIST: &str = "/Library/LaunchDaemons/dev.nefario.weft.service.plist";
-const LOG: &str = "/var/log/weft-service.log";
+const LABEL: &str = "dev.peerlark.service";
+const PLIST: &str = "/Library/LaunchDaemons/dev.peerlark.service.plist";
+const LOG: &str = "/var/log/peerlark-service.log";
+/// From before the rename to Peerlark.
+const OLD_LABEL: &str = "dev.nefario.weft.service";
+const OLD_PLIST: &str = "/Library/LaunchDaemons/dev.nefario.weft.service.plist";
 
 fn launchctl(args: &[&str]) -> io::Result<()> {
     let output = Command::new("/bin/launchctl")
@@ -41,8 +44,8 @@ fn check_program(program: &Path) -> io::Result<()> {
                 io::ErrorKind::PermissionDenied,
                 format!(
                     "{} can be changed by users other than root, who would then control the \
-                     service: put weft where only root can write, e.g. /Library/Application \
-                     Support/Weft",
+                     service: put peerlark where only root can write, e.g. \
+                     /Library/Application Support/Peerlark",
                     path.display()
                 ),
             ));
@@ -57,7 +60,7 @@ pub fn install() -> io::Result<()> {
     let program = program
         .to_str()
         .filter(|p| !p.contains(['<', '>', '&']))
-        .ok_or_else(|| io::Error::other("the path of weft has special characters"))?;
+        .ok_or_else(|| io::Error::other("the path of peerlark has special characters"))?;
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -74,6 +77,7 @@ pub fn install() -> io::Result<()> {
 </plist>
 "#
     );
+    remove(OLD_LABEL, OLD_PLIST)?;
     // an earlier version's
     let _ = launchctl(&["bootout", &format!("system/{LABEL}")]);
     fs::write(PLIST, plist).map_err(|e| io::Error::new(e.kind(), format!("{PLIST}: {e}")))?;
@@ -91,10 +95,15 @@ pub fn install() -> io::Result<()> {
 }
 
 pub fn uninstall() -> io::Result<()> {
-    let _ = launchctl(&["bootout", &format!("system/{LABEL}")]);
-    match fs::remove_file(PLIST) {
+    remove(OLD_LABEL, OLD_PLIST)?;
+    remove(LABEL, PLIST)
+}
+
+fn remove(label: &str, plist: &str) -> io::Result<()> {
+    let _ = launchctl(&["bootout", &format!("system/{label}")]);
+    match fs::remove_file(plist) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(io::Error::new(e.kind(), format!("{PLIST}: {e}")))
+            Err(io::Error::new(e.kind(), format!("{plist}: {e}")))
         }
         _ => Ok(()),
     }

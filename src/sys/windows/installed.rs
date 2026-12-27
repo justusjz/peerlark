@@ -34,7 +34,9 @@ use windows_sys::Win32::{
 
 use super::wintun::wide;
 
-const NAME: &str = "WeftService";
+const NAME: &str = "PeerlarkService";
+/// Its name before the rename to Peerlark.
+const OLD_NAME: &str = "WeftService";
 
 type Main = fn(Receiver<()>) -> io::Result<()>;
 
@@ -173,8 +175,8 @@ fn manager() -> io::Result<Handle> {
     })
 }
 
-fn open(manager: &Handle) -> io::Result<Handle> {
-    let name = wide(OsStr::new(NAME));
+fn open(manager: &Handle, name: &str) -> io::Result<Handle> {
+    let name = wide(OsStr::new(name));
     // SAFETY: a live handle, and a zero-terminated name
     Handle::new(unsafe { OpenServiceW(manager.0, name.as_ptr(), SERVICE_ALL_ACCESS) })
 }
@@ -193,7 +195,7 @@ fn check_program(program: &Path) -> io::Result<()> {
         io::ErrorKind::PermissionDenied,
         format!(
             "{} may be changed by users who aren't administrators, who would then control the \
-             service: put weft.exe into a directory in C:\\Program Files",
+             service: put peerlark.exe into a directory in C:\\Program Files",
             program.display()
         ),
     ))
@@ -207,8 +209,9 @@ pub fn install() -> io::Result<()> {
         program.display()
     )));
     let name = wide(OsStr::new(NAME));
-    let display = wide(OsStr::new("Weft"));
+    let display = wide(OsStr::new("Peerlark"));
     let manager = manager()?;
+    remove(&manager, OLD_NAME)?;
     // SAFETY: a live handle, and zero-terminated strings; as SYSTEM (null)
     let created = Handle::new(unsafe {
         CreateServiceW(
@@ -231,7 +234,7 @@ pub fn install() -> io::Result<()> {
         Ok(service) => service,
         // an earlier version's: this program from now on
         Err(e) if is(&e, ERROR_SERVICE_EXISTS) => {
-            let service = open(&manager)?;
+            let service = open(&manager, NAME)?;
             stop(&service)?;
             // SAFETY: as above; null: unchanged
             check(unsafe {
@@ -254,7 +257,7 @@ pub fn install() -> io::Result<()> {
         Err(e) => return Err(e),
     };
     let mut text = wide(OsStr::new(
-        "Connects this computer to Weft networks, for the Weft app.",
+        "Connects this computer to Peerlark networks, for the Peerlark app.",
     ));
     let description = SERVICE_DESCRIPTIONW {
         lpDescription: text.as_mut_ptr(),
@@ -315,7 +318,13 @@ fn stop(service: &Handle) -> io::Result<()> {
 
 pub fn uninstall() -> io::Result<()> {
     let manager = manager()?;
-    let service = match open(&manager) {
+    remove(&manager, OLD_NAME)?;
+    remove(&manager, NAME)
+}
+
+/// Stop and delete a service, if it's there.
+fn remove(manager: &Handle, name: &str) -> io::Result<()> {
+    let service = match open(manager, name) {
         Err(e) if is(&e, ERROR_SERVICE_DOES_NOT_EXIST) => return Ok(()),
         service => service?,
     };

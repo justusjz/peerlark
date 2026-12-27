@@ -252,9 +252,10 @@ enum Command {
         config: Option<PathBuf>,
         /// The network: its configuration is
         /// /var/lib/peerlark/<name>/config.toml (on Windows in
-        /// C:\ProgramData\weft), or one made by hand in
+        /// C:\ProgramData\Peerlark), or one made by hand in
         /// /etc/peerlark/<name>/config.toml (not both). Those in
-        /// /var/lib/weft and /etc/weft from before the rename work too
+        /// /var/lib/weft, /etc/weft and C:\ProgramData\weft from before the
+        /// rename work too
         #[arg(long)]
         network: Option<String>,
         /// Stop at the end of standard input: for the service, which

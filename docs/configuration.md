@@ -144,7 +144,7 @@ processes; Windows has no log mode for that, so `sandbox` is `true` or `false`. 
 needs read and execute access to `peerlark.exe`, which it has in `Program Files`; elsewhere, grant it
 with `icacls peerlark.exe /grant *S-1-15-2-2:RX`. Peerlark needs Administrator rights there, for its TUN
 adapter: a Wintun adapter (named after `tun_name`, `weft` by default), whose driver comes with
-`peerlark.exe` and is written to `%ProgramData%\Weft` when it starts. Peerlark keeps that directory (also
+`peerlark.exe` and is written to `%ProgramData%\Peerlark` when it starts (or `%ProgramData%\Weft`, where that exists from before the rename). Peerlark keeps that directory (also
 `peerlark enroll`'s state directory) for SYSTEM and Administrators only, and resets its access rights
 at every start. What is in it must be theirs too: a network's directory or configuration, or one of
 the service's files, that belongs to anyone else (an older `peerlark enroll` created the directory with
@@ -361,7 +361,7 @@ machine), and enrolls: with the code in the invite, or by signing in, in a brows
 code the server then shows back into the terminal. Then it asks for the network's name on this
 device, suggesting one from the network's own (`--network` names it, `--yes` takes the
 suggestion), and makes the network's directory, `/var/lib/peerlark/<name>` (on Windows
-`C:\ProgramData\weft\<name>`), which only root can read: the key, the server's signed bundle,
+`C:\ProgramData\Peerlark\<name>`), which only root can read: the key, the server's signed bundle,
 and a configuration, `config.toml`, with a port and local API of its own (so that networks don't
 clash) and examples of firewall rules:
 
@@ -484,7 +484,8 @@ Before Peerlark was renamed, these directories were `/var/lib/weft` and `/etc/we
 there, new ones go to `/var/lib/weft` too as long as it exists, and `weft@home` is another name of
 `peerlark@home`. To move to the new directories anyway, stop the networks, move `/var/lib/weft` to
 `/var/lib/peerlark` (and `/etc/weft` to `/etc/peerlark`), and change the paths in each
-`config.toml` (`enrollment`, or `certificate`, `key` and `ca`).
+`config.toml` (`enrollment`, or `certificate`, `key` and `ca`). On Windows, it's the same with
+`C:\ProgramData\weft` and `C:\ProgramData\Peerlark`.
 
 A network enrolled before networks had directories of their own has its configuration in
 `/etc/weft` and its enrollment directly in `/var/lib/weft`. To move it into a directory of its own

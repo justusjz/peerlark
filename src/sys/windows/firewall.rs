@@ -173,7 +173,7 @@ pub fn open(
     category: Option<Category>,
 ) -> io::Result<Firewall> {
     let f = functions()?;
-    let name = wide(std::ffi::OsStr::new("Weft"));
+    let name = wide(std::ffi::OsStr::new("Peerlark"));
     let session = FWPM_SESSION0 {
         flags: FWPM_SESSION_FLAG_DYNAMIC,
         displayData: FWPM_DISPLAY_DATA0 {

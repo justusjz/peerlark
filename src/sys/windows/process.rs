@@ -62,7 +62,8 @@ use crate::node::logging;
 const HRESULT_ALREADY_EXISTS: i32 = 0x8007_00b7_u32 as i32;
 /// `SE_GROUP_ENABLED`: the capabilities count.
 const SE_GROUP_ENABLED: u32 = 4;
-/// The AppContainer's name: its SID is derived from it.
+/// The AppContainer's name: its SID is derived from it, so it stays the
+/// one from before the rename.
 const APP_CONTAINER: &str = "Weft.Node";
 /// internetClient, internetClientServer, privateNetworkClientServer: UDP
 /// to and from anywhere (inbound through the parent's sockets).
@@ -152,7 +153,7 @@ fn sids() -> io::Result<(Sids, Sids)> {
     let mut container = Sids(Vec::new());
     let mut sid: PSID = ptr::null_mut();
     let name = wide(APP_CONTAINER);
-    let display = wide("Weft node");
+    let display = wide("Peerlark node");
     // a process can only run in a registered AppContainer: register it
     // the first time (it stays, as for any app), afterwards it exists
     // SAFETY: zero-terminated strings, no capabilities, and a live value

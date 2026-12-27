@@ -122,7 +122,7 @@ def log(name):
 
 def configure(name, zones=()):
     number = {"lighthouse": 1, "home": 2, "second": 3}[name]
-    api = rf"\\.\pipe\weft-{name}" if WINDOWS else f"{work}/{name}.sock"
+    api = rf"\\.\pipe\peerlark-{name}" if WINDOWS else f"{work}/{name}.sock"
     # an AppContainer can't reach the lighthouse on the same machine; there's
     # no sandbox on FreeBSD yet
     sandbox = "true" if MACOS else "false"

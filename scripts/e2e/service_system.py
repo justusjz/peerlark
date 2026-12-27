@@ -18,7 +18,7 @@ import time
 
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
-STATE = r"C:\ProgramData\weft" if WINDOWS else "/var/lib/peerlark"
+STATE = r"C:\ProgramData\Peerlark" if WINDOWS else "/var/lib/peerlark"
 
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("request", os.path.join(here, "service_request.py"))
@@ -40,7 +40,7 @@ def run(*args, ok=True):
 
 def fail(what):
     print(f"FAIL: {what}")
-    for path in ("service.log", "/var/log/weft-service.log"):
+    for path in ("service.log", "/var/log/peerlark-service.log"):
         if os.path.exists(path):
             with open(path, errors="replace") as f:
                 print(f"--- {path}\n" + f.read()[-6000:])
@@ -50,7 +50,7 @@ def fail(what):
     except Exception as e:
         print(e)
     if WINDOWS:
-        print(run("sc.exe", "queryex", "WeftService", ok=False))
+        print(run("sc.exe", "queryex", "PeerlarkService", ok=False))
     if service:
         # and its networks with it; else whoever reads our output waits
         service.terminate()
@@ -113,9 +113,9 @@ def kill(pid):
 
 # where only administrators can write
 if WINDOWS:
-    directory = r"C:\Program Files\Weft"
+    directory = r"C:\Program Files\Peerlark"
 elif MACOS:
-    directory = "/usr/local/libexec/weft-test"
+    directory = "/usr/local/libexec/peerlark-test"
 else:
     directory = "/usr/local/sbin"
 os.makedirs(directory, exist_ok=True)

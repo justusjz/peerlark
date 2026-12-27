@@ -1,9 +1,10 @@
-//! Wintun, the TUN driver for Windows: its DLL, embedded in `weft.exe`
+//! Wintun, the TUN driver for Windows: its DLL, embedded in `peerlark.exe`
 //! (see `vendor/README.md`), written to disk and loaded at runtime.
 //!
 //! Loading a DLL from a directory others can write to would let them run
 //! code in our (privileged) process, so:
-//! - the DLL goes into `%ProgramData%\Weft`, which Weft creates with access
+//! - the DLL goes into `%ProgramData%\Peerlark` (or `Weft`, where that exists
+//!   from before the rename), which Peerlark creates with access
 //!   for SYSTEM and Administrators only; if it already exists, it must be
 //!   owned by one of them, and not be a junction or symlink (anyone may
 //!   create directories in `%ProgramData%`, so someone could plant it).
@@ -66,6 +67,8 @@ use windows_sys::{
     },
     core::{GUID, PCWSTR},
 };
+
+use crate::node::networks;
 
 #[cfg(target_arch = "x86_64")]
 const DLL: &[u8] = include_bytes!("../../../vendor/wintun/bin/amd64/wintun.dll");
@@ -148,9 +151,14 @@ fn sha256_hex(data: &[u8]) -> String {
         .collect()
 }
 
-fn directory() -> PathBuf {
+/// The one of `networks::STATE` in `%ProgramData%`.
+fn in_program_data(dir: &Path) -> PathBuf {
     let root = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-    PathBuf::from(root).join("Weft")
+    PathBuf::from(root).join(dir.file_name().unwrap_or_default())
+}
+
+fn directory() -> PathBuf {
+    in_program_data(&networks::base())
 }
 
 /// Create `dir` for SYSTEM and Administrators only, or check that the
@@ -206,11 +214,13 @@ pub fn secure_file(path: &Path) -> io::Result<()> {
     set_dacl(&handle, FILE_SDDL)
 }
 
-/// Whether `dir` is Weft's own directory in `%ProgramData%` (the DLL's,
+/// Whether `dir` is Peerlark's own directory in `%ProgramData%` (the DLL's,
 /// and where the networks' directories are), however it's spelled.
 pub fn is_directory(dir: &Path) -> bool {
-    dir.as_os_str()
-        .eq_ignore_ascii_case(directory().as_os_str())
+    networks::STATE.iter().any(|own| {
+        let own = in_program_data(Path::new(own));
+        dir.as_os_str().eq_ignore_ascii_case(own.as_os_str())
+    })
 }
 
 /// If `path` exists: check that it's a file or directory owned by SYSTEM

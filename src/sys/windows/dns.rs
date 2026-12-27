@@ -307,7 +307,7 @@ pub fn set(name: &str, servers: &[IpAddr], zones: &[String]) -> io::Result<()> {
         let rule = Key::create(&format!(r"{table}\{}", rule_key(name, index)), true)?;
         // first: so that it's known as ours, whatever happens
         rule.set_text("Comment", &format!("{COMMENT}{name}"))?;
-        rule.set_text("DisplayName", "Weft")?;
+        rule.set_text("DisplayName", "Peerlark")?;
         rule.set_number("Version", 2)?;
         rule.set_text("IPSECCARestriction", "")?;
         rule.set_text("GenericDNSServers", &servers.join(";"))?;

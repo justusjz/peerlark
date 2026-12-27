@@ -38,8 +38,8 @@ pub struct EnrollArgs {
     invite: Option<String>,
     /// The network's name on this device (lowercase letters, digits, - and
     /// _): its directory is /var/lib/peerlark/<name> (on Windows in
-    /// C:\ProgramData\weft; elsewhere /var/lib/weft, where that exists
-    /// from before the rename), with the key, the bundle and a config.toml,
+    /// C:\ProgramData\Peerlark; /var/lib/weft or C:\ProgramData\weft, where
+    /// that exists from before the rename), with the key, the bundle and a config.toml,
     /// and it runs with `peerlark run --network <name>` (`peerlark@<name>`).
     /// Default: asked for, suggested from the network's own name
     #[arg(long, conflicts_with = "state")]
@@ -120,10 +120,10 @@ fn check_network(name: &str) -> io::Result<()> {
             ),
         ));
     }
-    // names of sockets that aren't a network's: a node's default local API,
-    // now and once that is renamed to Peerlark, too, and the enrollment
-    // server's
-    if ["weft", "peerlark", "server", "server-lighthouse"].contains(&name) {
+    // names of sockets and pipes that aren't a network's: a node's default
+    // local API, now and once that is renamed to Peerlark, too, and those of
+    // the enrollment server and the desktop app's service
+    if ["weft", "peerlark", "server", "server-lighthouse", "service"].contains(&name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("network {name:?}: Peerlark uses that name itself, choose another one"),
@@ -946,7 +946,7 @@ mod tests {
 
     #[test]
     fn refuses_names_in_use() {
-        for name in ["weft", "peerlark", "server", "server-lighthouse"] {
+        for name in ["weft", "peerlark", "server", "server-lighthouse", "service"] {
             let error = check_network(name).unwrap_err().to_string();
             assert!(error.contains(&format!("{name:?}")), "{error}");
         }

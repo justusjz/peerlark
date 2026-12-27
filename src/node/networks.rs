@@ -1,11 +1,12 @@
 //! Networks by name: `peerlark run --network home`, `peerlark@home`. Each
 //! network has a directory of its own, `/var/lib/peerlark/home` (on Windows
-//! `C:\ProgramData\weft\home`), with its configuration (`config.toml`)
+//! `C:\ProgramData\Peerlark\home`), with its configuration (`config.toml`)
 //! and, if enrolled, its enrollment's files. Configurations made by hand
 //! can be `/etc/peerlark/home/config.toml` instead: a name is one of the
 //! two, never both.
 //!
-//! Before Peerlark's rename, these were `/var/lib/weft` and `/etc/weft`.
+//! Before Peerlark's rename, these were `/var/lib/weft` and `/etc/weft` (on
+//! Windows `C:\ProgramData\weft`).
 //! What is there is still found there, and as long as `/var/lib/weft`
 //! exists, new networks go there, too: it may be a volume of a container's,
 //! or in a backup.
@@ -20,7 +21,7 @@ use std::{
 #[cfg(not(windows))]
 pub const STATE: &[&str] = &["/var/lib/peerlark", "/var/lib/weft"];
 #[cfg(windows)]
-pub const STATE: &[&str] = &[r"C:\ProgramData\weft"];
+pub const STATE: &[&str] = &[r"C:\ProgramData\Peerlark", r"C:\ProgramData\weft"];
 
 /// Where configurations made by hand may be, too.
 #[cfg(not(windows))]
@@ -60,10 +61,33 @@ fn check_name(name: &str) -> io::Result<()> {
     }
 }
 
+/// Those of `STATE` that may count. On Windows, any user can create the one
+/// that isn't there: it's left out then, or what they put into it would be
+/// in the way (it's never trusted, see `check_ours`). If neither is ours,
+/// the errors name the first.
+fn state() -> Vec<&'static str> {
+    let ours = |dir: &&str| may_be_ours(Path::new(dir));
+    let state: Vec<_> = STATE.iter().copied().filter(ours).collect();
+    match state.is_empty() {
+        true => vec![STATE[0]],
+        false => state,
+    }
+}
+
+/// Whether `dir` isn't known to be someone else's (on Windows; elsewhere
+/// only root can create ours). Without an administrator's rights that can't
+/// be told, and whoever goes on to use it gets the error.
+pub fn may_be_ours(dir: &Path) -> bool {
+    match crate::sys::system::check_state(&[dir]) {
+        Ok(()) => true,
+        Err(e) => e.raw_os_error().is_some(),
+    }
+}
+
 /// Where new networks' directories go, and what the service keeps beside
 /// them.
 pub fn base() -> PathBuf {
-    base_of(STATE).into()
+    base_of(&state()).into()
 }
 
 /// The one from before, if it's there.
@@ -74,7 +98,7 @@ fn base_of<'a>(state: &[&'a str]) -> &'a str {
 
 /// All directories that networks may be in.
 fn all() -> impl Iterator<Item = &'static str> {
-    STATE.iter().chain(BY_HAND).copied()
+    state().into_iter().chain(BY_HAND.iter().copied())
 }
 
 /// All networks (those with a configuration), by name.
@@ -101,7 +125,7 @@ pub fn list() -> io::Result<Vec<String>> {
 
 /// The network's directory: where it is, or for a new one, where it goes.
 pub fn dir(name: &str) -> PathBuf {
-    dir_in(STATE, name)
+    dir_in(&state(), name)
 }
 
 fn dir_in(state: &[&str], name: &str) -> PathBuf {
@@ -326,12 +350,16 @@ const SOCKETS: [&str; 2] = ["/run/peerlark", "/run/weft"];
 #[cfg(not(any(target_os = "linux", windows)))]
 const SOCKETS: [&str; 2] = ["/var/run/peerlark", "/var/run/weft"];
 
+/// The same on Windows: what the pipes' names start with.
+#[cfg(windows)]
+const PIPES: [&str; 2] = [r"\\.\pipe\peerlark-", r"\\.\pipe\weft-"];
+
 /// The local API a network's configuration gets when `peerlark enroll`
 /// makes it: one of its own, beside the default one, so that networks can
 /// run side by side.
 pub fn local_api(name: &str) -> String {
     #[cfg(windows)]
-    return format!(r"\\.\pipe\weft-{name}");
+    return format!("{}{name}", PIPES[0]);
     #[cfg(not(windows))]
     format!("{}/{name}.sock", SOCKETS[0])
 }
@@ -369,15 +397,17 @@ fn running_in(dirs: &[&str], server: bool) -> Vec<String> {
 /// The network whose local API `api` is (as `local_api` names it, or did
 /// before Peerlark's rename), if any.
 pub fn of_local_api(api: &str) -> Option<String> {
-    let path = Path::new(api);
-    let name = path.file_stem()?.to_str()?;
     #[cfg(not(windows))]
-    let ours = SOCKETS
-        .iter()
-        .any(|dir| path == Path::new(dir).join(format!("{name}.sock")));
+    let name = {
+        let path = Path::new(api);
+        SOCKETS
+            .iter()
+            .find(|dir| path.parent() == Some(Path::new(dir)))?;
+        path.file_name()?.to_str()?.strip_suffix(".sock")?
+    };
     #[cfg(windows)]
-    let ours = local_api(name) == api;
-    (valid_name(name) && ours).then(|| name.to_owned())
+    let name = PIPES.iter().find_map(|start| api.strip_prefix(start))?;
+    valid_name(name).then(|| name.to_owned())
 }
 
 #[cfg(test)]
@@ -471,6 +501,17 @@ mod tests {
         assert_eq!(dir_in(&state, "lab"), old.join("lab"));
         assert_eq!(dir_in(&state, "work"), new.join("work"));
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_apis() {
+        assert_eq!(local_api("home"), r"\\.\pipe\peerlark-home");
+        for api in [r"\\.\pipe\peerlark-home", r"\\.\pipe\weft-home"] {
+            assert_eq!(of_local_api(api).as_deref(), Some("home"));
+        }
+        assert_eq!(of_local_api(crate::sys::api::DEFAULT), None);
+        assert_eq!(of_local_api(r"\\.\pipe\other-home"), None);
     }
 
     #[cfg(not(windows))]
