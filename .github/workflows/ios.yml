@@ -81,7 +81,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     needs: linux
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,5 +109,5 @@ jobs:
       - run: .github/scripts/annotate-failure.sh ios/test.sh simulator
         if: ${{ !cancelled() }}
         env:
-          # a build, a boot and the tests, on a Mac that may be slow
-          LIMIT: 1500
+          # a build, a boot and the tests: 20 minutes, or more on a slow Mac
+          LIMIT: 2400

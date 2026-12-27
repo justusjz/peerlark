@@ -7,8 +7,12 @@ set -o pipefail
 log=$(mktemp)
 if perl -e 'alarm shift; exec @ARGV' "${LIMIT:-900}" "$@" 2>&1 | tee "$log"; then
     exit 0
+else
+    status=$?
 fi
 {
+    # SIGALRM: what the output ends with isn't why
+    [ "$status" -ne 142 ] || echo "error: stopped after ${LIMIT:-900} seconds, the time limit"
     grep -E '^(error|warning)(\[|:)|^/.*: error: |^ +--> |^test .* FAILED|panicked at|^---- |running for over' "$log" | head -60
     echo "--- end of the output:"
     tail -50 "$log"
