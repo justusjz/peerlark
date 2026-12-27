@@ -340,13 +340,16 @@ pub fn local_api(name: &str) -> String {
 /// take connections (Unix; elsewhere none are found).
 pub fn running() -> Vec<String> {
     #[cfg(not(windows))]
-    return running_in(&SOCKETS);
+    return running_in(&SOCKETS, exists("server"));
     #[cfg(windows)]
     Vec::new()
 }
 
+/// Without the admin socket of the enrollment server, `server.sock`, which
+/// isn't a node's, unless there's a network of that name (from before
+/// `enroll` refused it).
 #[cfg(not(windows))]
-fn running_in(dirs: &[&str]) -> Vec<String> {
+fn running_in(dirs: &[&str], server: bool) -> Vec<String> {
     let mut found: Vec<String> = dirs
         .iter()
         .filter_map(|dir| std::fs::read_dir(dir).ok())
@@ -354,6 +357,7 @@ fn running_in(dirs: &[&str]) -> Vec<String> {
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "sock"))
+        .filter(|p| server || p.file_name().is_some_and(|n| n != "server.sock"))
         // a socket left behind by a node that stopped takes none
         .filter(|p| std::os::unix::net::UnixStream::connect(p).is_ok())
         .map(|p| p.display().to_string())
@@ -495,7 +499,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("weft-running-{}", std::process::id()));
         let (new, old) = (tmp.join("peerlark"), tmp.join("weft"));
         let dirs = [new.to_str().unwrap(), old.to_str().unwrap()];
-        assert_eq!(running_in(&dirs), Vec::<String>::new());
+        assert_eq!(running_in(&dirs, false), Vec::<String>::new());
         std::fs::create_dir_all(&new).unwrap();
         std::fs::create_dir_all(&old).unwrap();
         let _home = UnixListener::bind(new.join("home.sock")).unwrap();
@@ -503,10 +507,12 @@ mod tests {
         // left behind
         drop(UnixListener::bind(old.join("gone.sock")).unwrap());
         let path = |dir: &Path, name: &str| dir.join(name).display().to_string();
-        assert_eq!(
-            running_in(&dirs),
-            [path(&new, "home.sock"), path(&old, "work.sock")]
-        );
+        let nodes = [path(&new, "home.sock"), path(&old, "work.sock")];
+        assert_eq!(running_in(&dirs, false), nodes);
+        // the enrollment server's, or that of a network called server
+        let _server = UnixListener::bind(old.join("server.sock")).unwrap();
+        assert_eq!(running_in(&dirs, false), nodes);
+        assert_eq!(running_in(&dirs, true)[1], path(&old, "server.sock"));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

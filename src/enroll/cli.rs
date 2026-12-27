@@ -120,12 +120,13 @@ fn check_network(name: &str) -> io::Result<()> {
             ),
         ));
     }
-    // the names of the default local API, of a node without a network: now,
-    // and once that is renamed to Peerlark, too
-    if ["weft", "peerlark"].contains(&name) {
+    // names of sockets that aren't a network's: a node's default local API,
+    // now and once that is renamed to Peerlark, too, and the enrollment
+    // server's
+    if ["weft", "peerlark", "server", "server-lighthouse"].contains(&name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "network {name:?}: taken by Peerlark's own configuration, choose another name",
+            format!("network {name:?}: Peerlark uses that name itself, choose another one"),
         ));
     }
     if networks::exists(name) || state::exists(&networks::dir(name)) {
@@ -942,6 +943,14 @@ pub fn describe_bundle(text: &str) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_names_in_use() {
+        for name in ["weft", "peerlark", "server", "server-lighthouse"] {
+            let error = check_network(name).unwrap_err().to_string();
+            assert!(error.contains(&format!("{name:?}")), "{error}");
+        }
+    }
 
     #[test]
     fn chooses_offers() {
