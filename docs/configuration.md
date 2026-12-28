@@ -136,7 +136,9 @@ It needs Linux 5.5 or later (which Landlock's 5.13 already covers).
 
 On Windows (experimental), Peerlark can't lock all its memory so far, so it refuses to start unless
 the configuration says `lock_memory = false` (only where the page file is acceptable: none, or an
-encrypted disk); the setting will mean what Windows allows once that is supported. The sandbox
+encrypted disk); the setting will mean what Windows allows once that is supported. The desktop app
+writes `lock_memory = false` into the configuration of networks joined with it, on macOS too: turn on
+BitLocker or device encryption on such a computer. The sandbox
 works as on Linux, with two processes: the node runs in a Less Privileged AppContainer, from
 which it can open practically nothing (no files, no registry beyond what Winsock needs to read,
 no other processes), and in a job object that ends it with the parent and lets it start no
