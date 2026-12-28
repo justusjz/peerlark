@@ -98,6 +98,9 @@ fn bind(kind: Type, protocol: Protocol) -> io::Result<(Socket, u16)> {
         if address.is_ipv6() {
             socket.set_only_v6(false)?;
         }
+        // or others could still have the port on one of the addresses
+        #[cfg(windows)]
+        socket.set_exclusive_address(true)?;
         socket.bind(&SockAddr::from(address))?;
         let port = socket.local_addr()?.as_socket().map_or(0, |a| a.port());
         Ok((socket, port))
