@@ -278,3 +278,136 @@ fn addresses_through_tunnels_are_left_out() {
     sim.nodes[1].control.set_local(both, false, now);
     assert!(sim.nodes[1].control.reachable(addr("192.168.3.10:4242")));
 }
+
+/// Node `i` moves to `inside`, seen as `public` from outside, behind a NAT
+/// that has let nothing in yet, and notices.
+fn move_to(sim: &mut Sim, i: usize, inside: &str, public: &str) {
+    sim.nodes[i].addr = addr(inside);
+    sim.nodes[i].public = Some(addr(public));
+    sim.nodes[i].opened.clear();
+    let now = sim.now;
+    sim.nodes[i].control.set_local(local(inside), true, now);
+    sim.pump(i);
+}
+
+/// Both nodes send for 30 s: until when packets got lost, in either
+/// direction.
+fn outage(sim: &mut Sim) -> Duration {
+    let mut last = Duration::ZERO;
+    let start = sim.now;
+    while sim.now - start < Duration::from_secs(30) {
+        let before = [1, 2].map(|i| sim.payloads(i).len());
+        sim.send(1, 2, b"to B");
+        sim.send(2, 1, b"to A");
+        sim.advance(Duration::from_millis(100));
+        let after = [1, 2].map(|i| sim.payloads(i).len());
+        if after != before.map(|n| n + 1) {
+            last = sim.now - start;
+        }
+    }
+    last
+}
+
+#[test]
+fn moving_behind_another_nat_is_quick() {
+    // to a network of its own, or behind A's NAT without being A's neighbor
+    // (e.g. a guest network that isolates its devices): B's NAT and A's
+    // drop what they send each other at first
+    for public in ["198.51.100.77:30077", "198.51.100.2:30077"] {
+        let mut sim = lan_net(false, |_, _| {});
+        sim.send(1, 2, b"hello B");
+        sim.advance(Duration::from_secs(60));
+        assert_eq!(remote(&sim, 1, 2), Some(addr("198.51.100.3:30003")));
+        move_to(&mut sim, 2, "192.168.7.10:4242", public);
+        let outage = outage(&mut sim);
+        assert!(outage <= Duration::from_millis(500), "{outage:?}");
+        assert_eq!(remote(&sim, 1, 2), Some(addr(public)));
+        assert_eq!(remote(&sim, 2, 1), Some(addr("198.51.100.2:30002")));
+        assert_eq!(sim.tunnels(1, 2), 1);
+        // and nothing to look for anymore
+        for i in [1, 2] {
+            assert!(
+                sim.nodes[i]
+                    .control
+                    .peers
+                    .values()
+                    .all(|p| p.moved.is_none())
+            );
+        }
+    }
+}
+
+#[test]
+fn moving_is_noticed_without_traffic() {
+    let mut sim = lan_net(false, |_, _| {});
+    sim.send(1, 2, b"hello B");
+    sim.advance(Duration::from_secs(60));
+    move_to(&mut sim, 2, "192.168.7.10:4242", "198.51.100.77:30077");
+    sim.advance(Duration::from_secs(1));
+    assert_eq!(remote(&sim, 1, 2), Some(addr("198.51.100.77:30077")));
+    sim.send(1, 2, b"found you");
+    sim.advance(Duration::from_millis(100));
+    assert_eq!(sim.payloads(2).len(), 2);
+}
+
+#[test]
+fn leaving_the_local_network_is_quick() {
+    let mut sim = lan_net(true, |_, _| {});
+    sim.send(1, 2, b"hello B");
+    sim.advance(Duration::from_secs(60));
+    assert_eq!(remote(&sim, 1, 2), Some(addr("192.168.3.10:4242")));
+    sim.lan = vec![1];
+    move_to(&mut sim, 2, "192.168.7.10:4242", "198.51.100.77:30077");
+    let outage = outage(&mut sim);
+    assert!(outage <= Duration::from_millis(1500), "{outage:?}");
+    assert_eq!(remote(&sim, 1, 2), Some(addr("198.51.100.77:30077")));
+    assert_eq!(remote(&sim, 2, 1), Some(addr("198.51.100.2:30002")));
+}
+
+#[test]
+fn joining_the_local_network_ends_there() {
+    // the public address works, too, and answers later
+    let mut sim = lan_net(false, |_, _| {});
+    sim.send(1, 2, b"hello B");
+    sim.advance(Duration::from_secs(60));
+    sim.lan = vec![1, 2];
+    sim.hairpin = true;
+    move_to(&mut sim, 2, "192.168.2.11:4242", "198.51.100.2:30077");
+    let outage = outage(&mut sim);
+    assert!(outage <= Duration::from_millis(500), "{outage:?}");
+    assert_eq!(remote(&sim, 1, 2), Some(addr("192.168.2.11:4242")));
+    assert_eq!(remote(&sim, 2, 1), Some(addr("192.168.2.10:4242")));
+}
+
+#[test]
+fn a_local_path_stays_when_the_network_changes() {
+    // e.g. another interface came up: the local path still works
+    let mut sim = lan_net(true, |_, _| {});
+    sim.hairpin = true;
+    sim.send(1, 2, b"hello B");
+    sim.advance(Duration::from_secs(60));
+    for i in [1, 2] {
+        let now = sim.now;
+        sim.nodes[i].control.network_changed(now);
+        sim.pump(i);
+        assert_eq!(outage(&mut sim), Duration::ZERO);
+        assert_eq!(remote(&sim, 1, 2), Some(addr("192.168.3.10:4242")));
+        assert_eq!(remote(&sim, 2, 1), Some(addr("192.168.2.10:4242")));
+    }
+}
+
+#[test]
+fn moving_survives_a_lost_first_packet() {
+    // everything B sends in the first 20 ms after it moved is lost, as
+    // often right after joining a network
+    let mut sim = lan_net(false, |_, _| {});
+    sim.send(1, 2, b"hello B");
+    sim.advance(Duration::from_secs(60));
+    let moved = sim.elapsed();
+    sim.drop = Some(Box::new(move |from, _, at| {
+        from == 2 && at < moved + Duration::from_millis(20)
+    }));
+    move_to(&mut sim, 2, "192.168.7.10:4242", "198.51.100.77:30077");
+    let outage = outage(&mut sim);
+    assert!(outage <= Duration::from_millis(2500), "{outage:?}");
+}

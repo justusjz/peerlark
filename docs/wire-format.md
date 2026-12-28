@@ -1488,7 +1488,10 @@ rather than with the next Report.
 
 **The lighthouse** remembers the source address of the node's newest AltPath (the one with the
 highest counter; a Report may have overtaken it), and forgets it after three of the node's Report
-intervals without a new one, or together with the node's Report. It ignores AltPaths that arrive
+intervals without a new one, or together with the node's Report. When a Report comes from another IP
+address than the last one, the node has moved, and the lighthouse forgets the address unless it got
+an AltPath since the last Report: else it would hand out one of the network the node left, and peers
+couldn't tell by a Punch that the node moved (see Path Migration). It ignores AltPaths that arrive
 through a relay or a WebSocket path, and those of nodes it has no Report of. It uses the address
 while the tunnel's endpoint is a UDP address of the other family, wherever it uses the endpoint to
 tell others where the node is: in Answers, and in Punches for the node's Queries, right after the
@@ -1514,12 +1517,15 @@ node then sends a few PUNCH packets to each address (recommended: 3, one second 
 its NAT for the requester's handshake, which the requester retransmits in the meantime; the
 requester's own NAT is already open, since it sent message 1 to the node first.
 
-If the node already has a tunnel to the requester, it doesn't send PUNCH packets. If that tunnel is
-relayed, or direct but not local, the requester is looking for a better path (see Path Migration),
-and the node sends Probes to the addresses (the private ones, if the tunnel is direct) instead: they open its NAT just the same, and since they are authenticated, they
-can also move the tunnel to the direct path. PUNCH packets are only for when there is no tunnel
-yet, and thus no keys to authenticate anything with. Nodes only accept Punch messages from lighthouses, and limit how many
-addresses they punch at once.
+If the node already has a tunnel to the requester, it doesn't send PUNCH packets. If the tunnel is
+direct, but its endpoint isn't among the addresses in the Punch, the requester has moved, and the
+node looks for it at all of them (see Path Migration, After a move). If that tunnel is relayed, or
+direct but not local, the requester is looking for a better path (see Path Migration), and the node
+sends Probes to the addresses (the private ones, if the tunnel is direct) instead: they open its NAT
+just the same, and since they are authenticated, they can also move the tunnel to the direct path.
+PUNCH packets are only for when there is no tunnel yet, and thus no keys to authenticate anything
+with. Nodes only accept Punch messages from lighthouses, and limit how many addresses they punch at
+once.
 
 A Punch makes its target send to addresses the requester reported, which needn't be its own: so a
 lighthouse limits the Punches each requester may cause, whoever they go to, and those each target
@@ -1763,6 +1769,25 @@ the tunnel's endpoint is direct but neither private nor in a network the node is
 does so like for a direct path, starting with a Query, but only for a few rounds (recommended: 2).
 Rekeys don't send message 1 to other private addresses than the tunnel's current endpoint and
 configured ones: Probes find them.
+
+**After a move.** A node that changes networks sends a keepalive through each tunnel, which moves
+the peer's endpoint to its new address (see Roaming). But the peer's NAT or firewall may not let it
+in from there, and the peer's address may be out of reach in the new network, e.g. if it is a
+private one, or IPv6 where there is only IPv4. So the node also sends its lighthouses a Report and a
+Query for the peer, and Probes with a `seq` to the tunnel's endpoint and all of the peer's other
+addresses, once a second for a while (recommended: 10 seconds). The peer notices the move by the
+Punch, whose addresses don't include its tunnel's endpoint, and does the same towards the node's
+addresses, which opens its NAT. The first ProbeAck ends this: unlike other packets, it proves that
+the path it came on works in both directions, and it has moved the prober's endpoint there. The
+prober then sends a keepalive, so that the other peer's endpoint follows even if there is no data to
+send. If the ProbeAck is a lighthouse's, the node repeats its Report, and the Queries for peers it is
+still looking for, which may have been lost.
+
+If the tunnel's endpoint is in a network the node is connected to, Probes to public addresses start
+a second later than those to the endpoint and to private addresses: the last answer gets the tunnel,
+and that shouldn't be a public address while a local one works. For the same reason, a node that
+gets a ProbeAck looks for a local path (see above) if the peer has private addresses. If nothing
+answers, the tunnel falls back to a relay:
 
 **Back to a relay.** When a direct tunnel would be considered dead (see Lifecycle: data sent, but
 nothing received for 15 seconds), a node that knows relays of the peer and has a tunnel to one of
