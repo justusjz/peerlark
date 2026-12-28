@@ -34,6 +34,11 @@
 #                                           Apple silicon)
 #   peerlark-1.2.3-windows-x86_64.zip      peerlark.exe (with Wintun's license,
 #                                           since it contains Wintun's DLL)
+#   peerlark-desktop-1.2.3-macos.pkg       the desktop app's installer, with
+#                                           the binary above (see
+#                                           desktop/macos/package.sh)
+#   peerlark-desktop-1.2.3-windows-x86_64.msi  the same for Windows (see
+#                                           desktop/windows/package.sh)
 #   peerlark-1.2.3-x86_64-freebsd.tar.gz   for FreeBSD 14.5 and newer
 #   peerlark-1.2.3-android.apk             the Android app
 #   peerlark-1.2.3-*.spdx.json             each one's SBOM (SPDX): the
@@ -63,7 +68,8 @@
 # The macOS binary isn't signed with an Apple Developer ID nor notarized:
 # macOS refuses to open it from a browser download until its quarantine
 # attribute is removed (xattr -d com.apple.quarantine peerlark). peerlark.exe isn't
-# code-signed: SmartScreen warns about it when it's first run. The APK is
+# code-signed: SmartScreen warns about it when it's first run. Nor are the
+# desktop app's installers (docs/desktop.md has how to open them). The APK is
 # signed with hybrid (RSA + ML-DSA-87) keys for Android 17 and newer, and
 # the original RSA key for older versions (see the android job and
 # android/README.md); check the signers with:
@@ -473,6 +479,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" --clobber assets/*
+      # for desktop-macos
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-universal
+          path: ${{ steps.package.outputs.name }}/peerlark
+          if-no-files-found: error
+          retention-days: 1
 
   # The Windows binary (see above): self-contained, with the C runtime linked
   # statically and Wintun's DLL embedded.
@@ -511,6 +524,133 @@ jobs:
       # --clobber, so that a re-run replaces the files
       - shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" --clobber assets/*
+      # for desktop-msi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-peerlark
+          path: ${{ steps.package.outputs.name }}/peerlark.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  # The desktop app for macOS, with the universal binary of the macos job.
+  # As in ci.yml, which also installs it (on Intel: nothing here has run on
+  # Apple silicon).
+  desktop-macos:
+    needs: macos
+    runs-on: macos-15-intel
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: "1.100.1"
+      - run: .github/scripts/install-tools.sh
+      # the test job only has Weft's own tests
+      - run: cargo test --release --locked
+        working-directory: desktop
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-universal
+          path: universal
+      - id: package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: echo "name=$(.github/scripts/package-desktop-macos.sh "${TAG#v}" universal/peerlark | tail -1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            assets/${{ steps.package.outputs.name }}.pkg
+            assets/${{ steps.package.outputs.name }}.spdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/${{ steps.package.outputs.name }}.pkg
+          sbom-path: assets/${{ steps.package.outputs.name }}.spdx.json
+      # --clobber, so that a re-run replaces the files
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" --clobber assets/*
+
+  # The desktop app for Windows, and its installer, which is built on Linux
+  # and has the windows job's binary. As in ci.yml, which also installs it.
+  desktop-windows:
+    needs: draft
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: "1.100.1"
+      - run: .github/scripts/install-tools.sh cargo-auditable
+        shell: bash
+      - run: cargo test --release --locked
+        working-directory: desktop
+      - run: cargo auditable build --release --locked
+        working-directory: desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-desktop
+          path: desktop/target/release/peerlark-desktop.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  desktop-msi:
+    needs: [windows, desktop-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/install-tools.sh syft
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-peerlark
+          path: programs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-desktop
+          path: programs
+      - id: package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          version="${TAG#v}"
+          name="peerlark-desktop-$version-windows-x86_64"
+          desktop/windows/package.sh "$version" programs/peerlark.exe programs/peerlark-desktop.exe
+          .github/scripts/sbom.sh programs "assets/$name.spdx.json" "$version"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            assets/${{ steps.package.outputs.name }}.msi
+            assets/${{ steps.package.outputs.name }}.spdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/${{ steps.package.outputs.name }}.msi
+          sbom-path: assets/${{ steps.package.outputs.name }}.spdx.json
+      # --clobber, so that a re-run replaces the files
+      - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
@@ -703,7 +843,7 @@ jobs:
   # provenance of its own, so that checking it and the sums checks them
   # all. Nothing is built here, and nothing of the repository runs.
   checksums:
-    needs: [image-index, binary, desktop-linux, macos, windows, freebsd, android]
+    needs: [image-index, binary, desktop-linux, macos, desktop-macos, windows, desktop-msi, freebsd, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
