@@ -43,8 +43,9 @@ the desktop's settings, or for one user with a file of that name in `~/.config/a
 **Windows (beta):** each release has an installer for x86-64,
 `peerlark-desktop-1.2.3-windows-x86_64.msi`. It puts the app and `peerlark.exe` into
 `C:\Program Files\Peerlark`, installs the service, and opens the app. It isn't signed, so Windows warns
-about it: "More info", then "Run anyway". A newer one upgrades it (and closes the app), and
-uninstalling it in the settings keeps the networks, in `C:\ProgramData\Peerlark`. For many computers:
+about it: "More info", then "Run anyway". The icon starts with every user's session; turn it off in the
+Task Manager, under "Startup apps". A newer installer upgrades it (and closes the app), and uninstalling
+it in the settings keeps the networks, in `C:\ProgramData\Peerlark`. For many computers:
 `msiexec /i peerlark-desktop-1.2.3-windows-x86_64.msi /qn`, as an administrator.
 
 **macOS (beta):** each release has an installer for macOS 12 and newer, `peerlark-desktop-1.2.3-macos.pkg`.

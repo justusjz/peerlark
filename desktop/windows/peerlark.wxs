@@ -33,6 +33,20 @@
           </Component>
           <Component Id="Desktop" Guid="2d6c3b8e-51c7-4a7b-9f0e-6de1f3f0c922">
             <File Id="DesktopExe" Name="peerlark-desktop.exe" Source="peerlark-desktop.exe" KeyPath="yes"/>
+            <!-- for all users: links with invites open it, the icon starts
+                 with the session, and notifications come from "Peerlark" -->
+            <RegistryValue Root="HKLM" Key="Software\Classes\peerlark" Type="string" Value="URL:Peerlark invite"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\peerlark" Name="URL Protocol" Type="string" Value=""/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\peerlark\shell\open\command" Type="string"
+                           Value="&quot;[INSTALLDIR]peerlark-desktop.exe&quot; &quot;%1&quot;"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\weft" Type="string" Value="URL:Peerlark invite"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\weft" Name="URL Protocol" Type="string" Value=""/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\weft\shell\open\command" Type="string"
+                           Value="&quot;[INSTALLDIR]peerlark-desktop.exe&quot; &quot;%1&quot;"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\AppUserModelId\dev.peerlark.Peerlark" Name="DisplayName"
+                           Type="string" Value="Peerlark"/>
+            <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Peerlark"
+                           Type="string" Value="&quot;[INSTALLDIR]peerlark-desktop.exe&quot; --tray"/>
           </Component>
           <Component Id="Licenses" Guid="b7e2a9d4-3f16-4d0c-8c43-95b1e07d4a33">
             <File Id="License" Name="LICENSE.txt" Source="LICENSE.txt" KeyPath="yes"/>
@@ -59,8 +73,13 @@
       <ComponentRef Id="Menu"/>
     </Feature>
 
-    <!-- As SYSTEM. First the app, its icon, and their predecessors, whose
-         files are in use, for all users; there, the console programs open no
+    <!-- As the user, and before Windows looks for files in use: it would ask
+         to close the app's window. The app that's installed does it itself,
+         as taskkill would open a window. -->
+    <CustomAction Id="FindApp" Property="INSTALLEDAPP" Value="[INSTALLDIR]peerlark-desktop.exe"/>
+    <CustomAction Id="QuitApp" Property="INSTALLEDAPP" ExeCommand="--quit" Return="ignore"/>
+    <!-- As SYSTEM. First the app, its icon, and their predecessors, for
+         all users, if they still run; there, the console programs open no
          window. -->
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable"/>
     <CustomAction Id="FindTaskkill" Property="TASKKILL" Value="[System64Folder]taskkill.exe"/>
@@ -80,6 +99,8 @@
          After as late as it can); package.sh checks the order. -->
     <InstallExecuteSequence>
       <Custom Action="FindTaskkill" Sequence="1010"/>
+      <Custom Action="FindApp" Sequence="1020"/>
+      <Custom Action="QuitApp" Sequence="1030">(Installed OR WIX_UPGRADE_DETECTED) AND NOT UPGRADINGPRODUCTCODE</Custom>
       <!-- in the transaction: if the new version fails, the old one stays -->
       <!-- (Nothing that changes something may come between the two: error
            2613. The old version closes its app itself.) -->

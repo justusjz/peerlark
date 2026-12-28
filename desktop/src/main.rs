@@ -14,8 +14,6 @@ mod elevate;
 mod format;
 mod icon;
 mod instance;
-#[cfg(windows)]
-mod integrate;
 mod news;
 mod poll;
 mod theme;
@@ -34,9 +32,11 @@ pub const APP_ID: &str = "dev.peerlark.Peerlark";
 
 const USAGE: &str = "\
 Usage: peerlark-desktop [--demo] [--tray | <invite>]
+       peerlark-desktop --quit
 
   <invite>  Join a network: weft://enroll?... or a join link
   --tray    Only the icon in the panel, and notifications
+  --quit    End the window and the icon that run
   --demo    Imitate Peerlark's service, with a few networks";
 
 fn main() -> ExitCode {
@@ -56,6 +56,10 @@ fn run() -> Result<(), String> {
         match arg.as_str() {
             "--demo" => demo = true,
             "--tray" => only_tray = true,
+            "--quit" => {
+                instance::quit();
+                return Ok(());
+            }
             "--version" => {
                 println!("peerlark-desktop {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
@@ -72,10 +76,6 @@ fn run() -> Result<(), String> {
         true => Arc::new(Demo::new(true)),
         false => Arc::new(Service),
     };
-    #[cfg(windows)]
-    if let Err(e) = integrate::set_up() {
-        eprintln!("peerlark-desktop: {e}");
-    }
     if only_tray {
         return tray::run(backend, !demo);
     }
@@ -117,7 +117,7 @@ fn run() -> Result<(), String> {
             let app = App::new(&cc.egui_ctx, backend, invite);
             if let Some(listener) = listener {
                 let inbox = app.inbox();
-                instance::listen(listener, move |invite| {
+                instance::listen(Role::Window, listener, move |invite| {
                     inbox.raise(Some(invite).filter(|i| !i.is_empty()));
                 });
             }

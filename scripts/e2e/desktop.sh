@@ -1,7 +1,7 @@
 #!/bin/sh
 # The desktop app on a screen (Xvfb's) and a D-Bus, with its imitated
-# service: the window opens, copies and pastes, a second start hands its invite to it, and the
-# icon in the panel has a menu that connects networks.
+# service: the window opens, copies and pastes, a second start hands its invite to it, the
+# icon in the panel has a menu that connects networks, and both quit.
 #
 #   xvfb-run -a dbus-run-session -- scripts/e2e/desktop.sh <peerlark-desktop>
 set -eu
@@ -65,4 +65,9 @@ id=$(menu | grep -o "([0-9]*, {[^}]*'label': <'Home'>" | grep -o '^([0-9]*' | tr
 [ -n "$id" ] || fail "Home isn't in the menu: $(menu)"
 call /MenuBar --method com.canonical.dbusmenu.Event "$id" clicked "<''>" 0 >/dev/null
 wait_for "a click doesn't disconnect it" says "Not connected"
+
+# as the Windows installer does before it replaces the app
+timeout 10 "$APP" --quit || fail "--quit doesn't end"
+[ -z "$(names)" ] || fail "the icon is still there"
+xdotool search --name '^Peerlark$' >/dev/null && fail "the window is still there"
 echo PASS
