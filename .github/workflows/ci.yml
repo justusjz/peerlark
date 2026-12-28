@@ -362,6 +362,9 @@ jobs:
       # what the release attaches (see release.yml); only its Intel half runs
       - run: .github/scripts/install-tools.sh
       - run: .github/scripts/annotate-failure.sh .github/scripts/package-desktop-macos.sh 0.0.0-ci target/release/peerlark
+        env:
+          # two release builds: 14 minutes without a cache
+          LIMIT: 1800
       # it installs, and its service answers
       - run: |
           set -eu
