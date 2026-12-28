@@ -2598,6 +2598,46 @@ fn rekeys_ask_the_lighthouse_for_the_key() {
     assert_eq!(sim.nodes[2].rx.punches, punches);
 }
 
+/// A peer the lighthouse has no key for (e.g. one that went back to an
+/// older version) is rekeyed plain right after the first Answer, not with
+/// the key we had for it, which it no longer accepts.
+#[test]
+fn rekeys_follow_the_first_answer() {
+    let mut sim = lighthouse_net(|i, s| {
+        hiding(s);
+        short_lifetime(s);
+        if i == 2 {
+            s.lighthouse.require_contact_key = true;
+        }
+    });
+    sim.advance(Duration::from_secs(1));
+    sim.send(1, 2, b"first");
+    sim.advance(Duration::from_secs(2));
+    assert_eq!(hidden_tunnels(&sim, 1, 2), [true]);
+    let b = sim.nodes[2].overlay;
+    // B no longer accepts the key A has, and the lighthouse has none (B's
+    // Reports would bring it back: they come rarely here)
+    sim.nodes[2].control.lighthouse.report_interval = Some(Duration::from_secs(300));
+    sim.nodes[2].control.next_report = sim.now + Duration::from_secs(300);
+    for _ in 0..3 {
+        let next = sim.nodes[2].control.contact_keys.next_rotation();
+        sim.nodes[2].control.contact_keys.rotate(next);
+    }
+    sim.nodes[0]
+        .control
+        .records
+        .get_mut(&b)
+        .unwrap()
+        .contact_key = None;
+    for i in 0..9 {
+        sim.send(1, 2, format!("{i}").as_bytes());
+        sim.advance(Duration::from_secs(10));
+    }
+    assert_eq!(sim.payloads(2).len(), 10);
+    assert!(hidden_tunnels(&sim, 1, 2).iter().all(|&h| !h));
+    assert!(sim.nodes[1].control.peers[&b].contact_key.is_none());
+}
+
 /// Peers at fixed addresses (`[hosts]`) aren't hidden, even with a key
 /// we got for them somehow.
 #[test]

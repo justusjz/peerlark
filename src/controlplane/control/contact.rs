@@ -147,15 +147,21 @@ impl Control<'_, '_> {
         (now < at + CONTACT_KEY_MAX_AGE).then_some(key)
     }
 
-    /// The lighthouses gave us `peer`'s contact key.
+    /// The lighthouses gave us `peer`'s contact key, or said it has none
+    /// (e.g. it runs an older version): we trust them either way.
     pub(super) fn learn_contact_key(
         &mut self,
         peer: Ipv6Addr,
         key: Option<ContactKey>,
         now: Instant,
     ) {
-        if let Some(key) = key {
-            self.peers.entry(peer).or_default().contact_key = Some((key, now));
+        match key {
+            Some(key) => self.peers.entry(peer).or_default().contact_key = Some((key, now)),
+            None => {
+                if let Some(p) = self.peers.get_mut(&peer) {
+                    p.contact_key = None;
+                }
+            }
         }
     }
 
@@ -184,18 +190,9 @@ impl Control<'_, '_> {
         self.peers.entry(peer).or_default().pending_rekey = Some((current, now + REKEY_QUERY_WAIT));
     }
 
-    /// An Answer for `peer` arrived: a rekey waiting for it goes ahead (with
-    /// the key, if the Answer had one; it was learned already).
-    pub(super) fn answered_for_rekey(
-        &mut self,
-        peer: Ipv6Addr,
-        key: Option<ContactKey>,
-        now: Instant,
-    ) {
-        if key.is_none() {
-            // another lighthouse may know it; the wait ends it otherwise
-            return;
-        }
+    /// An Answer for `peer` arrived: a rekey waiting for it goes ahead,
+    /// with the key the Answer had (learned already), or plain without one.
+    pub(super) fn answered_for_rekey(&mut self, peer: Ipv6Addr, now: Instant) {
         if let Some((current, _)) = self
             .peers
             .get_mut(&peer)
