@@ -251,15 +251,15 @@ So the initiator treats direct candidates with a private address differently, un
 its own configuration. Private are 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10,
 fc00::/7, and link-local and loopback addresses.
 
-**Who gets a handshake.** Message 1 has the initiator's certificate, which is nothing for
-strangers. So it only goes to a peer's private addresses if the two nodes are likely in the same
-place: if they share a public IPv4 address (that of their NAT) or a public IPv6 /64, or if the
-lighthouse sees both of them at private addresses, i.e. is in their network itself. The initiator
-knows its own public address from the lighthouse's ReportAck, and the peer's from the Answer. The
-check can be wrong both ways (many customers share a provider's NAT, and a site may have several
-public addresses): when it says yes, a stranger learns at most a certificate, and when it says no,
-the tunnel starts on another path and moves to the local one with Probes (see Path Migration),
-which strangers can neither read nor answer.
+**Who gets a handshake.** Message 1 has the initiator's certificate, which is nothing for strangers.
+So it only goes to a peer's private addresses if the two nodes are likely in the same place: if they
+share a public IPv4 address (that of their NAT) or a public IPv6 /64, or if the lighthouse sees both
+of them at private addresses, i.e. is in their network itself. The initiator knows its own public
+addresses from the lighthouse's ReportAck (one per address family, see Second Address Family), and
+the peer's from the Answer. The check can be wrong both ways (many customers share a provider's NAT,
+and a site may have several public addresses): when it says yes, a stranger learns at most a
+certificate, and when it says no, the tunnel starts on another path and moves to the local one with
+Probes (see Path Migration), which strangers can neither read nor answer.
 
 **One transport each.** Every such address gets a handshake of its own at the transport level: its
 own handshake ID, reassembly and tokens. All other candidates share one, as described above. The
@@ -1162,7 +1162,8 @@ implementation-dependent.
 
 A tunnel's endpoint (where its datagrams are sent) follows the peer: whenever a data packet passes
 authentication and the replay check and has the highest counter received so far, the path it
-arrived on becomes the tunnel's endpoint, unless it is a Probe (see Path Migration). That path is a UDP address, "sender X through relay R" (see
+arrived on becomes the tunnel's endpoint, unless it is a Probe (see Path Migration) or an AltPath
+(see Second Address Family). That path is a UDP address, "sender X through relay R" (see
 Relays), or a WebSocket connection (see WebSocket Paths). So tunnels survive a peer changing networks or a NAT changing its mapping, as in
 WireGuard, and follow a peer that moved them between a relay and a direct path.
 
@@ -1313,6 +1314,8 @@ of unknown types are dropped.
 | 9   | `segment` | text, a segment's name (1 to 64 bytes, as in certificates)               |
 | 10  | `members` | array of bstr, overlay addresses (16 bytes each), at most 32 used        |
 | 11  | `connect` | `true`; optional, absent means no (see Reverse Connects)                 |
+| 12  | `alt_path` | `true`; optional, absent means no (see Second Address Family)           |
+| 13  | `alt_addr` | bstr, an underlay address like `addr` (18 bytes); optional              |
 
 | Type | Message  | Fields             | Direction           |
 |------|----------|--------------------|---------------------|
@@ -1326,9 +1329,10 @@ of unknown types are dropped.
 | 8    | Probe    | `seq` (optional)   | either              |
 | 9    | ProbeAck | `seq`              | either              |
 | 10   | RelayTooBig | `overlay`, `size` | relay → node      |
-| 11   | ReportAck | `addr`            | lighthouse → node   |
+| 11   | ReportAck | `addr`, `alt_path`, `alt_addr` | lighthouse → node |
 | 12   | SegmentQuery | `segment`      | node → lighthouse   |
 | 13   | SegmentAnswer | `segment`, `members` | lighthouse → node |
+| 14   | AltPath  | (none)             | node → lighthouse   |
 
 A Probe asks the other peer to answer right away: it sends an answer back through the same
 tunnel, along the path the Probe arrived on (to its source address, or through the relay that
@@ -1345,6 +1349,10 @@ less than a datagram the node sent through it; `size` is the largest inner datag
 deliver to it (see Path MTU).
 
 ReportAck is a lighthouse's answer to a Report it kept (see Lighthouses).
+
+AltPath shows a lighthouse the node's address in the other address family (see Second Address
+Family). Like a Probe, it never moves the endpoint, whoever receives it, and doesn't count as data;
+unlike a Probe, it isn't answered.
 
 Control messages may be lost like any datagram, so every exchange that needs an answer repeats
 (Reports, Queries, Probe rounds); none relies on a single message. Receivers use that to stay
@@ -1400,20 +1408,20 @@ The lighthouse answers every Report with a ReportAck through the same tunnel, wi
 Report came from as it sees it in `addr` (the tunnel's endpoint: the address the node's NAT shows),
 or without `addr` if the tunnel is relayed or uses a WebSocket path (see WebSocket Paths). Nodes use it to show the lighthouse's reachability
 and their own public address (`peerlark status`), and to tell whether a peer is likely in the same
-place (see Private Addresses). There's one ReportAck (at most 24 bytes before
+place (see Private Addresses). There's one ReportAck (at most 46 bytes before
 padding) per Report, only through the tunnel the Report came on. Nodes only accept ReportAcks from their
 lighthouses.
 
-To reach a peer it has no address for, a node sends a Query to all lighthouses (recommended:
-again every second, for up to 5 s). The Query may name any of the peer's addresses (see
-Certificates), e.g. an IPv4 address a local program sends to: the lighthouse knows them from the
-certificates of its tunnels. It answers with the address as queried (`overlay`), the peer's
-overlay address (`node`), the endpoint of its tunnel to the peer first (the address the peer's NAT
-shows; not if the tunnel uses a WebSocket path, which nobody else can send to), then the reported
-addresses, then any it has configured, and the peer's relays, by their
-overlay addresses; empty lists mean it doesn't know the peer. The node then handles the peer by
-its overlay address: it starts the handshake for that address, and finds the peer by the other
-one from then on.
+To reach a peer it has no address for, a node sends a Query to all lighthouses (recommended: again
+every second, for up to 5 s). The Query may name any of the peer's addresses (see Certificates),
+e.g. an IPv4 address a local program sends to: the lighthouse knows them from the certificates of
+its tunnels. It answers with the address as queried (`overlay`), the peer's overlay address
+(`node`), the endpoint of its tunnel to the peer first (the address the peer's NAT shows; not if the
+tunnel uses a WebSocket path, which nobody else can send to), then the peer's address in the other
+address family (see Second Address Family), then the reported addresses, then any it has configured,
+and the peer's relays, by their overlay addresses; empty lists mean it doesn't know the peer. The
+node then handles the peer by its overlay address: it starts the handshake for that address, and
+finds the peer by the other one from then on.
 
 A lighthouse that names the wrong node in `node` can't redirect traffic: a node only sends a
 packet through a tunnel whose peer's certificate has the packet's destination address (the CA
@@ -1441,7 +1449,7 @@ Hole Punching). Trying all addresses at once avoids a round trip per connection,
 Peerlark accepts this, within limits:
 
 - Only 8 entries of a list are used (addresses, and likewise relays), more than honest nodes need
-  (the address the lighthouse sees, port forwardings, LAN addresses). So a node that others want
+  (the addresses the lighthouse sees, port forwardings, LAN addresses). So a node that others want
   to reach can make each of them send at most about 8 times its message 1 (a few KB, about 25 to
   40 KB with the conservative algorithms) per retransmission to addresses of its choice, and only
   while they try to reach it.
@@ -1450,6 +1458,52 @@ Peerlark accepts this, within limits:
 - Addresses nobody can send to (unspecified, multicast, IPv4 broadcast, port 0) are dropped
   when decoding. Loopback and private addresses are kept on purpose: nodes on the same host or
   LAN reach each other through them (see Private Addresses).
+
+### Second Address Family
+
+A tunnel to a lighthouse uses IPv4 or IPv6, so its endpoint only shows the node's public address in
+one of them. The other one matters, too: a peer that only has IPv4 can't reach a node known by its
+IPv6 address, and even between two nodes with both, one family may work where the other doesn't.
+So a node whose tunnel to a lighthouse uses one family also sends the lighthouse an AltPath over
+the other. The information is the address it arrives from; the message itself is empty.
+
+**The node** sends an AltPath through its tunnel to the lighthouse, but to an address of the
+lighthouse in the other family instead of the tunnel's endpoint, with the `RELAYED` flag clear, and
+from the same UDP port as everything else, so that a NAT gives it the address that peers can use.
+It takes the lighthouse's addresses from its configuration, and sends none if they are all of one
+family, if it has no route to the other, or if the tunnel is relayed or uses a WebSocket path.
+If there are several to choose from, it sends to one at a time, and takes the next while the
+ReportAcks have no `alt_addr`.
+
+It sends one right before each Report, which also keeps the NAT open for the second address. The
+order matters: only the packet with the highest counter so far moves the endpoint (see Roaming), so
+an AltPath sent after the Report could overtake it, and keep it from moving the tunnel of a node
+that changed networks.
+
+**Support.** Lighthouses from before AltPath drop it as a message of unknown type, but would still
+move the tunnel's endpoint to the path it came on, back and forth with every Report. So a
+lighthouse that supports it sets `alt_path` in every ReportAck, and a node only sends AltPaths to a
+lighthouse whose last ReportAck had it. It sends the first one as soon as it gets such a ReportAck,
+rather than with the next Report.
+
+**The lighthouse** remembers the source address of the node's newest AltPath (the one with the
+highest counter; a Report may have overtaken it), and forgets it after three of the node's Report
+intervals without a new one, or together with the node's Report. It ignores AltPaths that arrive
+through a relay or a WebSocket path, and those of nodes it has no Report of. It uses the address
+while the tunnel's endpoint is a UDP address of the other family, wherever it uses the endpoint to
+tell others where the node is: in Answers, and in Punches for the node's Queries, right after the
+endpoint. It also tells the node, in the `alt_addr` of its ReportAcks. If the AltPath arrives after
+the Report it was sent with, that is one Report later, but peers get the address right away.
+
+A node that doesn't report gets no ReportAcks, and so sends no AltPaths: its peers only learn the
+address of the family its tunnel uses.
+
+**Security.** Nobody relies on the address before it works: peers only send handshakes, Probes and
+PUNCH packets there, as to any address in an Answer. An AltPath is authenticated and
+replay-protected like all control messages, so only the node itself can cause an entry. Someone who
+delivers a copy of one from another address before the original arrives can make the lighthouse
+remember that address, until the node's next AltPath. That is less than the same attacker can do to
+the tunnel's endpoint (see Roaming).
 
 ### Hole Punching
 
