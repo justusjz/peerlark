@@ -369,14 +369,17 @@ fn make_identity(cas: &[SigningKey], spec: &NodeSpec) -> Identity {
     Identity {
         certificate,
         key: key.into(),
-        anchors: TrustAnchors::new(spec.trusted.iter().map(|&(ca, not_after)| TrustAnchor {
-            public_key: cas[ca].public_key().clone(),
-            name: None,
-            not_after,
-        }))
-        .with_networks(spec.ca_networks.iter().map(|&(ca, network)| {
-            let ca = cas[ca].public_key().fingerprint();
-            (ca, vec![network.parse().unwrap()])
+        anchors: TrustAnchors::new(spec.trusted.iter().map(|&(ca, not_after)| {
+            TrustAnchor {
+                public_key: cas[ca].public_key().clone(),
+                name: None,
+                not_after,
+                networks: spec
+                    .ca_networks
+                    .iter()
+                    .find(|(restricted, _)| *restricted == ca)
+                    .map(|(_, network)| vec![network.parse().unwrap()]),
+            }
         }))
         .with_pinned(spec.pinned.iter().copied())
         .with_blocklist(spec.blocked.clone()),

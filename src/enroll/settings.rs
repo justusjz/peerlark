@@ -269,6 +269,17 @@ impl NetworkSettings {
         if networks.is_empty() {
             return Err(invalid("networks: at least one is needed"));
         }
+        // otherwise it could sign nothing for the devices
+        if let Some(allowed) = &cas[0].networks
+            && let Some(range) = networks
+                .iter()
+                .find(|range| !allowed.iter().any(|n| n.covers(range.network)))
+        {
+            return Err(invalid(format!(
+                "networks: the CA may not sign for {} (see `peerlark print` of its file)",
+                range.network
+            )));
+        }
         let duration = |name: &str, text: &str| {
             parse_duration(text).map_err(|e| invalid(format!("{name}: {e}")))
         };
@@ -377,6 +388,17 @@ impl NetworkSettings {
         Ok(settings)
     }
 
+    /// What the network's CA has to sign for, and no more: its `networks`.
+    pub fn ca_networks(&self) -> io::Result<Vec<Prefix>> {
+        self.networks
+            .iter()
+            .map(|n| match n.parse::<Prefix>() {
+                Ok(network) => Ok(network.network()),
+                Err(e) => Err(invalid(format!("networks: {n:?}: {e}"))),
+            })
+            .collect()
+    }
+
     /// How often users are checked with the provider (seconds).
     pub fn check_interval(&self) -> io::Result<u64> {
         match &self.oidc {
@@ -478,6 +500,7 @@ pub fn new_network(
         hosts: BTreeMap::new(),
         blocked: Vec::new(),
     };
+    let ranges = settings.ca_networks()?;
     // as `weft ca` by default
     let key = SigningKey::generate_for(crate::controlplane::sign::MLDSA65_P384)
         .expect("a known algorithm");
@@ -485,6 +508,7 @@ pub fn new_network(
         public_key: key.public_key().clone(),
         name: Some(name.to_owned()),
         not_after: None,
+        networks: Some(ranges),
     };
     settings.settings(ca.clone())?;
     Ok((settings, ca, key))
@@ -551,6 +575,29 @@ pub fn store_settings(tx: &Tx, settings: &NetworkSettings, ca: &TrustAnchor) -> 
         tx.set_meta("oidc_client_secret", &sealed)?;
     }
     Ok(())
+}
+
+/// Restrict the network's CA to its networks (new ones are from the start):
+/// those it has now. Err: a device has an address elsewhere (enrollment codes
+/// are only made for addresses in them).
+pub fn restrict_ca(tx: &Tx) -> io::Result<Result<Vec<Prefix>, String>> {
+    let (settings, mut ca, _) = load(tx)?.ok_or_else(|| invalid("no configuration"))?;
+    let networks = settings.ca_networks()?;
+    let within = |p: &Prefix| networks.iter().any(|n| n.contains(p.addr()));
+    for (_, device) in tx.devices()? {
+        if let Some(p) = device.addresses.iter().find(|p| !within(p))
+            && !device.removed
+        {
+            return Ok(Err(format!(
+                "{} has the address {p}, which isn't in the network's address ranges",
+                device.name
+            )));
+        }
+    }
+    ca.networks = Some(networks.clone());
+    settings.settings(ca.clone())?;
+    tx.set_meta("ca", files::encode_ca(&ca).as_bytes())?;
+    Ok(Ok(networks))
 }
 
 /// Store the CA, and its key sealed.
@@ -733,6 +780,37 @@ mod tests {
         let toml: RouteSetting =
             toml::from_str("prefix = \"10.1.0.0/16\"\ngateway = [\"ab\", \"cd\"]").unwrap();
         assert_eq!(toml.gateways, two);
+    }
+
+    /// A CA from before new ones had networks is restricted once, and one
+    /// that can't sign for the network's addresses isn't taken.
+    #[test]
+    fn restricts_the_ca() {
+        let networks = ["fd00::1/64", "10.42.0.0/24"].map(String::from).to_vec();
+        let (settings, ca, key) =
+            new_network("net", "https://weft.example.com", networks, default_zone()).unwrap();
+        let expected = ["fd00::/64", "10.42.0.0/24"].map(|n| n.parse::<Prefix>().unwrap());
+        assert_eq!(ca.networks.as_deref(), Some(&expected[..]));
+        let with = |networks: Option<Vec<Prefix>>| TrustAnchor {
+            networks,
+            ..ca.clone()
+        };
+        let mut store = Store::memory();
+        open_data_key(&mut store, b"secret").unwrap();
+        let tx = store.begin().unwrap();
+        store_settings(&tx, &settings, &with(None)).unwrap();
+        store_ca(&tx, &with(None), &key).unwrap();
+        assert_eq!(load(&tx).unwrap().unwrap().1.networks, None);
+        assert_eq!(restrict_ca(&tx).unwrap().unwrap(), expected);
+        assert_eq!(load(&tx).unwrap().unwrap().1, ca);
+
+        assert!(
+            settings
+                .settings(with(Some(vec!["fd00::/16".parse().unwrap()])))
+                .is_err()
+        );
+        let wider = ["fd00::/16", "10.0.0.0/8"].map(|n| n.parse().unwrap());
+        assert!(settings.settings(with(Some(wider.to_vec()))).is_ok());
     }
 
     #[test]

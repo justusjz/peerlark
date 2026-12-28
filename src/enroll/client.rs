@@ -67,6 +67,10 @@ impl std::fmt::Display for Error {
                 "the server sent a certificate with other networks than this device's; to \
                  accept them, remove the enrollment and enroll again",
             ),
+            Error::Bundle(BundleError::WiderCas) => f.write_str(
+                "the server's CAs may sign for other networks now than this device accepted; to \
+                 accept them, remove the enrollment and enroll again",
+            ),
             Error::Bundle(e) => write!(f, "the server sent an invalid bundle: {e:?}"),
         }
     }
@@ -473,6 +477,7 @@ pub(crate) mod tests {
             public_key: ca.public_key().clone(),
             name: None,
             not_after: None,
+            networks: None,
         };
         let invite = Invite {
             server: URL.into(),

@@ -43,6 +43,7 @@ fn main() -> std::result::Result<(), Box<dyn Error>> {
         public_key: ca.public_key().clone(),
         name: Some("example".into()),
         not_after: None,
+        networks: None,
     };
 
     let url = "https://weft.example.com";

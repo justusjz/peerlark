@@ -132,6 +132,7 @@ Request {
     nonce: bstr(16),            // random
     key: { algorithm: uint, key: bstr },   // the device's public key
     ? challenge: bstr,          // the latest from the server's answers (see Conflicts)
+    ? ca_version: uint,         // the form of CAs the device knows (see Bundles); absent: 1
     ...                         // the type's fields, below
 }
 ```
@@ -260,6 +261,7 @@ CA {
     key: bstr,
     ? name: text,
     ? not_after: uint,          // Unix seconds
+    ? networks: [bstr(17)],     // may only sign for addresses in these (ca_version 2)
 }
 Blocked {
     ? certificate: bstr(32),    // a certificate's ID
@@ -344,8 +346,18 @@ A device accepts a bundle only if:
    a renewal, the new one. Its expiry doesn't matter here: a device waiting for its user to sign
    in again still gets bundles (with new blocklist entries, say) while its certificate runs
    out;
-6. unless `removed`: the certificate's networks (see Networks) are private at enrollment, unless
+6. unless `removed`: its CAs may sign for nothing the current bundle's can't (see Networks; not at
+   enrollment);
+7. unless `removed`: the certificate's networks (see Networks) are private at enrollment, unless
    the user allowed others, and afterwards the same as the current certificate's.
+
+A CA's `networks` are at least 1 and at most 64, without host bits, in the same form as a
+certificate's addresses; without the field, the CA may sign for any address. A device from before
+the field ignores it, and would take the CA for one that isn't restricted. So devices say in every
+request which form of CAs they know: `ca_version` 2 has `networks`, and without it, or with 1, the
+server leaves them out. It keeps each device's version, so that it can show which devices don't
+hold the CAs to their networks yet, and issues a new bundle when it changes, e.g. with the first
+request after an update. Servers from before `ca_version` ignore it.
 
 The device stores the bundle exactly as it received it, so it can check the signature again
 whenever it loads it.
@@ -539,8 +551,19 @@ otherwise a server whose CA key was stolen could, with a certificate for `0.0.0.
   refuses the bundle (and the certificate runs out); the user removes the enrollment and enrolls
   again, which shows the new networks.
 
+The CAs' `networks` (see Bundles) decide which addresses the device takes from its peers'
+certificates. All of a bundle's CAs count together, and one without `networks` stands for every
+address:
+
+- **at enrollment,** the device takes them as they are, and `peerlark enroll` shows them;
+- **afterwards,** they may get smaller, but not larger: each network has to be in one of the
+  current bundle's. So a CA that wasn't restricted can be, at any time, and a new CA for the same
+  networks can replace one. With a wider network, a further CA for others, or a CA that isn't
+  restricted anymore, the device refuses the bundle, as with other networks in the certificate.
+
 This keeps a server that turns malicious after enrollment from routing anything new into the
-tunnel. A network that is malicious from the start can still claim a private network the device
+tunnel, and from giving addresses elsewhere, e.g. in another network of the device's, to peers of
+its own. A network that is malicious from the start can still claim a private network the device
 also uses locally, e.g. its LAN's.
 
 ## Enrollment

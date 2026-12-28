@@ -130,8 +130,8 @@ CA, and each node's key stays on the node. Only public keys and certificates tra
 
 ```
 # on the CA (once): asks for a passphrase, writes ca.key (secret, encrypted with the passphrase)
-# and ca.crt (for every node's `ca` setting)
-peerlark ca --name "Example CA"
+# and ca.crt (for every node's `ca` setting). --networks: what it may sign for (any without it)
+peerlark ca --name "Example CA" --networks fd00::/64
 
 # on the node: writes web1.key (secret, stays here) and web1.pub
 peerlark keygen --out web1

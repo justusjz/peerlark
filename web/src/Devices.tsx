@@ -25,6 +25,8 @@ interface Device {
   rules: Rule[];
   // a machine has everything configured here
   up_to_date: boolean;
+  // its version holds CAs to their networks
+  knows_ca_networks: boolean;
 }
 
 interface Devices {
@@ -32,6 +34,8 @@ interface Devices {
   now: number;
   // of the names in DNS; null: there are none
   zone: string | null;
+  // a CA may only sign for some networks
+  restricts_cas: boolean;
 }
 
 type What = "groups" | "names" | "segments";
@@ -199,6 +203,15 @@ export default function DevicesPage() {
                         {device.managed ? "the server's lighthouse" : device.platform}
                         {device.user ? ` · ${device.user}` : ""}
                       </small>
+                      <Show
+                        when={data()!.restricts_cas && !device.removed && !device.knows_ca_networks}
+                      >
+                        <div>
+                          <small title="It accepts the CA's certificates for any address, as before. Its next request after an update changes that.">
+                            needs an update to hold the CA to the network's addresses
+                          </small>
+                        </div>
+                      </Show>
                       <Show when={device.machine}>
                         <div>
                           <span class="tag" title="This server manages its firewall, routes and DNS zones">

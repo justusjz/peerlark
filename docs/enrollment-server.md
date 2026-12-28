@@ -50,7 +50,8 @@ Until the network is set up, the server answers only its web interface, where th
 asks for the network's name (the CA's), the server's URL (as devices reach it), the address
 ranges (random private ones suggested: a unique local IPv6 /64 and an IPv4 /24 in 10.0.0.0/8) and
 the zone of the devices' names (one with the network's name suggested, see "Names").
-The server makes the CA then (`mldsa65-p384`, as `peerlark ca` by default), and starts serving the
+The server makes the CA then (`mldsa65-p384`, as `peerlark ca` by default, and restricted to the
+address ranges, see "The CA's Networks"), and starts serving the
 network; other replicas waiting on the same database follow within seconds. The other settings
 get their defaults.
 
@@ -150,6 +151,27 @@ upgrades so, with no change on the devices.
 | `[oidc]` | none | Signing in with an identity provider, see below |
 
 Durations are numbers with `s`, `m`, `h` or `d`, e.g. `90d` or `1h30m`.
+
+### The CA's Networks
+
+The CA of a network set up in the web interface may only sign for the network's address ranges:
+devices refuse its certificates for other addresses (see "Networks" in
+[enrollment.md](enrollment.md)). Networks from before that have a CA that isn't restricted, as do imported
+ones, unless the file has networks (`peerlark ca --networks`, see "Several CAs" in
+[configuration.md](configuration.md)), which must then cover the address ranges. To restrict it:
+
+```
+peerlark-server restrict-ca
+```
+
+Devices get the CA with its networks at their next poll. This can't be undone: a device refuses a
+CA that may sign for more than before, until it's enrolled again. Update all replicas first (older
+ones can't read such a CA), and restart the others afterwards. Nodes configured by hand keep the CA
+file they have.
+
+Devices with a version from before this keep trusting the CA for any address. The web interface's
+Devices page shows which ones do; an update is all they need. With `extra_cas` that aren't
+restricted, devices accept further CAs later, for any address, as without any restriction.
 
 ## Enrolling Devices
 

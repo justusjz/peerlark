@@ -44,7 +44,7 @@ TOML.
 | `listen` | any free port | UDP address and port to listen on, e.g. `"[::]:4242"` (IPv6 and IPv4). Lighthouses and relays must set it. So must a node whose port others have to know: for a port forwarding, a rule in a firewall, or its address in `[hosts]` elsewhere |
 | `certificate` | (required) | The node's certificate |
 | `key` | (required) | The node's private key |
-| `ca` | none | Trusted CAs, each a file, or a table that also restricts it to `networks` (see "Several CAs") |
+| `ca` | none | Trusted CAs (see "Several CAs") |
 | `trusted` | none | IDs of certificates trusted without a CA (see "Without a CA") |
 | `enrollment` | none | The directory `peerlark enroll` stored the enrollment in (e.g. `"/var/lib/peerlark/home"`): the node's certificate, key, CAs, blocklist, lighthouses and relays come from there, and from the enrollment server (see "Enrollment") |
 | `tun_name` | chosen by the kernel | Name of the TUN device, as the system takes them (on Linux, at most 15 bytes); not starting with `-`, and without `/`, `\` or control characters |
@@ -331,27 +331,39 @@ Peerlark doesn't start with its own certificate blocked.
 
 A node can trust several CAs, e.g. to replace one, or to let a partner's nodes in, which have a CA
 of their own. Each may then sign certificates for any address, also for one that a node of another
-CA has, and the newer certificate gets it (see `wire-format.md`, "Address Collisions"). To keep a CA
-to its own nodes' addresses, name their networks:
+CA has, and the newer certificate gets it (see `wire-format.md`, "Address Collisions"). A CA can be
+restricted to its network's addresses instead, when it's made:
 
-```toml
-ca = [
-    { file = "/etc/peerlark/ca.crt", networks = ["fd00::/64", "10.42.0.0/24"] },
-    { file = "/etc/peerlark/partner.crt", networks = ["fd12:3456:789a::/64"] },
-]
+```
+peerlark ca --name "Example CA" --networks fd00::/64,10.42.0.0/24
 ```
 
-A certificate with any address outside its CA's networks isn't trusted, whatever its other
-addresses. That also goes for the node's own certificate: with one, it doesn't start. A reload applies
-changes, and closes tunnels with peers that aren't trusted anymore. `file` takes a file name or the
-file's contents, as everywhere, and without `networks`, a CA isn't restricted. Pinned certificates
-(see "Without a CA") aren't either: a pin is for exactly the addresses the certificate has.
+The networks are in `ca.crt`, next to the CA's name (`peerlark print ca.crt` shows them). A certificate
+with any address outside them isn't trusted by the nodes that have this file, whatever its other
+addresses. That also goes for a node's own certificate: with one, it doesn't start (`peerlark sign`
+doesn't know the networks, and doesn't check them). An existing CA is restricted, or given other
+networks, without its key:
+
+```
+peerlark restrict-ca --ca ca.crt --networks fd00::/64,10.42.0.0/24 --out ca-restricted.crt
+```
+
+Every node needs the new file, in place of the old one: with both in `ca`, the one that allows more
+counts. The certificates stay valid as long as their addresses are in the networks. A reload applies
+the change, and closes tunnels with peers that aren't trusted anymore. Versions of Peerlark from
+before CAs had networks refuse such a file, so update the nodes first.
+
+`ca.crt` isn't signed: like the CA's key in it, the networks are worth as much as the way the file
+came to you. Before trusting a partner's CA, look at them with `peerlark print`, or set them
+yourself with `peerlark restrict-ca`. Pinned certificates (see "Without a CA") aren't restricted: a pin
+is for exactly the addresses the certificate has.
 
 The networks are about addresses only. A CA still gives its nodes any groups it likes, so a rule
 for `groups = ["admins"]` also lets in the partner's nodes with that group: use `cidrs` in rules that
 aren't for them.
 
-An enrolled node has its CAs from the enrollment server, without such restrictions.
+An enrolled node gets its CAs with their networks from the enrollment server, and refuses CAs that
+may sign for more than those it has (see "Networks" in [enrollment.md](enrollment.md)).
 
 ### Without a CA
 

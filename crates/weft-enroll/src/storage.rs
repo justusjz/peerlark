@@ -148,6 +148,9 @@ pub struct Device {
     /// A machine's newest bundle it asked again with, by serial: it has
     /// that one (0: none yet).
     pub confirmed: u64,
+    /// The form of CAs it understands, as its last request said (see
+    /// `message::CA_VERSION`).
+    pub ca_version: u64,
 }
 
 /// What a pending enrollment is for.
@@ -806,6 +809,7 @@ pub fn conformance<S: Storage>(mut open: impl FnMut() -> S) {
                 local_cidrs: vec![],
             }],
             confirmed: 7,
+            ca_version: 1,
         }
     };
     let same = |a: &Device, b: &Device| format!("{a:?}") == format!("{b:?}");

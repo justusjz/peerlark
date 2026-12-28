@@ -41,6 +41,7 @@ use crate::{
         api::{Client, Listener},
         signals::{Signal, Signals},
     },
+    util::prefix::Prefix,
 };
 
 pub const DEFAULT_ADMIN: &str = if cfg!(windows) {
@@ -196,6 +197,8 @@ pub enum AdminRequest {
         #[serde(default)]
         name: Option<String>,
     },
+    /// Restrict the CA to the network's address ranges.
+    RestrictCa,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -216,6 +219,9 @@ pub struct AdminResponse {
     /// How many sessions of the web interface were ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<usize>,
+    /// The networks the CA is restricted to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1263,6 +1269,33 @@ fn serve_admin(listener: &Listener, jobs: &Sender<AdminJob>) {
     }
 }
 
+/// See `settings::restrict_ca`: the devices get the CA like that with their
+/// next bundles.
+fn restrict_ca(
+    server: &mut Server<Users>,
+    url: &str,
+) -> io::Result<std::result::Result<Vec<Prefix>, String>> {
+    let store_error = crate::enroll::store::StoreError::new;
+    let restricted = server.transaction(|_, tx| settings::restrict_ca(tx).map_err(store_error))?;
+    let networks = match restricted {
+        Ok(networks) => networks,
+        Err(e) => return Ok(Err(e)),
+    };
+    let stored = server.transaction(|_, tx| settings::load(tx).map_err(store_error))?;
+    let (mut network, ca, _) = stored.ok_or_else(|| invalid("no configuration"))?;
+    network.url = url.to_owned();
+    if let Err(e) = server.set_settings(network.settings(ca)?)? {
+        return Ok(Err(e));
+    }
+    let list: Vec<String> = networks.iter().map(ToString::to_string).collect();
+    let text = format!(
+        "restricted the CA to the network's addresses: {}",
+        list.join(", ")
+    );
+    server.note(now(), text)?;
+    Ok(Ok(networks))
+}
+
 fn administer(
     server: &mut Server<Users>,
     request: AdminRequest,
@@ -1315,6 +1348,15 @@ fn administer(
         }
         AdminRequest::Login { name } => login(server, url, &name),
         AdminRequest::Logout { name } => logout(server, name.as_deref()),
+        AdminRequest::RestrictCa => match restrict_ca(server, url) {
+            Ok(Ok(networks)) => AdminResponse {
+                ok: true,
+                networks: networks.iter().map(ToString::to_string).collect(),
+                ..AdminResponse::default()
+            },
+            Ok(Err(e)) => AdminResponse::error(e),
+            Err(e) => AdminResponse::error(e.to_string()),
+        },
         AdminRequest::Audit { last } => match server.audit_log(last) {
             Ok(audit) => AdminResponse {
                 ok: true,
@@ -1519,6 +1561,7 @@ mod tests {
             public_key: ca.public_key().clone(),
             name: None,
             not_after: None,
+            networks: None,
         };
         let settings = testing::settings(&anchor);
         let invite = Invite {

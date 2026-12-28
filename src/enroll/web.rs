@@ -81,6 +81,8 @@ pub trait Network {
     ) -> Result<std::result::Result<(), String>>;
     /// The zone of the devices' hostnames, if they have any.
     fn hostname_zone(&self) -> Option<String>;
+    /// Whether a CA is restricted to networks (`TrustAnchor::networks`).
+    fn restricts_cas(&self) -> bool;
     /// Give a device `names` in DNS besides its own (by `who`); Err with
     /// what's wrong.
     fn set_hostnames(
@@ -277,6 +279,10 @@ impl<D: Directory> Network for Server<D> {
 
     fn hostname_zone(&self) -> Option<String> {
         self.settings().hostname_zone.clone()
+    }
+
+    fn restricts_cas(&self) -> bool {
+        self.cas().iter().any(|ca| ca.networks.is_some())
     }
 
     fn set_hostnames(
@@ -1305,13 +1311,19 @@ fn manage(
                         "machine": d.machine,
                         "rules": d.rules.iter().map(RuleSetting::new).collect::<Vec<_>>(),
                         "up_to_date": d.up_to_date,
+                        "knows_ca_networks": d.knows_ca_networks,
                     })
                 })
                 .collect();
             let zone = network.hostname_zone();
             json(
                 200,
-                &serde_json::json!({ "devices": devices, "now": now, "zone": zone }),
+                &serde_json::json!({
+                    "devices": devices,
+                    "now": now,
+                    "zone": zone,
+                    "restricts_cas": network.restricts_cas(),
+                }),
             )
         }
         ("devices/remove", true) => {
@@ -1793,6 +1805,8 @@ mod tests {
         assert_eq!(settings.url, URL);
         assert_eq!(ca.name.as_deref(), Some("net"));
         assert_eq!(settings.dns.zone, "net.internal");
+        // the new CA signs for the network's addresses only
+        assert_eq!(ca.networks, Some(settings.ca_networks().unwrap()));
     }
 
     #[test]

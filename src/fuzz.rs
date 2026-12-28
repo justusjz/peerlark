@@ -454,6 +454,7 @@ fn identities() -> &'static Identities {
                     public_key: ca.public_key().clone(),
                     name: None,
                     not_after: None,
+                    networks: None,
                 }]),
                 suite: Suite::MlKem768X25519,
                 accepted_suites: Suite::ALL.to_vec(),
@@ -1297,6 +1298,7 @@ pub fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         public_key: ids.responder.key.public_key().clone(),
         name: Some("fuzz".into()),
         not_after: Some(NOW + 5),
+        networks: None,
     };
     #[allow(unused_mut)]
     let mut seeds = vec![

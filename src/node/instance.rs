@@ -1432,6 +1432,7 @@ mod tests {
             public_key: ca_key.public_key().clone(),
             name: None,
             not_after: None,
+            networks: None,
         });
         let routes = "mtu = 1280\n[[routes]]\nprefix = \"192.168.1.0/24\"\nvia = \"fd00::1\"\n\
                       [[routes]]\nprefix = \"fd00::/64\"\nvia = \"fd00::1\"\n";
@@ -1483,6 +1484,7 @@ mod tests {
             public_key: ca_key.public_key().clone(),
             name: None,
             not_after: None,
+            networks: None,
         });
         // no host names, so nothing from the system
         let none = SystemInfo::default();

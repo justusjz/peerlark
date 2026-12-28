@@ -304,6 +304,7 @@ mod tests {
                 public_key: ca.public_key().clone(),
                 name: None,
                 not_after: None,
+                networks: None,
             }))
         };
         let both = anchors(&[&ca, &other_ca]);
@@ -322,10 +323,20 @@ mod tests {
             anchors(&[&ca, &other_ca]).with_blocklist(certificates),
             anchors(&[&ca, &other_ca]).with_blocklist(keys),
             // the thief's CA has nothing to say about the address anymore
-            anchors(&[&ca, &other_ca]).with_networks([(
-                other_ca.public_key().fingerprint(),
-                vec!["fd01::/64".parse().unwrap()],
-            )]),
+            TrustAnchors::new([
+                TrustAnchor {
+                    public_key: ca.public_key().clone(),
+                    name: None,
+                    not_after: None,
+                    networks: None,
+                },
+                TrustAnchor {
+                    public_key: other_ca.public_key().clone(),
+                    name: None,
+                    not_after: None,
+                    networks: Some(vec!["fd01::/64".parse().unwrap()]),
+                },
+            ]),
         ] {
             let mut claims = Claims::default();
             claims.claim(&old, &both);

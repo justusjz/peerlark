@@ -19,7 +19,7 @@ use crate::{
     enroll::{
         client::{Client, Enrollment, Error},
         https::{Https, system_roots},
-        message::{self, ErrorCode, Invite, normalize_handback_code, same_origin},
+        message::{self, ErrorCode, Invite, ca_networks, normalize_handback_code, same_origin},
         state,
     },
     node::{
@@ -346,6 +346,13 @@ pub fn enroll(args: EnrollArgs) -> io::Result<()> {
                         tbs.groups.join(", ")
                     },
                 );
+                if let Some(networks) = ca_networks(&network.cas) {
+                    let networks: Vec<_> = networks.iter().map(ToString::to_string).collect();
+                    safe_println!(
+                        "Its peers' addresses can only be in {}: that can't grow either.",
+                        networks.join(", ")
+                    );
+                }
                 let decisions = if invite.machine {
                     safe_println!(
                         "It's a machine: the enrollment server manages its firewall, routes and DNS zones."
@@ -894,6 +901,10 @@ pub fn describe_bundle(text: &str) -> io::Result<String> {
                 n.relays.len(),
                 files::format_time(n.renew_after),
             ));
+            if let Some(networks) = ca_networks(&n.cas) {
+                let networks: Vec<_> = networks.iter().map(ToString::to_string).collect();
+                out.push_str(&format!("  CA networks: {}\n", networks.join(", ")));
+            }
             if !n.routes.is_empty() {
                 let routes: Vec<String> = n
                     .routes

@@ -17,7 +17,7 @@ use super::{
     cbor::{Fields, Value},
     cert::{
         Blocklist, CertError, Certificate, MAX_SEGMENT_NAME, MAX_SEGMENTS, Tbs, TrustAnchor,
-        TrustAnchors,
+        TrustAnchors, decode_ca_networks, encode_ca_networks,
     },
     host::HostAddr,
     prefix::{Prefix, to_mapped},
@@ -36,6 +36,12 @@ pub const MAX_ANSWER: usize = 1024 * 1024;
 /// Largest signed bundle the server issues: an answer around it stays
 /// within `MAX_ANSWER`.
 pub const MAX_BUNDLE: usize = MAX_ANSWER - 1024;
+
+/// The newest form of the bundles' CAs a device understands, which its
+/// requests say: 2 has the networks a CA may sign for
+/// (`TrustAnchor::networks`). Devices from before it say nothing, which is 1:
+/// they'd ignore the networks, so the server leaves them out.
+pub const CA_VERSION: u64 = 2;
 
 /// How far a request's time may be off the server's clock, in seconds.
 pub const MAX_CLOCK_SKEW: u64 = 5 * 60;
@@ -189,6 +195,8 @@ pub struct Request {
     /// request was made since (see `server::Challenges`). Optional, so that
     /// older clients still work; only removals need it.
     pub challenge: Option<Vec<u8>>,
+    /// The device's `CA_VERSION`.
+    pub ca_version: u64,
 }
 
 /// The largest challenge (the server makes them, see `server::Challenges`).
@@ -204,6 +212,7 @@ impl Request {
             key: key.clone(),
             body,
             challenge: None,
+            ca_version: CA_VERSION,
         }
     }
 
@@ -216,6 +225,9 @@ impl Request {
             ("nonce", self.nonce.as_slice().into()),
             ("key", encode_key(&self.key)),
         ];
+        if self.ca_version != 1 {
+            fields.push(("ca_version", self.ca_version.into()));
+        }
         if let Some(challenge) = &self.challenge {
             fields.push(("challenge", challenge.as_slice().into()));
         }
@@ -281,6 +293,7 @@ impl Request {
                 key: decode_key(f.get("key")?)?,
                 body,
                 challenge: optional(&f, "challenge", |v| bounded_bytes(v, MAX_CHALLENGE))?,
+                ca_version: optional(&f, "ca_version", Value::as_uint)?.unwrap_or(1),
             })
         };
         read().ok_or(MessageError::Malformed)
@@ -842,6 +855,9 @@ pub enum BundleError {
     WrongKey,
     /// The certificate's networks aren't the current certificate's.
     OtherNetworks,
+    /// Its CAs may sign for more than the current bundle's (see
+    /// `ca_networks`).
+    WiderCas,
     /// At enrollment: a network that isn't private (see `Networks`).
     PublicNetwork,
     /// When issuing: larger than `MAX_BUNDLE`, or beyond the lists'
@@ -862,7 +878,8 @@ impl From<MessageError> for BundleError {
 /// What a device expects of a bundle (see "Bundles" in
 /// docs/enrollment.md).
 pub struct Expect<'a> {
-    /// The CAs that may have signed it: the current bundle's, or at
+    /// The CAs that may have signed it, and whose networks its own CAs must
+    /// stay within (see `ca_networks`): the current bundle's, or at
     /// enrollment the one the invite names (or, without, the bundle's own).
     pub cas: Signers<'a>,
     pub server: &'a str,
@@ -899,6 +916,27 @@ pub fn networks(tbs: &Tbs) -> Vec<Prefix> {
     networks.sort_by_key(|n| (n.addr(), n.len()));
     networks.dedup();
     networks
+}
+
+/// The networks `cas` may sign for, together; None: any.
+pub fn ca_networks(cas: &[TrustAnchor]) -> Option<Vec<Prefix>> {
+    let mut all = Vec::new();
+    for ca in cas {
+        all.extend_from_slice(ca.networks.as_ref()?);
+    }
+    all.sort_by_key(|n| (n.addr(), n.len()));
+    all.dedup();
+    Some(all)
+}
+
+/// Whether `new` may sign for nothing `current` can't: each of its networks
+/// is within one of theirs.
+fn stays_within(new: &[TrustAnchor], current: &[TrustAnchor]) -> bool {
+    match (ca_networks(new), ca_networks(current)) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some(new), Some(current)) => new.iter().all(|n| current.iter().any(|c| c.covers(*n))),
+    }
 }
 
 /// Whether a network is private: within unique local IPv6 addresses
@@ -1044,6 +1082,11 @@ impl SignedBundle {
             if !expect.keys.contains(&&tbs.public_key) {
                 return Err(BundleError::WrongKey);
             }
+            if let Signers::These(current) = expect.cas
+                && !stays_within(&network.cas, current)
+            {
+                return Err(BundleError::WiderCas);
+            }
             match expect.networks {
                 Networks::Same(current) if networks(tbs) != current => {
                     return Err(BundleError::OtherNetworks);
@@ -1089,6 +1132,9 @@ fn encode_bundle(bundle: &Bundle, issuer: &Fingerprint) -> Vec<u8> {
                 }
                 if let Some(not_after) = ca.not_after {
                     map.push(("not_after", not_after.into()));
+                }
+                if let Some(networks) = &ca.networks {
+                    map.push(("networks", encode_ca_networks(networks)));
                 }
                 Value::map(map)
             });
@@ -1283,6 +1329,7 @@ fn decode_network(f: &Fields) -> Option<Network> {
             .ok()?,
             name: optional(&ca, "name", |v| bounded_text(v, MAX_TEXT))?,
             not_after: optional(&ca, "not_after", Value::as_uint)?,
+            networks: optional(&ca, "networks", decode_ca_networks)?,
         })
     })?;
     if cas.is_empty() || f.get("cas").is_none() {
@@ -1698,6 +1745,7 @@ mod tests {
             public_key: key.public_key().clone(),
             name: Some("test".into()),
             not_after: None,
+            networks: None,
         };
         (key, anchor)
     }
@@ -1845,6 +1893,108 @@ mod tests {
         ])
         .encode();
         assert_eq!(Request::verify(&forged), Err(MessageError::BadSignature));
+    }
+
+    /// The first devices to know restricted CAs say so; those before say
+    /// nothing.
+    #[test]
+    fn requests_say_which_cas_the_device_knows() {
+        let key = SigningKey::generate();
+        let mut request = Request::new(SERVER, 1, key.public_key(), Body::Reauth);
+        assert_eq!(request.ca_version, 2);
+        assert_eq!(Request::verify(&request.sign(&key, None)).unwrap(), request);
+        request.ca_version = 1;
+        let encoded = request.encode();
+        assert!(!encoded.windows(10).any(|w| w == b"ca_version"));
+        assert_eq!(Request::decode(&encoded).unwrap(), request);
+    }
+
+    /// A bundle's CAs may sign for less than the current one's, not for
+    /// more: neither the same CA nor one added.
+    #[test]
+    fn cas_dont_get_more_networks() {
+        let (ca_key, anchor) = ca();
+        let (_, other) = ca();
+        let key = SigningKey::generate();
+        let restricted = |ca: &TrustAnchor, networks: &[&str]| TrustAnchor {
+            networks: Some(networks.iter().map(|n| n.parse().unwrap()).collect()),
+            ..ca.clone()
+        };
+        let issue = |cas: &[TrustAnchor]| {
+            let mut bundle = bundle(&ca_key, &anchor, key.public_key(), 5);
+            bundle.network.as_mut().unwrap().cas = cas.to_vec();
+            let issued = SignedBundle::issue(bundle, &ca_key).unwrap();
+            // as it was, restrictions included
+            assert_eq!(issued.bundle().network.as_ref().unwrap().cas, cas);
+            issued
+        };
+        let two = ["fd00::/64", "10.42.0.0/24"];
+        let one = ["fd00::/64"];
+        let keys = [key.public_key()];
+        for (current, new, accepted) in [
+            // not restricted so far: everything goes
+            (vec![anchor.clone()], vec![anchor.clone()], true),
+            (vec![anchor.clone()], vec![restricted(&anchor, &two)], true),
+            (
+                vec![anchor.clone()],
+                vec![anchor.clone(), other.clone()],
+                true,
+            ),
+            // the same, less, or split among CAs (e.g. while replacing one)
+            (
+                vec![restricted(&anchor, &two)],
+                vec![restricted(&anchor, &two)],
+                true,
+            ),
+            (
+                vec![restricted(&anchor, &two)],
+                vec![restricted(&anchor, &one)],
+                true,
+            ),
+            (
+                vec![restricted(&anchor, &two)],
+                vec![restricted(&anchor, &two), restricted(&other, &two)],
+                true,
+            ),
+            // more, no restriction, or another CA for more
+            (
+                vec![restricted(&anchor, &one)],
+                vec![restricted(&anchor, &two)],
+                false,
+            ),
+            (
+                vec![restricted(&anchor, &one)],
+                vec![restricted(&anchor, &["fd00::/63"])],
+                false,
+            ),
+            (vec![restricted(&anchor, &one)], vec![anchor.clone()], false),
+            (
+                vec![restricted(&anchor, &one)],
+                vec![restricted(&anchor, &one), other.clone()],
+                false,
+            ),
+            (
+                vec![restricted(&anchor, &one)],
+                vec![
+                    restricted(&anchor, &one),
+                    restricted(&other, &["fd01::/64"]),
+                ],
+                false,
+            ),
+        ] {
+            let expected = match accepted {
+                true => Ok(()),
+                false => Err(BundleError::WiderCas),
+            };
+            let checked = issue(&new).check(&expect(&current, &keys));
+            assert_eq!(checked, expected, "{current:?} {new:?}");
+        }
+        // the device's own certificate has to be in them, too
+        let elsewhere = [restricted(&anchor, &["fd01::/64"])];
+        assert_eq!(
+            issue(&elsewhere).check(&expect(std::slice::from_ref(&anchor), &keys)),
+            Err(BundleError::Certificate(CertError::OutsideNetworks))
+        );
     }
 
     #[test]

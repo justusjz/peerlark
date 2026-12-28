@@ -237,6 +237,14 @@ enum ServerCommand {
         #[arg(long)]
         all: bool,
     },
+    /// Restrict the CA to the network's address ranges, for a network from
+    /// before new ones were from the start: devices then refuse its
+    /// certificates for other addresses. Not to be undone: devices take a CA
+    /// that may sign for more only when they enroll again
+    RestrictCa {
+        #[command(flatten)]
+        server: AdminArgs,
+    },
     /// Print the audit log's last entries
     Audit {
         #[command(flatten)]
@@ -360,6 +368,11 @@ pub fn main() -> io::Result<()> {
         } => {
             let response = reference::admin(&server.admin()?, &AdminRequest::Logout { name })?;
             safe_println!("ended {} sessions", response.ended.unwrap_or_default());
+            Ok(())
+        }
+        ServerCommand::RestrictCa { server } => {
+            let response = reference::admin(&server.admin()?, &AdminRequest::RestrictCa)?;
+            safe_println!("the CA now signs only for {}", response.networks.join(", "));
             Ok(())
         }
         ServerCommand::Audit { server, last } => {

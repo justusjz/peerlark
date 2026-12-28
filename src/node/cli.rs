@@ -16,9 +16,9 @@ use clap::{Args, Parser, Subcommand};
 use crate::{
     controlplane::{
         cert::{
-            Certificate, MAX_ADDRESSES, MAX_CERTIFICATE_LEN, MAX_HOSTNAME, MAX_HOSTNAMES,
-            MAX_SEGMENT_NAME, MAX_SEGMENTS, NEVER, Tbs, TrustAnchor, valid_addresses,
-            valid_hostnames, valid_segments,
+            Certificate, MAX_ADDRESSES, MAX_CA_NETWORKS, MAX_CERTIFICATE_LEN, MAX_HOSTNAME,
+            MAX_HOSTNAMES, MAX_SEGMENT_NAME, MAX_SEGMENTS, NEVER, Tbs, TrustAnchor,
+            valid_addresses, valid_ca_networks, valid_hostnames, valid_segments,
         },
         psk::Psk,
         sign::{self, PublicKey, SigningKey},
@@ -186,6 +186,11 @@ enum Command {
         algorithm: u16,
         #[arg(long, default_value = "ca")]
         out: PathBuf,
+        /// Networks the CA may sign for, comma-separated, e.g.
+        /// fd00::/64,10.42.0.0/24: nodes refuse its certificates with other
+        /// addresses. Without them, it may sign for any
+        #[arg(long, value_delimiter = ',')]
+        networks: Vec<Prefix>,
         /// Read the passphrase for the key from this file (first line)
         /// instead of the terminal
         #[arg(long, conflicts_with = "unencrypted")]
@@ -194,6 +199,17 @@ enum Command {
         /// valuable secret)
         #[arg(long)]
         unencrypted: bool,
+    },
+    /// Restrict an existing CA to networks (as with `ca --networks`), or to
+    /// others than before: writes OUT, for the nodes' `ca` setting. The CA's
+    /// key stays the same, and isn't needed
+    RestrictCa {
+        #[arg(long)]
+        ca: PathBuf,
+        #[arg(long, value_delimiter = ',', required = true)]
+        networks: Vec<Prefix>,
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Encrypt an existing unencrypted CA key: writes OUT, and leaves the old
     /// file for you to delete
@@ -527,6 +543,32 @@ fn algorithm_name(algorithm: u16) -> String {
     sign::algorithm_name(algorithm).map_or_else(|| algorithm.to_string(), String::from)
 }
 
+fn check_ca_networks(networks: Vec<Prefix>) -> io::Result<Vec<Prefix>> {
+    let error = |e: String| io::Error::new(io::ErrorKind::InvalidInput, e);
+    if let Some(n) = networks.iter().find(|n| n.network() != **n) {
+        return Err(error(format!(
+            "{n} isn't a network (host bits are set): did you mean {}?",
+            n.network()
+        )));
+    }
+    match valid_ca_networks(&networks) {
+        true => Ok(networks),
+        false => Err(error(format!(
+            "a CA has at most {MAX_CA_NETWORKS} networks"
+        ))),
+    }
+}
+
+fn list(networks: &[Prefix]) -> String {
+    let networks: Vec<String> = networks.iter().map(Prefix::to_string).collect();
+    networks.join(", ")
+}
+
+/// For people: the networks `ca` may sign for.
+fn ca_networks(ca: &TrustAnchor) -> String {
+    ca.networks.as_deref().map_or("any".into(), list)
+}
+
 /// Load a CA key: encrypted (asking for the passphrase), or unencrypted
 /// with a warning.
 pub fn load_ca_key(path: &Path, passphrase_file: Option<&Path>) -> io::Result<SigningKey> {
@@ -576,9 +618,14 @@ pub fn main() -> io::Result<()> {
             valid_for,
             algorithm,
             out,
+            networks,
             passphrase_file,
             unencrypted,
         } => {
+            let networks = match networks.is_empty() {
+                true => None,
+                false => Some(check_ca_networks(networks)?),
+            };
             protect_memory()?;
             let passphrase = if unencrypted {
                 None
@@ -590,6 +637,7 @@ pub fn main() -> io::Result<()> {
                 public_key: key.public_key().clone(),
                 name: Some(name),
                 not_after: valid_for.map(|d| now().saturating_add(d)),
+                networks,
             };
             let key_path = with_extension(&out, "key");
             let crt_path = with_extension(&out, "crt");
@@ -606,6 +654,19 @@ pub fn main() -> io::Result<()> {
             files::write_new(&crt_path, &files::encode_ca(&anchor), false)?;
             safe_println!("wrote {} and {}", key_path.display(), crt_path.display());
             safe_println!("fingerprint: {}", hex(&anchor.public_key.fingerprint()));
+            Ok(())
+        }
+        Command::RestrictCa { ca, networks, out } => {
+            let mut anchor = files::decode_ca(&files::read(&ca)?)?;
+            let networks = check_ca_networks(networks)?;
+            safe_println!(
+                "networks: {} (before: {})",
+                list(&networks),
+                ca_networks(&anchor)
+            );
+            anchor.networks = Some(networks);
+            files::write_new(&out, &files::encode_ca(&anchor), false)?;
+            safe_println!("wrote {}", out.display());
             Ok(())
         }
         Command::Keygen { algorithm, out } => {
@@ -723,6 +784,7 @@ pub fn main() -> io::Result<()> {
                 if let Some(t) = ca.not_after {
                     safe_println!("  not after:   {}", files::format_time(t));
                 }
+                safe_println!("  networks:    {}", ca_networks(&ca));
                 safe_println!(
                     "  algorithm:   {}",
                     algorithm_name(ca.public_key.algorithm())

@@ -164,6 +164,7 @@ fn import_server(tx: &Tx, bytes: &[u8]) -> io::Result<(usize, usize)> {
                 machine: false,
                 rules: Vec::new(),
                 confirmed: 0,
+                ca_version: 1,
             },
         ))
     };

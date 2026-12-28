@@ -23,10 +23,10 @@ use super::{
     },
     log_limit::limited,
     message::{
-        Answer, Blocked, BlockedEntry, Body, Bundle, ErrorCode, Invite, MAX_ADDRESSES, MAX_BLOCKED,
-        MAX_BUNDLE, MAX_CAS, MAX_CLOCK_SKEW, MAX_ENDPOINTS, MAX_GATEWAYS, MAX_HOSTS, MAX_ROUTES,
-        MAX_RULES, Machine, Network, Notice, Proto, Request, Route, Rule, SignedBundle, hex,
-        new_handback_code,
+        Answer, Blocked, BlockedEntry, Body, Bundle, CA_VERSION, ErrorCode, Invite, MAX_ADDRESSES,
+        MAX_BLOCKED, MAX_BUNDLE, MAX_CAS, MAX_CLOCK_SKEW, MAX_ENDPOINTS, MAX_GATEWAYS, MAX_HOSTS,
+        MAX_ROUTES, MAX_RULES, Machine, Network, Notice, Proto, Request, Route, Rule, SignedBundle,
+        hex, new_handback_code,
     },
     prefix::{Prefix, to_mapped},
     segments::{self, Segment},
@@ -451,6 +451,9 @@ pub struct DeviceSummary {
     /// For a machine: it has everything the server configured (it asked
     /// again with the newest bundle).
     pub up_to_date: bool,
+    /// It knows CAs restricted to networks (`TrustAnchor::networks`), and
+    /// so holds them to that.
+    pub knows_ca_networks: bool,
 }
 
 pub struct Server<D, S> {
@@ -1130,6 +1133,7 @@ where
                         && d.bundle
                             .as_ref()
                             .is_some_and(|b| b.bundle().serial == d.confirmed),
+                    knows_ca_networks: d.ca_version >= 2,
                     machine: d.machine,
                     rules: d.rules,
                     not_after: d.certificate.tbs().not_after,
@@ -1173,6 +1177,7 @@ where
                 DeviceKind {
                     managed: true,
                     machine: false,
+                    ca_version: CA_VERSION,
                 },
                 now,
             )?
@@ -1466,6 +1471,7 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
                 DeviceKind {
                     managed: false,
                     machine,
+                    ca_version: request.ca_version,
                 },
                 ctx.now,
             )?;
@@ -1658,7 +1664,11 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
                     groups,
                     None,
                     pending.key,
-                    DeviceKind::default(),
+                    DeviceKind {
+                        managed: false,
+                        machine: false,
+                        ca_version: request.ca_version,
+                    },
                     ctx.now,
                 )?
                 else {
@@ -1728,7 +1738,7 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
             None => return Ok(Err(Answer::error(ErrorCode::Unknown))),
             Some(KeyUse::Current(id) | KeyUse::Replaced(id)) => id,
         };
-        let device = match self.key_device.take() {
+        let mut device = match self.key_device.take() {
             Some(device) => device,
             None => self.device(&id)?,
         };
@@ -1743,6 +1753,13 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
                 "a request with a key of the server's own node: refused"
             );
             return Ok(Err(Answer::error(ErrorCode::Denied)));
+        }
+        // it was updated (or went back to an older version): the CAs in the
+        // form it knows now
+        let ca_version = request.ca_version.min(CA_VERSION);
+        if device.ca_version != ca_version && !device.removed {
+            device.ca_version = ca_version;
+            device.dirty = true;
         }
         match key_use.unwrap() {
             KeyUse::Current(id) if device.removed => Ok(Err(self.removed(id, device, ctx)?)),
@@ -2222,7 +2239,11 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         kind: DeviceKind,
         now: u64,
     ) -> Result<Option<DeviceId>> {
-        let DeviceKind { managed, machine } = kind;
+        let DeviceKind {
+            managed,
+            machine,
+            ca_version,
+        } = kind;
         // its own name, unless another device has it by now
         let mut hostnames = Vec::new();
         if self.settings.hostname_zone.is_some() {
@@ -2313,6 +2334,7 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
             machine,
             rules: Vec::new(),
             confirmed: 0,
+            ca_version: ca_version.min(CA_VERSION),
         };
         // the device first: its keys refer to it
         self.tx.put_device(&id, &device)?;
@@ -2522,7 +2544,7 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         let serial = device.bundle.as_ref().map_or(1, |b| b.bundle().serial + 1);
         let network = (!device.removed).then(|| Network {
             certificate: device.certificate.clone(),
-            cas: self.settings.cas.clone(),
+            cas: self.cas_for(&device),
             blocked,
             lighthouses,
             relays,
@@ -2584,6 +2606,16 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         device.dirty = false;
         self.tx.put_device(&id, &device)?;
         Ok(Some(bundle))
+    }
+
+    /// The CAs, as far as `device` understands them: an older version
+    /// would ignore the networks, so they're left out.
+    fn cas_for(&self, device: &Device) -> Vec<TrustAnchor> {
+        let mut cas = self.settings.cas.clone();
+        if device.ca_version < 2 {
+            cas.iter_mut().for_each(|ca| ca.networks = None);
+        }
+        cas
     }
 
     /// The segments `device` gets: those it's in, if they're defined and
@@ -2759,10 +2791,11 @@ pub fn code_key(code: &str) -> String {
 }
 
 /// What kind of device `Op::create_device` makes.
-#[derive(Clone, Copy, Default)]
 struct DeviceKind {
     managed: bool,
     machine: bool,
+    /// See `Device::ca_version`.
+    ca_version: u64,
 }
 
 /// The firewall rules that make `gateway` (None: the managed nodes) serve
@@ -2947,6 +2980,7 @@ pub mod testing {
             public_key: ca.public_key().clone(),
             name: Some("net".into()),
             not_after: None,
+            networks: None,
         };
         (
             Server::new(settings(&anchor), ca, Fake(true), storage).unwrap(),
@@ -5425,6 +5459,46 @@ mod tests {
         let mut settings = a.settings().clone();
         settings.cas.clear();
         assert!(a.set_settings(settings).unwrap().is_err());
+    }
+
+    /// Devices get a CA's networks once they say that they know them: after
+    /// an update, with the next request.
+    #[test]
+    fn ca_networks_for_devices_that_know_them() {
+        let (mut server, _) = server();
+        let mut settings = server.settings().clone();
+        let networks: Vec<Prefix> = settings.networks.iter().map(|r| r.network).collect();
+        settings.cas[0].networks = Some(networks.clone());
+        server.set_settings(settings).unwrap().unwrap();
+        let key = SigningKey::generate();
+        let networks_of = |bundle: &[u8]| {
+            let bundle = SignedBundle::decode(bundle).unwrap();
+            let bundle = bundle.bundle();
+            let network = bundle.network.as_ref().unwrap();
+            (bundle.serial, network.cas[0].networks.clone())
+        };
+        // one that enrolls and knows them
+        let first = enroll(&mut server, &key, "alice");
+        assert_eq!(networks_of(first.as_bytes()), (1, Some(networks.clone())));
+        let mut poll = |ca_version: u64, serial: u64, t: u64| {
+            let mut request = Request::new(URL, t, key.public_key(), Body::Config { serial });
+            request.ca_version = ca_version;
+            let answer = server.handle(&request.sign(&key, None), &ctx(t));
+            let knows = server.devices().unwrap()[0].knows_ca_networks;
+            let bundle = match Answer::decode(&answer).unwrap() {
+                Answer::Ok { bundle } => Some(networks_of(&bundle)),
+                Answer::Unchanged => None,
+                answer => panic!("{answer:?}"),
+            };
+            (bundle, knows)
+        };
+        assert_eq!(poll(2, 1, 110), (None, true));
+        // back to an older version: it gets the CA without, once
+        assert_eq!(poll(1, 1, 120), (Some((2, None)), false));
+        assert_eq!(poll(1, 2, 130), (None, false));
+        // updated again; one that knows even more gets the newest there is
+        assert_eq!(poll(2, 2, 140), (Some((3, Some(networks))), true));
+        assert_eq!(poll(3, 3, 150), (None, true));
     }
 
     #[test]

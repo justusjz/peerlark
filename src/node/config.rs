@@ -72,9 +72,9 @@ pub struct Config {
     /// bundle's firewall rules are among `inbound`.
     #[serde(skip)]
     pub machine: bool,
-    /// Trusted CAs, and what for.
+    /// Trusted CAs.
     #[serde(default)]
-    pub ca: Vec<Ca>,
+    pub ca: Vec<Source>,
     /// IDs of certificates trusted without a CA (pinned), signed or not.
     #[serde(default, deserialize_with = "hashes")]
     pub trusted: Vec<[u8; 32]>,
@@ -291,78 +291,6 @@ impl<'de> Deserialize<'de> for Source {
             Ok(Source::File(PathBuf::from(text.as_str())))
         }
     }
-}
-
-/// A trusted CA (`ca`): a file name or its text, or a table that also says
-/// for which addresses it may sign.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Ca {
-    pub source: Source,
-    /// Certificates with an address outside these aren't trusted; `None`:
-    /// it may sign for any.
-    pub networks: Option<Vec<Prefix>>,
-}
-
-impl From<Source> for Ca {
-    fn from(source: Source) -> Ca {
-        Ca {
-            source,
-            networks: None,
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Ca {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Table {
-            file: Source,
-            #[serde(default)]
-            networks: Option<Vec<String>>,
-        }
-        // by hand rather than as an untagged enum, whose errors don't say
-        // what's wrong
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = Ca;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a CA's file or text, or a table with file and networks")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Ca, E> {
-                Source::deserialize(serde::de::value::StrDeserializer::new(text)).map(Ca::from)
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Ca, A::Error> {
-                use serde::de::{Error, value::MapAccessDeserializer};
-                let table = Table::deserialize(MapAccessDeserializer::new(map))?;
-                let networks = table.networks.map(|networks| {
-                    if networks.is_empty() {
-                        return Err("a CA's networks are empty: it couldn't sign for anyone".into());
-                    }
-                    networks.iter().map(|n| network(n.parse()?)).collect()
-                });
-                Ok(Ca {
-                    source: table.file,
-                    networks: networks.transpose().map_err(A::Error::custom::<String>)?,
-                })
-            }
-        }
-        d.deserialize_any(Visitor)
-    }
-}
-
-/// `prefix`, unless it has host bits.
-fn network(prefix: Prefix) -> Result<Prefix, String> {
-    if prefix.network() != prefix {
-        return Err(format!(
-            "{prefix} isn't a network (host bits are set): did you mean {}?",
-            prefix.network()
-        ));
-    }
-    Ok(prefix)
 }
 
 /// An enrolled device's files (see `enroll::state`): the bundle, the key,
@@ -1037,7 +965,12 @@ impl Config {
         }
         // the kernel only takes routes to networks
         for prefix in self.routes.iter().map(|r| r.prefix) {
-            network(prefix)?;
+            if prefix.network() != prefix {
+                return Err(format!(
+                    "{prefix} isn't a network (host bits are set): did you mean {}?",
+                    prefix.network()
+                ));
+            }
         }
         for entry in &self.blocked {
             match (&entry.certificate, &entry.key) {
@@ -1192,7 +1125,7 @@ impl Config {
         self.certificate
             .iter()
             .chain(&self.key)
-            .chain(self.ca.iter().map(|ca| &ca.source))
+            .chain(&self.ca)
             .chain(&self.psk)
             .chain(&self.accepted_psks)
     }
@@ -1245,7 +1178,7 @@ impl Config {
             .certificate
             .iter_mut()
             .chain(&mut self.key)
-            .chain(self.ca.iter_mut().map(|ca| &mut ca.source))
+            .chain(&mut self.ca)
             .chain(&mut self.psk)
             .chain(&mut self.accepted_psks);
         for source in sources {
@@ -1275,7 +1208,7 @@ impl Config {
             .certificate
             .iter_mut()
             .chain(&mut self.key)
-            .chain(self.ca.iter_mut().map(|ca| &mut ca.source))
+            .chain(&mut self.ca)
             .chain(&mut self.psk)
             .chain(&mut self.accepted_psks);
         for source in sources {
@@ -1335,7 +1268,7 @@ impl Config {
         self.ca = network
             .cas
             .iter()
-            .map(|ca| Source::Inline(Zeroizing::new(crate::node::files::encode_ca(ca))).into())
+            .map(|ca| Source::Inline(Zeroizing::new(crate::node::files::encode_ca(ca))))
             .collect();
         self.blocked = network
             .blocked
@@ -2018,10 +1951,7 @@ groups = ["databases"]
     fn parses_the_documented_example() {
         let c = Config::parse(EXAMPLE).unwrap();
         assert_eq!(c.listen, "[::]:4242".parse().unwrap());
-        assert_eq!(
-            c.ca,
-            [Source::File(PathBuf::from("/etc/weft/ca.crt")).into()]
-        );
+        assert_eq!(c.ca, [Source::File(PathBuf::from("/etc/weft/ca.crt"))]);
         assert_eq!(c.threads, 4);
         assert_eq!(c.log_level, log::LevelFilter::Debug);
         assert_eq!(
@@ -2343,46 +2273,6 @@ ca = ["ca.crt"]
         for name in ["", "-weft", "a/b", "a\\\\b", "a\\nb"] {
             let e = parse(&format!("tun_name = \"{name}\"")).unwrap_err();
             assert!(e.contains("is not a device's name"), "{e}");
-        }
-    }
-
-    #[test]
-    fn cas_may_have_networks() {
-        let parse = |ca: &str| {
-            Config::parse(&format!(
-                "listen = \"[::]:4242\"\ncertificate = \"a.crt\"\nkey = \"a.key\"\nca = [{ca}]\n"
-            ))
-        };
-        let c = parse(
-            "\"a.crt\", { file = \"b.crt\" }, \
-             { file = \"c.crt\", networks = [\"fd01::/64\", \"10.2.0.0/16\"] }",
-        )
-        .unwrap();
-        let file = |name: &str| Source::File(name.into());
-        assert_eq!(c.ca[..2], [file("a.crt").into(), file("b.crt").into()]);
-        let networks = ["fd01::/64", "10.2.0.0/16"].map(|n| n.parse().unwrap());
-        assert_eq!(c.ca[2].source, file("c.crt"));
-        assert_eq!(c.ca[2].networks.as_deref(), Some(&networks[..]));
-        // the errors say what's wrong
-        for (ca, error) in [
-            ("{ file = \"a.crt\", networks = [] }", "networks are empty"),
-            (
-                "{ file = \"a.crt\", networks = [\"fd01::1/64\"] }",
-                "did you mean fd01::/64",
-            ),
-            (
-                "{ file = \"a.crt\", networks = [\"fd01::\"] }",
-                "invalid IP prefix",
-            ),
-            (
-                "{ file = \"a.crt\", network = [\"fd01::/64\"] }",
-                "unknown field",
-            ),
-            ("{ networks = [\"fd01::/64\"] }", "missing field `file`"),
-            ("7", "a CA's file or text"),
-        ] {
-            let e = parse(ca).unwrap_err();
-            assert!(e.contains(error), "{ca}: {e}");
         }
     }
 
@@ -3119,9 +3009,9 @@ forward = ["[ff02::fb]:5353"]
         .unwrap();
         assert_eq!(c.certificate.as_ref().unwrap().read().unwrap(), pem);
         assert_eq!(c.key, Some(Source::File("a.key".into())));
-        assert_eq!(c.ca[0].source, Source::File("ca.crt".into()));
-        assert!(c.ca[1].source.path().is_none());
-        assert_eq!(c.ca[1].source.describe("CA"), "inline CA");
+        assert_eq!(c.ca[0], Source::File("ca.crt".into()));
+        assert!(c.ca[1].path().is_none());
+        assert_eq!(c.ca[1].describe("CA"), "inline CA");
         // an inline certificate or CA isn't a secret
         assert!(!c.has_inline_secrets());
         let c = Config::parse(&format!(
@@ -3156,7 +3046,7 @@ forward = ["[ff02::fb]:5353"]
             c.key.as_ref().unwrap().read_secret().unwrap().as_str(),
             "text of a.key"
         );
-        assert_eq!(c.ca[1].source.read().unwrap(), pem);
+        assert_eq!(c.ca[1].read().unwrap(), pem);
         // still files for messages, the sandbox's checks and reloads, and
         // not secrets in the configuration
         assert_eq!(c.key.as_ref().unwrap().path(), Some(Path::new("a.key")));
@@ -3165,7 +3055,7 @@ forward = ["[ff02::fb]:5353"]
         assert!(!format!("{c:?}").contains("text of"));
         c.forget_files();
         assert_eq!(c.key, Some(Source::File("a.key".into())));
-        assert_eq!(c.ca[1].source.read().unwrap(), pem);
+        assert_eq!(c.ca[1].read().unwrap(), pem);
         // a file that can't be read fails it
         let mut c = Config::parse(
             "listen = \"[::]:4242\"\ncertificate = \"a.crt\"\nkey = \"a.key\"\nca = [\"ca.crt\"]\n",

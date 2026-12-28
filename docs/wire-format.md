@@ -722,10 +722,13 @@ not contain anything confidential; hidden handshakes only keep them from being c
 everyone who sees the traffic.
 
 CAs are not certificates: a CA is a trust anchor, configured locally on every peer, consisting of
-a signature algorithm, a public key, and optionally a name and an expiry time for planned
-rotation. Several CAs can be trusted at the same time. A peer may restrict a CA to networks: it then
-only accepts the CA's certificates if all their addresses are in them. That's the peer's own
-decision, like which CAs it trusts, and nothing about it goes over the wire.
+a signature algorithm, a public key, and optionally a name, an expiry time for planned rotation,
+and the networks it may sign for: peers then only accept its certificates if all their addresses are
+in them. Several CAs can be trusted at the same time. Nothing about CAs goes over the wire between
+peers, so two peers that have different networks for the same CA each follow their own. As a field
+that restricts, the networks aren't something to ignore: a CA file with a field a version doesn't
+know is refused, and enrolled devices say which form of CAs they know (see "Bundles" in
+[enrollment.md](enrollment.md)).
 
 There are no certificate chains (intermediate CAs), and there won't be: with post-quantum
 signatures, every certificate in a chain adds kilobytes to every handshake (an SLH-DSA-128s
@@ -834,7 +837,7 @@ Short-lived certificates keep both windows short.
 
 So the order is up to the CA's clock: a certificate with an `issued_at` in the future would win
 every collision until it expires, and with several trusted CAs, a newer certificate of either takes
-an address from the other's nodes, unless each CA is restricted to networks of its own (see
+an address from the other's nodes, unless the CAs are restricted to different networks (see
 Certificates).
 
 Pinned certificates win every collision with ones that aren't pinned, whatever their `issued_at`:

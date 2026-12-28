@@ -19,7 +19,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::{
     cbor::{Fields, Value},
-    cert::{Certificate, TrustAnchor},
+    cert::{Certificate, TrustAnchor, decode_ca_networks, encode_ca_networks},
     sign::{PublicKey, SigningKey},
 };
 
@@ -365,12 +365,19 @@ pub fn encode_ca(anchor: &TrustAnchor) -> String {
             .unwrap()
             .push(("not_after".into(), not_after.into()));
     }
+    // and without networks: versions from before them (which refuse files
+    // with a field they don't know) can still read the file then
+    if let Some(networks) = &anchor.networks {
+        file.as_map_mut()
+            .unwrap()
+            .push(("networks".into(), encode_ca_networks(networks)));
+    }
     encode_pem(LABEL_CA, &file.encode()).to_string()
 }
 
 pub fn decode_ca(text: &str) -> io::Result<TrustAnchor> {
     let bytes = decode_pem(LABEL_CA, text)?;
-    let known = ["algorithm", "key", "name", "not_after"];
+    let known = ["algorithm", "key", "name", "not_after", "networks"];
     let value = parse(&bytes, &known, "CA")?;
     let f = fields(&value);
     let read = || {
@@ -379,20 +386,26 @@ pub fn decode_ca(text: &str) -> io::Result<TrustAnchor> {
             None | Some(Value::Null) => None,
             Some(v) => Some(v.as_uint()?),
         };
+        let networks = match f.get("networks") {
+            None => None,
+            Some(v) => Some(decode_ca_networks(v)?),
+        };
         Some((
             f.get("algorithm")?.as_uint()?,
             f.get("key")?.as_bytes()?,
             f.get("name")?.as_text()?,
             not_after,
+            networks,
         ))
     };
-    let (algorithm, key, name, not_after) = read().ok_or_else(|| malformed("CA"))?;
+    let (algorithm, key, name, not_after, networks) = read().ok_or_else(|| malformed("CA"))?;
     let public_key = PublicKey::new(algorithm, key.to_vec())
         .map_err(|e| invalid(format!("invalid CA key: {e:?}")))?;
     Ok(TrustAnchor {
         public_key,
         name: Some(name.to_owned()).filter(|n| !n.is_empty()),
         not_after,
+        networks,
     })
 }
 
@@ -530,11 +543,29 @@ mod tests {
             public_key: ca_key.public_key().clone(),
             name: Some("Test CA".into()),
             not_after: Some(2_000_000_000),
+            networks: None,
         };
         let ca = decode_ca(&encode_ca(&anchor)).unwrap();
         assert_eq!(ca.public_key, anchor.public_key);
         assert_eq!(ca.name.as_deref(), Some("Test CA"));
         assert_eq!(ca.not_after, Some(2_000_000_000));
+        assert_eq!(ca.networks, None);
+        // restricted to networks: files without any don't mention them, for
+        // older versions
+        let plain = decode_pem(LABEL_CA, &encode_ca(&anchor)).unwrap();
+        assert!(!plain.windows(8).any(|w| w == b"networks"));
+        let restricted = |networks: &[&str]| {
+            let networks = networks.iter().map(|n| n.parse().unwrap()).collect();
+            TrustAnchor {
+                networks: Some(networks),
+                ..anchor.clone()
+            }
+        };
+        let ca = restricted(&["fd00::/64", "10.42.0.0/24"]);
+        assert_eq!(decode_ca(&encode_ca(&ca)).unwrap(), ca);
+        // none at all, or host bits: never written
+        assert!(decode_ca(&encode_ca(&restricted(&[]))).is_err());
+        assert!(decode_ca(&encode_ca(&restricted(&["fd00::1/64"]))).is_err());
 
         // the node's key stays on the node; only its public key travels
         let host = SigningKey::generate();

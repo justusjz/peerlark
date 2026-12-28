@@ -43,6 +43,7 @@ fn anchor(ca: &SigningKey) -> TrustAnchor {
         public_key: ca.public_key().clone(),
         name: None,
         not_after: None,
+        networks: None,
     }
 }
 

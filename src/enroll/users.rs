@@ -301,6 +301,7 @@ mod tests {
                 machine: false,
                 rules: Vec::new(),
                 confirmed: 0,
+                ca_version: 1,
             },
         )
         .unwrap();

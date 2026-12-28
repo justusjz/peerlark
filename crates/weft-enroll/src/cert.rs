@@ -199,7 +199,7 @@ pub enum CertError {
     /// The certificate or its key is on the blocklist.
     Blocked,
     /// The CA may not sign for one of the addresses (see
-    /// `TrustAnchors::with_networks`).
+    /// `TrustAnchor::networks`).
     OutsideNetworks,
 }
 
@@ -482,11 +482,13 @@ impl Certificate {
         let Some(issuer) = &self.issuer else {
             return Err(CertError::NotPinned);
         };
-        let candidates = anchors.find(issuer, now);
+        let mut candidates = anchors.find(issuer, now);
         if candidates.is_empty() {
             return Err(CertError::UnknownIssuer);
         }
-        if !anchors.may_sign_for(issuer, self.tbs.ips()) {
+        let addresses: Vec<IpAddr> = self.tbs.ips().collect();
+        candidates.retain(|ca| may_sign_for(ca, &addresses));
+        if candidates.is_empty() {
             return Err(CertError::OutsideNetworks);
         }
         // several CAs could share a fingerprint; any of them may vouch
@@ -561,6 +563,46 @@ pub struct TrustAnchor {
     pub name: Option<String>,
     /// Unix seconds; after this, certificates of this CA are rejected.
     pub not_after: Option<u64>,
+    /// The networks it may sign for (`valid_ca_networks`): a certificate
+    /// with an address elsewhere isn't valid. None: any address.
+    pub networks: Option<Vec<Prefix>>,
+}
+
+/// The networks of a CA at most.
+pub const MAX_CA_NETWORKS: usize = 64;
+
+/// Whether `networks` can be a CA's (`TrustAnchor::networks`): at least one,
+/// without host bits.
+pub fn valid_ca_networks(networks: &[Prefix]) -> bool {
+    !networks.is_empty()
+        && networks.len() <= MAX_CA_NETWORKS
+        && networks.iter().all(|n| n.network() == *n)
+}
+
+fn may_sign_for(ca: &TrustAnchor, addresses: &[IpAddr]) -> bool {
+    ca.networks.as_ref().is_none_or(|networks| {
+        addresses
+            .iter()
+            .all(|a| networks.iter().any(|n| n.contains(*a)))
+    })
+}
+
+/// A CA's networks in files and bundles: prefixes in the wire form.
+pub fn encode_ca_networks(networks: &[Prefix]) -> Value<'static> {
+    Value::Array(
+        networks
+            .iter()
+            .map(|n| n.to_wire().to_vec().into())
+            .collect(),
+    )
+}
+
+pub fn decode_ca_networks(value: &Value) -> Option<Vec<Prefix>> {
+    let networks = bounded(value, MAX_CA_NETWORKS)?
+        .iter()
+        .map(|n| Prefix::from_wire(n.as_bytes()?))
+        .collect::<Option<Vec<_>>>()?;
+    valid_ca_networks(&networks).then_some(networks)
 }
 
 /// Certificates and keys that are not trusted, even if a CA signed them.
@@ -589,8 +631,6 @@ pub struct TrustAnchors {
     /// IDs (`Certificate::id`) of certificates trusted without a CA.
     pinned: HashSet<Fingerprint>,
     blocked: Blocklist,
-    /// The networks some CAs (by fingerprint) are restricted to.
-    networks: HashMap<Fingerprint, Vec<Prefix>>,
 }
 
 impl TrustAnchors {
@@ -606,7 +646,6 @@ impl TrustAnchors {
             by_fingerprint,
             pinned: HashSet::new(),
             blocked: Blocklist::default(),
-            networks: HashMap::new(),
         }
     }
 
@@ -620,27 +659,6 @@ impl TrustAnchors {
         TrustAnchors {
             pinned: pinned.into_iter().collect(),
             ..self
-        }
-    }
-
-    /// Only trust these CAs (by fingerprint) with addresses in these
-    /// networks: a certificate with any other isn't valid. CAs that aren't
-    /// listed may sign for any address. Pinned certificates need no CA, and
-    /// so aren't restricted either.
-    pub fn with_networks(
-        self,
-        networks: impl IntoIterator<Item = (Fingerprint, Vec<Prefix>)>,
-    ) -> TrustAnchors {
-        TrustAnchors {
-            networks: networks.into_iter().collect(),
-            ..self
-        }
-    }
-
-    fn may_sign_for(&self, ca: &Fingerprint, mut addresses: impl Iterator<Item = IpAddr>) -> bool {
-        match self.networks.get(ca) {
-            None => true,
-            Some(networks) => addresses.all(|a| networks.iter().any(|n| n.contains(a))),
         }
     }
 
@@ -665,8 +683,8 @@ impl TrustAnchors {
             && !self.blocked.keys.contains(key)
             && (self.is_pinned(id)
                 || issuer.is_some_and(|ca| {
-                    !self.find(ca, now).is_empty()
-                        && self.may_sign_for(ca, addresses.iter().copied())
+                    let candidates = self.find(ca, now);
+                    candidates.iter().any(|ca| may_sign_for(ca, addresses))
                 }))
     }
 
@@ -746,6 +764,7 @@ mod tests {
             public_key: ca.public_key().clone(),
             name: Some("test CA".into()),
             not_after: None,
+            networks: None,
         }
     }
 
@@ -765,13 +784,12 @@ mod tests {
                 ca,
             )
         };
-        let anchors = || {
-            let networks = ["fd00::/64", "10.42.0.0/24"];
-            TrustAnchors::new([anchor(&ca), anchor(&other)]).with_networks([(
-                ca.public_key().fingerprint(),
-                networks.map(|n| n.parse().unwrap()).to_vec(),
-            )])
+        let networks = ["fd00::/64", "10.42.0.0/24"].map(|n| n.parse().unwrap());
+        let restricted = TrustAnchor {
+            networks: Some(networks.to_vec()),
+            ..anchor(&ca)
         };
+        let anchors = || TrustAnchors::new([restricted.clone(), anchor(&other)]);
         let still = |anchors: &TrustAnchors, cert: &Certificate| {
             let ips: Vec<IpAddr> = cert.tbs().ips().collect();
             let key = cert.tbs().public_key.fingerprint();
@@ -800,6 +818,10 @@ mod tests {
             let pinned = anchors().with_pinned([*cert.id()]);
             assert!(cert.verify(&pinned, NOW).is_ok());
             assert!(still(&pinned, &cert));
+            // the same CA twice, once without networks: that one counts
+            let twice = TrustAnchors::new([restricted.clone(), anchor(&ca)]);
+            assert!(cert.verify(&twice, NOW).is_ok());
+            assert!(still(&twice, &cert));
         }
     }
 
