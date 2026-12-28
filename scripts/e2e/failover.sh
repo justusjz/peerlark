@@ -122,7 +122,7 @@ reach 5 || fail "no answer"
 gateways; uses fd00::2 || fail "not through B"
 echo "--- it's killed: through the second one"
 # all of it at once, or what's left would still tell A
-all=$B; for p in $(pgrep -P $B); do all="$(pgrep -P $p) $p $all"; done
+all=$B; for p in $(pgrep -P $B); do all="$(pgrep -P $p || true) $p $all"; done
 kill -KILL $all
 reach 15 || fail "no answer without B"
 gateways; uses fd00::3 || fail "not through C"
