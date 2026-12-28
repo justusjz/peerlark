@@ -1,0 +1,90 @@
+# The Windows installer, as administrator: installed, upgraded with the app
+# running, a failing upgrade undone, uninstalled; and over what install.ps1
+# (until 0.3.4) and Weft left. Removes an installed Peerlark, but not its
+# networks.
+#
+#   powershell -ExecutionPolicy Bypass -File msi.ps1 <old.msi> <new.msi>
+param([Parameter(Mandatory)][string]$Old, [Parameter(Mandatory)][string]$New)
+$ErrorActionPreference = 'Stop'
+$Old = (Resolve-Path $Old).Path
+$New = (Resolve-Path $New).Path
+$directory = Join-Path $env:ProgramFiles 'Peerlark'
+$weft = Join-Path $env:ProgramFiles 'Weft'
+$menu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
+$logs = Join-Path $env:TEMP 'peerlark-msi'
+New-Item -ItemType Directory -Force $logs | Out-Null
+
+function Msi($step, $expected, $arguments) {
+    $log = Join-Path $logs "$step.log"
+    $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "$arguments /qn /norestart /l*v `"$log`""
+    if ($process.ExitCode -notin $expected) {
+        Select-String -Path $log -Pattern 'Return value 3' -Context 8, 0 | Select-Object -First 1 | Out-String | Write-Host
+        throw "${step}: msiexec exited with $($process.ExitCode), see $log"
+    }
+}
+function Check($what, $condition) {
+    if (-not $condition) { throw "not so: $what" }
+    "ok: $what"
+}
+function Products {
+    @(Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+        Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Peerlark' })
+}
+function Running { (Get-Service PeerlarkService -ErrorAction SilentlyContinue).Status -eq 'Running' }
+function Installed($step) {
+    Check "${step}: one product" (@(Products).Count -eq 1)
+    Check "${step}: the service runs" (Running)
+    Check "${step}: from Program Files" ((Get-CimInstance Win32_Service -Filter "Name='PeerlarkService'").PathName -like "*$directory\peerlark.exe*")
+    Check "${step}: the app is there" (Test-Path (Join-Path $directory 'peerlark-desktop.exe'))
+    Check "${step}: in the Start menu" (Test-Path (Join-Path $menu 'Peerlark.lnk'))
+}
+
+foreach ($product in Products) { Msi 'before' 0 "/x $($product.PSChildName)" }
+
+# what install.ps1 and Weft left: other programs, with dates of their own
+foreach ($place in @($directory, 'peerlark'), @($weft, 'weft')) {
+    New-Item -ItemType Directory -Force $place[0] | Out-Null
+    foreach ($name in "$($place[1]).exe", "$($place[1])-desktop.exe") {
+        $file = Join-Path $place[0] $name
+        Copy-Item "$env:SystemRoot\System32\where.exe" $file
+        (Get-Item $file).LastWriteTime = (Get-Date).AddDays(1)
+    }
+}
+Set-Content (Join-Path $menu 'Weft.lnk') ''
+# (there already after a run that failed)
+if (Get-Service WeftService -ErrorAction SilentlyContinue) { & sc.exe delete WeftService | Out-Null; Start-Sleep 1 }
+New-Service WeftService -BinaryPathName "`"$weft\weft.exe`"" | Out-Null
+
+Msi 'install' 0 "/i `"$Old`""
+Installed 'install'
+$old_hash = (Get-FileHash (Join-Path $directory 'peerlark-desktop.exe')).Hash
+Check 'install: over the files of install.ps1' ($old_hash -ne (Get-FileHash "$env:SystemRoot\System32\where.exe").Hash)
+Check 'install: Weft is gone' (-not (Test-Path $weft) -and -not (Test-Path (Join-Path $menu 'Weft.lnk')))
+Check 'install: its service, too' (-not (Get-Service WeftService -ErrorAction SilentlyContinue))
+$old_version = @(Products)[0].DisplayVersion
+
+# the new version fails at its end (peerlark.wxs has an action for it)
+$app = Start-Process (Join-Path $directory 'peerlark-desktop.exe') '--demo --tray' -PassThru
+Start-Sleep 2
+Check 'the app runs' (-not $app.HasExited)
+Msi 'failing' 1603 "/i `"$New`" PEERLARKTESTFAIL=1"
+Installed 'failing'
+Check 'failing: the old version stays' (@(Products)[0].DisplayVersion -eq $old_version)
+
+$app = Start-Process (Join-Path $directory 'peerlark-desktop.exe') '--demo --tray' -PassThru
+Start-Sleep 2
+Msi 'upgrade' 0 "/i `"$New`""
+Installed 'upgrade'
+Check 'upgrade: the new version' (@(Products)[0].DisplayVersion -ne $old_version)
+Check 'upgrade: the app was closed' ($app.HasExited)
+
+Msi 'downgrade' 1603 "/i `"$Old`""
+Installed 'downgrade'
+
+Msi 'uninstall' 0 "/x `"$New`""
+Check 'uninstall: no product' (@(Products).Count -eq 0)
+Check 'uninstall: no service' (-not (Get-Service PeerlarkService -ErrorAction SilentlyContinue))
+Check 'uninstall: no files' (-not (Test-Path $directory))
+Check 'uninstall: not in the Start menu' (-not (Test-Path (Join-Path $menu 'Peerlark.lnk')))
+Check 'uninstall: the networks stay' ('Peerlark', 'weft' | Where-Object { Test-Path (Join-Path $env:ProgramData $_) })
+'all fine'
