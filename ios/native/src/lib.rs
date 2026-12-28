@@ -29,7 +29,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use weft::{
     Ask, Config, Node, Prepared, Record, SystemInfo, Tun,
-    enrollment::{self, CollectError, Enrolling, Enrollment, Event, Progress, State, Stored},
+    enrollment::{
+        self, ALONE, CollectError, Enrolling, Enrollment, Event, Member, Progress, State, Stored,
+    },
     inbound,
 };
 
@@ -240,7 +242,11 @@ fn start(
     // the enrollment thread's, before the node takes the configuration
     let enrolled = match &state {
         Some(state) => Some((
-            State::parse(state).map_err(text)?,
+            Member::alone(
+                &profile,
+                &State::parse(state).map_err(text)?,
+                routes.as_deref(),
+            ),
             parse(&profile, Some(state), routes.as_deref())?,
         )),
         None => None,
@@ -252,7 +258,7 @@ fn start(
         .map_err(text)?;
     let node = Arc::new(node);
     let handle = next_handle();
-    if let Some((state, config)) = enrolled {
+    if let Some((member, config)) = enrolled {
         let apply = apply(
             node.clone(),
             profile,
@@ -260,7 +266,7 @@ fn start(
             interface,
             system_dns.then_some(servers),
         );
-        match Enrollment::start(&config, &state, apply) {
+        match Enrollment::start(&config, &[member], apply) {
             Ok(thread) => add_thread(handle, thread),
             Err(e) => {
                 node.stop();
@@ -291,7 +297,7 @@ fn apply(
     interface: weft::Interface,
     servers: Option<Vec<SocketAddr>>,
 ) -> enrollment::Apply {
-    Box::new(move |state: &State| {
+    Box::new(move |_, state: &State| {
         if state.summary().removed {
             node.stop();
             return Ok(());
@@ -704,8 +710,9 @@ pub unsafe extern "C" fn weft_start_enrollment(
         let parsed = State::parse(&state).map_err(text)?;
         // the thread renews and polls: no routes needed
         let config = parse(&profile, Some(&state), None)?;
+        let member = Member::alone(&profile, &parsed, None);
         let thread =
-            Enrollment::start(&config, &parsed, Box::new(|_: &State| Ok(()))).map_err(text)?;
+            Enrollment::start(&config, &[member], Box::new(|_, _| Ok(()))).map_err(text)?;
         let handle = next_handle();
         add_thread(handle, thread);
         Ok(handle.into())
@@ -728,16 +735,16 @@ pub extern "C" fn weft_event(handle: Handle) -> *mut c_char {
             THREADS.remove(handle);
             Value::Null
         }
-        Some(Event::Store(state, stored)) => {
+        Some(Event::Store(_, state, stored)) => {
             THREADS.with(handle, |t| t.storing = Some(stored));
             json!({ "kind": "store", "state": state.text() })
         }
-        Some(Event::Notice(n)) => {
+        Some(Event::Notice(_, n)) => {
             // Swift's integers are signed
             let signed = |n: u64| n.min(i64::MAX as u64);
             json!({ "kind": "notice", "text": n.text, "id": signed(n.id), "time": signed(n.time) })
         }
-        Some(Event::Reauth) => json!({ "kind": "reauth" }),
+        Some(Event::Reauth(_)) => json!({ "kind": "reauth" }),
     }))
 }
 
@@ -759,7 +766,7 @@ pub unsafe extern "C" fn weft_stored(handle: Handle, error: *const c_char) {
 pub extern "C" fn weft_reauth(handle: Handle) -> *mut c_char {
     answer(
         thread(handle)
-            .and_then(|t| t.reauth())
+            .and_then(|t| t.reauth(ALONE))
             .map(|url| url.into()),
     )
 }
@@ -771,7 +778,7 @@ pub unsafe extern "C" fn weft_reauth_code(handle: Handle, code: *const c_char) -
     // SAFETY: a C string, as the caller promises
     let code = unsafe { string(code) };
     let error = match thread(handle) {
-        Ok(thread) => thread.reauth_code(&code).err(),
+        Ok(thread) => thread.reauth_code(ALONE, &code).err(),
         Err(message) => Some(CollectError {
             message,
             again: false,
@@ -785,14 +792,18 @@ pub unsafe extern "C" fn weft_reauth_code(handle: Handle, code: *const c_char) -
 
 #[unsafe(no_mangle)]
 pub extern "C" fn weft_refresh(handle: Handle) -> *mut c_char {
-    answer(thread(handle).and_then(|t| t.refresh()).map(|refreshed| {
-        match refreshed {
-            enrollment::Refreshed::Updated => "updated",
-            enrollment::Refreshed::Unchanged => "unchanged",
-            enrollment::Refreshed::TooSoon => "too_soon",
-        }
-        .into()
-    }))
+    answer(
+        thread(handle)
+            .and_then(|t| t.refresh(ALONE))
+            .map(|refreshed| {
+                match refreshed {
+                    enrollment::Refreshed::Updated => "updated",
+                    enrollment::Refreshed::Unchanged => "unchanged",
+                    enrollment::Refreshed::TooSoon => "too_soon",
+                }
+                .into()
+            }),
+    )
 }
 
 // --- logs and crashes ---------------------------------------------------------

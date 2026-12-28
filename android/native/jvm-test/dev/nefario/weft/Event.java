@@ -1,15 +1,17 @@
 package dev.nefario.weft;
 
-// The Kotlin data class's constructor: (int, String?, String?, long, long).
+// The Kotlin data class's constructor: (int, String, String?, String?, long, long).
 public class Event {
     public final int kind;
+    public final String profile;
     public final String state;
     public final String text;
     public final long id;
     public final long time;
 
-    public Event(int kind, String state, String text, long id, long time) {
+    public Event(int kind, String profile, String state, String text, long id, long time) {
         this.kind = kind;
+        this.profile = profile;
         this.state = state;
         this.text = text;
         this.id = id;

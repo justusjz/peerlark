@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.TextRange
@@ -44,7 +45,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -111,7 +111,8 @@ class MainActivity : ComponentActivity() {
 private fun App(profiles: Profiles, invite: String?, inviteShown: () -> Unit) {
     val context = LocalContext.current
     var list by remember { mutableStateOf(profiles.list()) }
-    var selected by remember { mutableStateOf(profiles.selected()) }
+    /** The profiles that are on. */
+    var on by remember { mutableStateOf(profiles.on()) }
     var state by remember { mutableStateOf(State.read(context)) }
     /** A message to show in a dialog, e.g. why an import failed. */
     var message by remember { mutableStateOf<String?>(null) }
@@ -198,14 +199,15 @@ private fun App(profiles: Profiles, invite: String?, inviteShown: () -> Unit) {
             val text = context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
             profiles.add(text)
             list = profiles.list()
-            selected = profiles.selected()
+            on = profiles.on()
         } catch (e: Exception) {
             message = context.getString(R.string.import_failed, e.message ?: e.toString())
         }
     }
-    val connect: () -> Unit = {
-        selected?.let { WeftVpnService.connect(context, it) }
-    }
+    val connect: () -> Unit = { WeftVpnService.connect(context) }
+    // which of the enrolled ones that are on are left out, and why (read
+    // again when something changed)
+    val overview = remember(on, changes) { profiles.overview(on) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (VpnService.prepare(context) == null) connect()
     }
@@ -216,20 +218,20 @@ private fun App(profiles: Profiles, invite: String?, inviteShown: () -> Unit) {
         }
     }
 
+    val active = state is State.Running || state is State.Connecting || state is State.Waiting
     Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.app_name)) }) }) { padding ->
         Column(
             Modifier.padding(padding).padding(16.dp).fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(describe(state), style = MaterialTheme.typography.titleMedium)
-            val active = state is State.Running || state is State.Connecting || state is State.Waiting
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (active) {
                     Button(onClick = { WeftVpnService.disconnect(context) }) {
                         Text(stringResource(R.string.disconnect))
                     }
                 } else {
-                    Button(enabled = selected != null, onClick = {
+                    Button(enabled = on.isNotEmpty(), onClick = {
                         askForNotifications()
                         val ask = VpnService.prepare(context)
                         if (ask != null) permission.launch(ask) else connect()
@@ -256,19 +258,32 @@ private fun App(profiles: Profiles, invite: String?, inviteShown: () -> Unit) {
                 items(list, key = { it.id }) { profile ->
                     Row(
                         Modifier.fillMaxWidth().clickable {
-                            val switching = profile.id != selected &&
-                                (state is State.Running || state is State.Connecting || state is State.Waiting)
-                            profiles.select(profile.id)
-                            selected = profile.id
-                            // like Wi-Fi: choosing another network while
-                            // connected switches to it
-                            if (switching) WeftVpnService.connect(context, profile.id)
+                            val wanted = if (profile.id in on) on - profile.id else on + profile.id
+                            // switching one off always works
+                            val problem = if (profile.id in on) null else profiles.problem(wanted)
+                            if (problem != null) {
+                                message = context.getString(R.string.not_together, profile.name, problem)
+                            } else {
+                                profiles.switchOn(wanted)
+                                on = wanted
+                                // while connected, at once
+                                if (active) {
+                                    if (wanted.isEmpty()) WeftVpnService.disconnect(context) else connect()
+                                }
+                            }
                         },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RadioButton(selected = profile.id == selected, onClick = null)
+                        Checkbox(checked = profile.id in on, onCheckedChange = null)
                         Column(Modifier.weight(1f).padding(start = 8.dp)) {
                             Text(profile.name)
+                            overview[profile.id]?.leftOut?.let {
+                                Text(
+                                    stringResource(R.string.left_out, it),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                             // read again when something changed
                             val reauth = changes.let { profile.enrolled && profiles.reauth(profile.id) }
                             if (reauth) {
@@ -278,7 +293,7 @@ private fun App(profiles: Profiles, invite: String?, inviteShown: () -> Unit) {
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            val review = remember(changes, profile.id) {
+                            val review = remember(changes, on, profile.id) {
                                 profile.enrolled && profiles.undecided(profile.id).isNotEmpty()
                             }
                             if (review) {
@@ -310,7 +325,7 @@ private fun App(profiles: Profiles, invite: String?, inviteShown: () -> Unit) {
             joining = null
             if (joined != null) {
                 list = profiles.list()
-                selected = profiles.selected()
+                on = profiles.on()
                 message = context.getString(R.string.enrolled, joined.name)
             }
         })
@@ -319,14 +334,14 @@ private fun App(profiles: Profiles, invite: String?, inviteShown: () -> Unit) {
         changes.let { DetailsDialog(profiles, profile, onSignIn = { details = null; signingIn = profile }, onClose = { details = null }) }
     }
     deciding?.let { profile ->
-        OffersDialog(profiles, profile, changes, running = selected == profile.id &&
+        OffersDialog(profiles, profile, changes, running = profile.id in on &&
             (state is State.Running || state is State.Connecting)) {
             deciding = null
             changes++
         }
     }
     firewall?.let { profile ->
-        FirewallDialog(profiles, profile, running = selected == profile.id &&
+        FirewallDialog(profiles, profile, running = profile.id in on &&
             (state is State.Running || state is State.Connecting)) { firewall = null }
     }
     signingIn?.let { profile ->
@@ -384,7 +399,12 @@ private fun App(profiles: Profiles, invite: String?, inviteShown: () -> Unit) {
                 TextButton(onClick = {
                     profiles.delete(profile.id)
                     list = profiles.list()
-                    selected = profiles.selected()
+                    val was = on
+                    on = profiles.on()
+                    // out of its network, too
+                    if (active && on != was) {
+                        if (on.isEmpty()) WeftVpnService.disconnect(context) else connect()
+                    }
                     deleting = null
                 }) { Text(stringResource(R.string.delete)) }
             },
@@ -509,7 +529,7 @@ private fun JoinDialog(initial: String, onClose: (Profile?) -> Unit) {
                 // the user sees it before connecting
                 val networks = runCatching {
                     val profiles = Profiles(context)
-                    Weft.inspect(profiles.read(profile.id), progress.state, profiles.routes(profile.id)).routes.toList()
+                    Weft.inspect(profiles.members(listOf(profile.id))).routes.toList()
                 }.getOrDefault(emptyList())
                 val offers = Profiles(context).offers(profile.id).filter { it.state == Offer.UNDECIDED }
                 step = Join.Done(profile, networks, offers)
@@ -709,17 +729,18 @@ private fun OffersDialog(profiles: Profiles, profile: Profile, changes: Int, run
     var offers by remember(changes) { mutableStateOf(profiles.offers(profile.id)) }
     var changed by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val decide = { names: List<String>, accept: Boolean ->
+    val change = { action: () -> Unit ->
         try {
-            profiles.decide(profile.id, names, accept)
+            action()
             offers = profiles.offers(profile.id)
             changed = true
         } catch (e: Exception) {
             error = e.message ?: e.toString()
         }
     }
+    val decide = { names: List<String>, accept: Boolean -> change { profiles.decide(profile.id, names, accept) } }
     val close = {
-        if (changed && running) WeftVpnService.connect(context, profile.id)
+        if (changed && running) WeftVpnService.connect(context)
         onClose()
     }
     AlertDialog(
@@ -745,6 +766,11 @@ private fun OffersDialog(profiles: Profiles, profile: Profile, changes: Int, run
                             },
                             style = MaterialTheme.typography.titleSmall,
                         )
+                        if (offer.takenBy != null) {
+                            OutlinedButton(onClick = {
+                                change { profiles.takeZone(profile.id, offer.name) }
+                            }) { Text(stringResource(R.string.offers_take)) }
+                        }
                         if (offer.state != Offer.LEFT_OUT) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (offer.state != Offer.ACCEPTED) {
@@ -826,7 +852,7 @@ private fun FirewallDialog(profiles: Profiles, profile: Profile, running: Boolea
     }
     val ports = proto == "tcp" || proto == "udp"
     val close = {
-        if (changed && running) WeftVpnService.connect(context, profile.id)
+        if (changed && running) WeftVpnService.connect(context)
         onClose()
     }
     AlertDialog(
@@ -912,7 +938,7 @@ private fun DetailsDialog(profiles: Profiles, profile: Profile, onSignIn: () -> 
     val summary = remember(profile) { profiles.state(profile.id)?.let { runCatching { Weft.summary(it) }.getOrNull() } }
     val networks = remember(profile) {
         runCatching {
-            Weft.inspect(profiles.read(profile.id), profiles.state(profile.id), profiles.routes(profile.id)).routes
+            Weft.inspect(profiles.members(listOf(profile.id))).routes
         }.getOrNull()
     }
     val notices = profiles.notices(profile.id)

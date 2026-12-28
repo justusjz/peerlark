@@ -12,18 +12,17 @@ import android.util.Log
 import kotlin.concurrent.thread
 
 /**
- * Takes an enrollment thread's events (see [Weft.event]), on a thread of
- * its own, until the enrollment thread ends: stores each new state, keeps
+ * Takes an enrollment thread's events (see [Weft.event]), about the
+ * profiles whose [names] these are, by their IDs, on a thread of its own, until the enrollment thread ends: stores each new state, keeps
  * notices and shows them, and tells the user to sign in again. Runs in the
  * VPN service's process, which owns all enrollment threads. [onState] and
  * [onEnd] run on the main thread.
  */
 class EventLoop(
     private val context: Context,
-    private val profile: String,
-    private val name: String,
+    private val names: Map<String, String>,
     private val handle: Long,
-    private val onState: (String) -> Unit,
+    private val onState: (String, String) -> Unit,
     private val onEnd: () -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -33,6 +32,8 @@ class EventLoop(
             val profiles = Profiles(context)
             while (true) {
                 val event = Weft.event(handle) ?: break
+                val profile = event.profile
+                val name = names[profile].orEmpty()
                 when (event.kind) {
                     Event.STORE -> {
                         val state = event.state!!
@@ -44,7 +45,7 @@ class EventLoop(
                             e.message ?: e.toString()
                         }
                         Weft.stored(handle, error)
-                        if (error == null) main.post { onState(state) }
+                        if (error == null) main.post { onState(profile, state) }
                     }
                     Event.NOTICE -> {
                         val notice = Notice(event.id, event.time, event.text.orEmpty())

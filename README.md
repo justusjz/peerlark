@@ -266,8 +266,8 @@ Where Peerlark is going, roughly; nothing here has a date, and the order may cha
 
 - **More direct connections:** laptops move between networks without a pause, and routers open
   ports by themselves where they can.
-- **Several networks at once in the apps:** a node can be in several networks, with DNS in all of them, but
-  so far only from its configuration file.
+- **Several networks at once on iOS:** the other systems can be in several networks, with DNS in all of
+  them; the iOS app so far in one.
 - **Gateways:** machines on other systems than Linux, noticing when the network behind a gateway
   is out of reach, and faster forwarding.
 - **Full tunnel on FreeBSD:** all of a computer's traffic through the network, as on the other

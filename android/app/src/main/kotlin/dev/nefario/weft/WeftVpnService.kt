@@ -27,8 +27,9 @@ import kotlin.concurrent.thread
 /**
  * The VPN: runs a Weft node on the TUN device the system gives us. Runs in a
  * process of its own (see the manifest), so that a crash in it (Weft aborts
- * on bugs) doesn't take the app down. The system starts it for always-on VPN
- * too, with the selected profile.
+ * on bugs) doesn't take the app down. The node is in the networks of all
+ * profiles that are on (see [Profiles.on]). The system starts the service for
+ * always-on VPN, too.
  *
  * It also owns every enrollment thread (see [Weft.event]): a running
  * node's, and, while the VPN is off, one alone, to wait for a new
@@ -39,23 +40,26 @@ import kotlin.concurrent.thread
 class WeftVpnService : VpnService() {
     private data class Running(
         val handle: Long,
-        val profile: String,
+        /** All profiles' IDs, in order, with their names. */
+        val profiles: Map<String, String>,
+        /** The networks', to show. */
         val name: String,
         val iface: Interface,
-        val enrolled: Boolean,
-        var notAfter: Long,
-        /** What its network offers that the user hasn't decided on: told once about new ones. */
-        var undecided: Set<String>,
+        /** When the enrolled ones' certificates expire, by ID. */
+        val notAfter: MutableMap<String, Long>,
+        /** What their networks offer that the user hasn't decided on: told once about new ones. */
+        val undecided: MutableMap<String, Set<String>>,
     )
 
     /** The running node. Main thread only, like everything here. */
     private var running: Running? = null
 
     /**
-     * An enrolled profile's enrollment thread alone, while the VPN is off:
-     * waiting for a valid certificate to [connect] with, or signing in again.
+     * The enrollment thread of enrolled [profiles] alone, while the VPN is
+     * off: waiting for a valid certificate to [connect] with, or signing in
+     * again.
      */
-    private class Alone(val handle: Long, val profile: String, val name: String, var connect: Boolean)
+    private class Alone(val handle: Long, val profiles: List<String>, val name: String, var connect: Boolean)
 
     private var alone: Alone? = null
 
@@ -81,61 +85,72 @@ class WeftVpnService : VpnService() {
             ACTION_DNS_STATUS -> dnsStatus(intent.getStringExtra(EXTRA_PROFILE) ?: "")
             ACTION_REFRESH -> refresh(intent.getStringExtra(EXTRA_PROFILE) ?: "")
             // ours, or the system's for always-on VPN (SERVICE_INTERFACE)
-            else -> connect(intent?.getStringExtra(EXTRA_PROFILE))
+            else -> connect()
         }
         return START_NOT_STICKY
     }
 
     private fun idle() = running == null && alone == null && ending == 0
 
-    private fun connect(requested: String?) {
+    /** Connects to the networks of the profiles that are on, or again, if they or their settings changed. */
+    private fun connect() {
         val profiles = Profiles(this)
-        val id = requested ?: profiles.selected()
-        val name = profiles.list().find { it.id == id }?.name ?: ""
+        val ids = profiles.on()
+        val name = nameOf(profiles, ids)
         // right away: Android ends a service started in the foreground
         // that doesn't say so within seconds, also one about to fail
         startForeground(getString(R.string.connected_to, name))
-        if (id == null) {
-            fail("", getString(R.string.no_profile))
+        if (ids.isEmpty()) {
+            if (idle()) {
+                fail("", getString(R.string.no_profile))
+            } else {
+                disconnect()
+            }
             return
         }
-        alone?.takeIf { it.profile == id }?.let {
+        alone?.takeIf { it.profiles == ids }?.let {
             // signing in, or waiting: connects once the certificate is valid
             it.connect = true
             State.write(this, State.Waiting(name))
             return
         }
         if (!idle()) {
-            next = { connect(id) }
+            next = { connect() }
             stopAll()
             return
         }
-        start(profiles, id, name)
+        start(profiles, ids, name)
     }
 
-    /** Connects to the profile [id]; nothing else runs. */
-    private fun start(profiles: Profiles, id: String, profileName: String) {
-        var name = profileName
+    /** The names of the profiles [ids], to show. */
+    private fun nameOf(profiles: Profiles, ids: List<String>): String {
+        val names = profiles.list().associate { it.id to it.name }
+        return ids.mapNotNull { names[it] }.joinToString(", ")
+    }
+
+    /** Connects to the networks of the profiles [ids]; nothing else runs. */
+    private fun start(profiles: Profiles, ids: List<String>, allNames: String) {
+        var name = allNames
         try {
-            val profile = profiles.read(id)
-            val state = profiles.state(id)
-            var notAfter = 0L
-            if (state != null) {
-                val summary = Weft.summary(state)
-                if (summary.removed) {
-                    fail(name, getString(R.string.removed))
-                    return
-                }
-                if (!summary.valid) {
-                    waitForCertificate(id, name.ifEmpty { summary.name }, profile, state, connect = true)
-                    return
-                }
-                notAfter = summary.notAfter
+            val members = profiles.members(ids)
+            val summaries = members.mapNotNull { m -> m.state?.let { m.id to Weft.summary(it) } }.toMap()
+            if (members.all { summaries[it.id]?.removed == true }) {
+                fail(name, getString(R.string.removed))
+                return
             }
-            val routes = profiles.routes(id)
-            val iface = Weft.inspect(profile, state, routes)
-            // the profile's name (the network's), not the device's
-            if (name.isEmpty()) name = iface.name
+            if (members.none { summaries[it.id]?.valid != false }) {
+                waitForCertificate(members.filter { summaries[it.id]?.removed != true }, connect = true)
+                return
+            }
+            // those the node can't be in now are left out (the app says why)
+            val overview = Weft.offers(members)
+            val used = members.filter { overview[it.id]?.leftOut == null }
+            if (used.isEmpty()) {
+                fail(name, overview.values.firstNotNullOfOrNull { it.leftOut }.orEmpty())
+                return
+            }
+            name = used.joinToString(", ") { it.name }
+            val iface = Weft.inspect(members)
             State.write(this, State.Connecting(name))
             // before establishing: then, our network is still the underlying one
             val connectivity = getSystemService(ConnectivityManager::class.java)
@@ -168,12 +183,17 @@ class WeftVpnService : VpnService() {
             // the routes above go through the VPN either way
             builder.allowFamily(OsConstants.AF_INET).allowFamily(OsConstants.AF_INET6)
             val tun = builder.establish() ?: throw IllegalStateException("the VPN isn't allowed (anymore)")
-            val handle = Weft.start(profile, state, routes, tun.detachFd(), dns)
-            running = Running(handle, id, name, iface, state != null, notAfter, profiles.undecided(id))
+            val handle = Weft.start(members, tun.detachFd(), dns)
+            val names = members.associate { it.id to it.name }
+            running = Running(
+                handle, names, name, iface,
+                summaries.mapValues { it.value.notAfter }.toMutableMap(),
+                summaries.keys.associateWith { profiles.undecided(it) }.toMutableMap(),
+            )
             ending += 1
-            if (state != null) {
+            if (summaries.isNotEmpty()) {
                 ending += 1
-                EventLoop(this, id, name, handle, onState = { newState(handle, it) }, onEnd = { ended() })
+                EventLoop(this, names, handle, onState = { id, state -> newState(handle, id, state) }, onEnd = { ended() })
             }
             watcher?.close()
             watcher = NetworkWatcher(connectivity, handle, Seen.of(network, properties))
@@ -195,16 +215,18 @@ class WeftVpnService : VpnService() {
     }
 
     /**
-     * Runs the enrollment thread alone, for an enrolled profile whose
-     * certificate expired (it renews it, or the user signs in again), or
-     * to sign in again while the VPN is off. [connect]: once it's valid.
+     * Runs the enrollment thread alone, for enrolled profiles whose
+     * certificates expired (it renews them, or the user signs in again), or
+     * to sign in again while the VPN is off. [connect]: once one is valid.
      */
-    private fun waitForCertificate(id: String, name: String, profile: String, state: String, connect: Boolean): Long {
-        val handle = Weft.startEnrollment(profile, state)
-        val waiting = Alone(handle, id, name, connect)
+    private fun waitForCertificate(members: List<Member>, connect: Boolean): Long {
+        val handle = Weft.startEnrollment(members)
+        val name = members.joinToString(", ") { it.name }
+        val waiting = Alone(handle, members.map { it.id }, name, connect)
         alone = waiting
         ending += 1
-        EventLoop(this, id, name, handle, onState = { stateAlone(waiting, it) }, onEnd = {
+        val names = members.associate { it.id to it.name }
+        EventLoop(this, names, handle, onState = { _, state -> stateAlone(waiting, state) }, onEnd = {
             if (alone === waiting) alone = null
             ended()
         })
@@ -243,41 +265,46 @@ class WeftVpnService : VpnService() {
     private fun stateAlone(waiting: Alone, state: String) {
         val summary = Weft.summary(state)
         if (summary.removed) {
+            // from the last one: the thread ends by itself
             finalState = State.Failed(waiting.name, getString(R.string.removed))
-            Weft.stopEnrollment(waiting.handle)
         } else if (summary.valid && waiting.connect) {
-            next = { connect(waiting.profile) }
+            next = { connect() }
             Weft.stopEnrollment(waiting.handle)
         }
     }
 
-    /** A new state from the running node's enrollment thread (the node took it already, if it could). */
-    private fun newState(handle: Long, state: String) {
+    /**
+     * A new state of the profile [id] from the running node's enrollment
+     * thread (the node took it already, if it could).
+     */
+    private fun newState(handle: Long, id: String, state: String) {
         val current = running?.takeIf { it.handle == handle } ?: return
+        val profiles = Profiles(this)
         val summary = Weft.summary(state)
         if (summary.removed) {
-            // the node stops by itself
-            finalState = State.Failed(current.name, getString(R.string.removed))
-            return
+            val others = current.profiles.keys - id
+            if (others.all { other -> profiles.state(other)?.let { Weft.summary(it).removed } == true }) {
+                // the node stops by itself
+                finalState = State.Failed(current.name, getString(R.string.removed))
+                return
+            }
+        } else {
+            if (summary.notAfter != current.notAfter[id]) {
+                // a new certificate: signed in again, if that was needed
+                current.notAfter[id] = summary.notAfter
+                profiles.setReauth(id, false)
+                Notifications.signedIn(this)
+            }
+            val undecided = profiles.undecided(id)
+            if (!current.undecided[id].orEmpty().containsAll(undecided)) {
+                Notifications.offers(this, current.profiles[id].orEmpty())
+            }
+            current.undecided[id] = undecided
         }
-        if (summary.notAfter != current.notAfter) {
-            // a new certificate: signed in again, if that was needed
-            current.notAfter = summary.notAfter
-            Profiles(this).setReauth(current.profile, false)
-            Notifications.signedIn(this)
-        }
-        val profiles = Profiles(this)
-        val undecided = profiles.undecided(current.profile)
-        if (!current.undecided.containsAll(undecided)) {
-            Notifications.offers(this, current.name)
-        }
-        current.undecided = undecided
-        val iface = runCatching {
-            Weft.inspect(profiles.read(current.profile), state, profiles.routes(current.profile))
-        }.getOrNull()
+        val iface = runCatching { Weft.inspect(profiles.members(current.profiles.keys.toList())) }.getOrNull()
         if (iface != current.iface) {
-            Log.i(TAG, "the new certificate needs a new TUN device: connecting again")
-            next = { connect(current.profile) }
+            Log.i(TAG, "the VPN needs a new TUN device: connecting again")
+            next = { connect() }
             stopAll()
         }
     }
@@ -291,8 +318,7 @@ class WeftVpnService : VpnService() {
             ?: startForeground(getString(R.string.signing_in, name))
         val handle = handleFor(id) ?: if (idle()) {
             try {
-                val state = profiles.state(id) ?: throw IllegalStateException(getString(R.string.not_enrolled))
-                waitForCertificate(id, name, profiles.read(id), state, connect = false)
+                waitForCertificate(enrolled(profiles, id), connect = false)
             } catch (e: Exception) {
                 answer(id, error = e.message ?: e.toString())
                 stopIfIdle()
@@ -304,7 +330,7 @@ class WeftVpnService : VpnService() {
         }
         thread(name = "weft-reauth") {
             val (url, error) = try {
-                Weft.reauth(handle) to null
+                Weft.reauth(handle, id) to null
             } catch (e: Exception) {
                 null to (e.message ?: e.toString())
             }
@@ -321,7 +347,7 @@ class WeftVpnService : VpnService() {
             return
         }
         thread(name = "weft-reauth") {
-            val progress = Weft.reauthCode(handle, code)
+            val progress = Weft.reauthCode(handle, id, code)
             mainExecutor.execute {
                 if (progress.error == null) {
                     Profiles(this).setReauth(id, false)
@@ -359,8 +385,7 @@ class WeftVpnService : VpnService() {
         val existing = handleFor(id)
         val handle = existing ?: if (idle()) {
             try {
-                val state = profiles.state(id) ?: throw IllegalStateException(getString(R.string.not_enrolled))
-                waitForCertificate(id, name, profiles.read(id), state, connect = false).also {
+                waitForCertificate(enrolled(profiles, id), connect = false).also {
                     startForeground(getString(R.string.refreshing, name))
                 }
             } catch (e: Exception) {
@@ -375,7 +400,7 @@ class WeftVpnService : VpnService() {
         refreshedAt[id] = SystemClock.elapsedRealtime()
         thread(name = "weft-refresh") {
             val (result, error) = try {
-                Weft.refresh(handle) to null
+                Weft.refresh(handle, id) to null
             } catch (e: Exception) {
                 null to (e.message ?: e.toString())
             }
@@ -396,9 +421,14 @@ class WeftVpnService : VpnService() {
         )
     }
 
+    /** The enrolled profile [id], for an enrollment thread alone. */
+    private fun enrolled(profiles: Profiles, id: String): List<Member> =
+        profiles.members(listOf(id)).filter { it.state != null }
+            .ifEmpty { throw IllegalStateException(getString(R.string.not_enrolled)) }
+
     /** The enrollment thread for profile [id] (the running node's, or alone). */
     private fun handleFor(id: String): Long? =
-        running?.takeIf { it.profile == id && it.enrolled }?.handle ?: alone?.takeIf { it.profile == id }?.handle
+        running?.takeIf { id in it.notAfter }?.handle ?: alone?.takeIf { id in it.profiles }?.handle
 
     /** Ends the enrollment thread alone with [handle], unless it waits to connect. */
     private fun endAlone(handle: Long) {
@@ -407,7 +437,7 @@ class WeftVpnService : VpnService() {
 
     /** Answers the app with the resolver's status, if [id] runs (see [ACTION_DNS_STATUS_ANSWER]). */
     private fun dnsStatus(id: String) {
-        val handle = running?.takeIf { it.profile == id }?.handle
+        val handle = running?.takeIf { id in it.profiles }?.handle
         if (handle == null) {
             // started for this alone
             if (idle()) stopSelf()
@@ -656,10 +686,9 @@ class WeftVpnService : VpnService() {
         const val EXTRA_AGAIN = "again"
         const val EXTRA_DONE = "done"
 
-        fun connect(context: Context, profile: String) {
-            context.startForegroundService(
-                Intent(context, WeftVpnService::class.java).setAction(ACTION_CONNECT).putExtra(EXTRA_PROFILE, profile),
-            )
+        /** Connects with the profiles that are on (see [Profiles.on]), also again after changes. */
+        fun connect(context: Context) {
+            context.startForegroundService(Intent(context, WeftVpnService::class.java).setAction(ACTION_CONNECT))
         }
 
         /** Starts signing in again to the enrolled profile [profile]; answers with [ACTION_REAUTH_ANSWER]. */

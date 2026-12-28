@@ -55,10 +55,10 @@ pub trait Store: Send {
     /// the node leaves the network, or stops if it's in no other.
     fn bundle(&mut self, dir: &Path, bundle: &SignedBundle) -> io::Result<()>;
     /// A notice the user hasn't seen yet, from a stored bundle.
-    fn notice(&mut self, _notice: &Notice) {}
+    fn notice(&mut self, _dir: &Path, _notice: &Notice) {}
     /// The server wants the user to sign in again (said once, until they
     /// did).
-    fn reauth(&mut self) {}
+    fn reauth(&mut self, _dir: &Path) {}
 }
 
 /// Stores in the enrollment's state directory (see `enroll::state`), then
@@ -237,6 +237,18 @@ pub fn agents(config: &Config, sign_in: &SignIn) -> io::Result<Vec<Agent>> {
             })
         })
         .collect()
+}
+
+/// The agents for the enrollments of `config` that an app keeps itself:
+/// commands name them by their directories.
+pub fn agents_by_dir(config: &Config) -> io::Result<Vec<Agent>> {
+    let agent = |(_, enrolled): (_, &Enrolled)| {
+        Ok(Agent {
+            name: Some(enrolled.dir.display().to_string()),
+            ..Agent::new(enrolled)?
+        })
+    };
+    config.enrollments().map(agent).collect()
 }
 
 /// The thread's state for an enrollment, from an enrolled node's
@@ -452,7 +464,7 @@ impl Agent {
         for notice in &bundle.bundle().notices {
             if notice.id > self.shown {
                 log::warn!(text = notice.text.as_str(); "notice from the enrollment server");
-                store.notice(notice);
+                store.notice(&self.dir, notice);
                 self.shown = notice.id;
             }
         }
@@ -807,7 +819,7 @@ impl Agent {
             Ok(Update::Reauth) => {
                 if !self.reauth {
                     self.set_reauth(true);
-                    store.reauth();
+                    store.reauth(&self.dir);
                     log::warn!(
                         server = self.bundle.bundle().server.as_str();
                         "sign in again to stay in the network, with peerlark reauth (the current \

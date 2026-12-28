@@ -1013,6 +1013,59 @@ impl Config {
         Config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// One node in the networks of all these configurations, each with its
+    /// network's name: for an app that keeps one per network. (Names that are
+    /// taken get a number.) The first one's settings count for the whole
+    /// node, but for the smallest MTU, and what one of them needs: routes, DNS
+    /// servers and the resolver. A single one stays as it is.
+    pub fn combined(configs: Vec<(String, Config)>) -> Result<Config, String> {
+        let several = configs.len() > 1;
+        let mut configs = configs.into_iter();
+        let (name, mut all) = configs.next().ok_or("no network")?;
+        if !several {
+            return Ok(all);
+        }
+        let own = |name: &str, networks: Vec<Config>| -> Vec<Config> {
+            let rename = |mut network: Config| {
+                let of = network.name.take().unwrap_or_default();
+                network.name = Some(format!("{name}: {of}"));
+                network
+            };
+            networks.into_iter().map(rename).collect()
+        };
+        all.name = Some(name.clone());
+        all.networks = own(&name, std::mem::take(&mut all.networks));
+        for (name, mut config) in configs {
+            all.mtu = all.mtu.min(config.mtu);
+            all.dns.resolver |= std::mem::take(&mut config.dns.resolver);
+            all.routes.append(&mut config.routes);
+            for server in std::mem::take(&mut config.dns_servers) {
+                if !all.dns_servers.contains(&server) {
+                    all.dns_servers.push(server);
+                }
+            }
+            let further = own(&name, std::mem::take(&mut config.networks));
+            config.name = Some(name);
+            all.networks.push(config);
+            all.networks.extend(further);
+        }
+        let mut names: Vec<String> = Vec::new();
+        for at in 0..=all.networks.len() {
+            let network = all.network_mut(at);
+            let name = network.name.clone().unwrap_or_default();
+            let numbered = (2..).map(|n| format!("{name} ({n})"));
+            let mut free = std::iter::once(name.clone()).chain(numbered);
+            network.name = free.find(|n| !names.contains(n));
+            names.extend(network.name.clone());
+        }
+        all.complete_networks()?;
+        all.validate()?;
+        if all.enrollment.is_none() {
+            all.validate_network()?;
+        }
+        Ok(all)
+    }
+
     /// Check the `[[networks]]`, each like a configuration of its own, with
     /// the whole node's settings where they matter for a network.
     fn complete_networks(&mut self) -> Result<(), String> {

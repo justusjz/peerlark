@@ -38,7 +38,12 @@ data class Notice(val id: Long, val time: Long, val text: String)
  */
 class Profiles(private val context: Context) {
     private val dir = File(context.filesDir, "profiles").apply { mkdirs() }
-    /** The profile to connect to: the last one chosen (also for always-on VPN). */
+    /**
+     * The profiles that are on: whose networks the phone is in when it's
+     * connected (also for always-on VPN). Their IDs, one per line, in the
+     * order they were switched on in: if two don't go together, the first
+     * one stays.
+     */
     private val selectedFile = File(context.filesDir, "selected")
 
     fun list(): List<Profile> =
@@ -51,7 +56,7 @@ class Profiles(private val context: Context) {
 
     /** Checks the profile ([Weft.inspect] throws if it's invalid) and stores it. */
     fun add(text: String): Profile {
-        val name = Weft.inspect(text, null, null).name
+        val name = Weft.inspect(listOf(Member("new", "", text, null, null))).name
         return store(name, text, null, null)
     }
 
@@ -61,7 +66,9 @@ class Profiles(private val context: Context) {
      */
     fun addEnrolled(state: String, machine: Boolean): Profile {
         val profile = Weft.defaultProfile()
-        val name = Weft.summary(state).network.ifBlank { Weft.inspect(profile, state, null).name }
+        val name = Weft.summary(state).network.ifBlank {
+            Weft.inspect(listOf(Member("new", "", profile, state, null))).name
+        }
         return store(name, profile, state, if (machine) Weft.machineDecisions() else null)
     }
 
@@ -77,7 +84,7 @@ class Profiles(private val context: Context) {
         routes?.let { setRoutes(id, it) }
         state?.let { writeState(id, it) }
         File(dir, "$id.name").writeText(name)
-        if (selected() == null) select(id)
+        if (on().isEmpty()) switchOn(listOf(id))
         return Profile(id, name, state != null)
     }
 
@@ -112,6 +119,30 @@ class Profiles(private val context: Context) {
     /** Removes the rule at [index] in [rules]. */
     fun removeRule(id: String, index: Int) = replace(id, "bin", Weft.removeInboundRule(read(id), index))
 
+    /** The profiles [ids], as the node takes them; without those that were deleted. */
+    fun members(ids: List<String>): List<Member> {
+        val names = list().associate { it.id to it.name }
+        return ids.filter { it in names }.map { Member(it, names.getValue(it), read(it), state(it), routes(it)) }
+    }
+
+    /**
+     * What becomes of the enrolled ones of [ids] in a node with all of
+     * them; nothing if they don't go together at all.
+     */
+    fun overview(ids: List<String>): Map<String, Offers> =
+        runCatching { Weft.offers(members(ids)) }.getOrDefault(emptyMap())
+
+    /** Why the profiles [ids] can't be on together; null if they can (see [Offers.leftOut] for single ones). */
+    fun problem(ids: List<String>): String? = try {
+        val members = members(ids)
+        val overview = Weft.offers(members)
+        // (expired and removed ones alone: there's nothing to check yet)
+        if (members.any { it.state == null || overview[it.id]?.leftOut == null }) Weft.inspect(members)
+        null
+    } catch (e: Exception) {
+        e.message ?: e.toString()
+    }
+
     /** Tells the app (in the other process, too) that a profile's files changed. */
     private fun changed() {
         context.sendBroadcast(Intent(State.ACTION_CHANGED).setPackage(context.packageName))
@@ -131,13 +162,14 @@ class Profiles(private val context: Context) {
 
     /**
      * The routes, DNS zones and segments an enrolled profile's network
-     * offers, and what became of them; empty for one that isn't enrolled (or can't be
-     * read).
+     * offers, and what became of them, among the networks that are on if
+     * it's one of them; empty for one that isn't enrolled (or can't be read).
      */
-    fun offers(id: String): List<Offer> = runCatching {
-        val state = state(id) ?: return emptyList()
-        Offer.parse(Weft.offers(read(id), state, routes(id)))
-    }.getOrDefault(emptyList())
+    fun offers(id: String): List<Offer> {
+        val on = on()
+        val among = if (id in on) overview(on)[id]?.takeIf { it.leftOut == null } else null
+        return (among ?: overview(listOf(id))[id])?.offers.orEmpty()
+    }
 
     /** The names of those the user hasn't decided on. */
     fun undecided(id: String): Set<String> =
@@ -146,6 +178,14 @@ class Profiles(private val context: Context) {
     /** Accepts (or rejects) [names] (see [Offer.name]) from now on. */
     fun decide(id: String, names: List<String>, accept: Boolean) {
         setRoutes(id, Weft.decide(routes(id), names.toTypedArray(), accept))
+    }
+
+    /** Uses the DNS zone [zone] of [id]'s network from now on, not that of the other one that has it. */
+    fun takeZone(id: String, zone: String) {
+        setRoutes(id, Weft.takeZone(routes(id), zone))
+        for (other in list().map { it.id }.filter { it != id }) {
+            routes(other)?.let { setRoutes(other, Weft.yieldZone(it, zone)) }
+        }
     }
 
     /** Whether the enrollment server wants the user to sign in again. */
@@ -184,13 +224,15 @@ class Profiles(private val context: Context) {
         for (suffix in listOf("bin", "bin.tmp", "state", "state.tmp", "name", "reauth", "notices", "routes")) {
             File(dir, "$id.$suffix").delete()
         }
-        if (selected() == id) selectedFile.delete()
+        switchOn(on() - id)
     }
 
-    fun selected(): String? =
-        selectedFile.takeIf { it.exists() }?.readText()?.takeIf { File(dir, "$it.bin").exists() }
+    /** The profiles that are on, see [selectedFile]. */
+    fun on(): List<String> =
+        selectedFile.takeIf { it.exists() }?.readLines().orEmpty().filter { it.isNotEmpty() && File(dir, "$it.bin").exists() }
 
-    fun select(id: String) = selectedFile.writeText(id)
+    /** These are on from now on, and no others. */
+    fun switchOn(ids: List<String>) = selectedFile.writeText(ids.joinToString("\n"))
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

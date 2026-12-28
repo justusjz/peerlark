@@ -13,23 +13,27 @@ object Weft {
     }
 
     /**
-     * Checks a profile (a Weft configuration with its keys inline, or an
-     * enrolled one with its [state] and [routes], the user's decisions on
-     * what its network offers, see [decide]), and says what its TUN
-     * device needs. Throws IllegalArgumentException with the reason if
-     * it's not valid.
+     * Checks profiles, for one node in the networks of all of them, and says
+     * what its TUN device needs. Throws IllegalArgumentException with the
+     * reason if one isn't valid, or they don't go together. An enrolled one
+     * that doesn't is left out instead (see [offers]).
      */
-    external fun inspect(profile: String, state: String?, routes: String?): Interface
+    fun inspect(members: List<Member>): Interface = inspect(Member.array(members))
+
+    private external fun inspect(members: Array<String?>): Interface
 
     /**
      * Runs a node on [tunFd], a TUN device from VpnService.Builder, which
      * this takes over (ParcelFileDescriptor.detachFd()). [dnsServers]: the
-     * underlying network's, for host names in the profile, unless it sets
+     * underlying network's, for host names in the profiles, unless one sets
      * dns_servers. Returns a handle; throws IOException if it can't start.
-     * With a [state], the handle is also that of the node's enrollment
-     * thread (see [event]). [routes] as for [inspect].
+     * With enrolled [members], the handle is also that of their enrollment
+     * thread (see [event]).
      */
-    external fun start(profile: String, state: String?, routes: String?, tunFd: Int, dnsServers: Array<String>): Long
+    fun start(members: List<Member>, tunFd: Int, dnsServers: Array<String>): Long =
+        start(Member.array(members), tunFd, dnsServers)
+
+    private external fun start(members: Array<String?>, tunFd: Int, dnsServers: Array<String>): Long
 
     /**
      * The network under the node changed (another one, or new addresses):
@@ -83,11 +87,12 @@ object Weft {
     external fun defaultProfile(): String
 
     /**
-     * The routes, DNS zones and segments an enrolled profile's network
-     * offers, and what became of them with the decisions [routes] (JSON, see
-     * [Offer.parse]).
+     * For each enrolled one of [members], by its ID: whether the node can be
+     * in its network, together with the others, and what the network offers.
      */
-    external fun offers(profile: String, state: String, routes: String?): String
+    fun offers(members: List<Member>): Map<String, Offers> = Offers.parse(offers(Member.array(members)))
+
+    private external fun offers(members: Array<String?>): String
 
     /**
      * The decisions [routes] (null: none yet) with [names] (routes'
@@ -96,6 +101,16 @@ object Weft {
      * don't parse.
      */
     external fun decide(routes: String?, names: Array<String>, accept: Boolean): String
+
+    /**
+     * The decisions [routes] with the DNS zone [zone] accepted, and taken
+     * from the network that has it ([Offer.takenBy]); that one's then need
+     * [yieldZone].
+     */
+    external fun takeZone(routes: String?, zone: String): String
+
+    /** The decisions [routes] of a network that another one takes [zone] from. */
+    external fun yieldZone(routes: String, zone: String): String
 
     /** A profile's own inbound firewall rules (JSON, see [InboundRule.parse]). */
     external fun inboundRules(profile: String): String
@@ -112,10 +127,12 @@ object Weft {
     external fun removeInboundRule(profile: String, index: Int): String
 
     /**
-     * Runs an enrolled profile's enrollment thread while its VPN is off.
-     * Never while the VPN runs with it: both would renew.
+     * Runs the enrollment thread of enrolled profiles while the VPN is off.
+     * Never while it runs with one of them: both would renew.
      */
-    external fun startEnrollment(profile: String, state: String): Long
+    fun startEnrollment(members: List<Member>): Long = startEnrollment(Member.array(members))
+
+    private external fun startEnrollment(members: Array<String?>): Long
 
     /** Stops an enrollment thread; [event] returns null once it has ended. */
     external fun stopEnrollment(handle: Long)
@@ -130,19 +147,19 @@ object Weft {
     /** The state of the last [Event.STORE] is stored (or not, because of [error]). */
     external fun stored(handle: Long, error: String?)
 
-    /** Starts signing in again: where. Blocks; throws IOException. */
-    external fun reauth(handle: Long): String
+    /** Starts signing in again to the profile [id]'s network: where. Blocks; throws IOException. */
+    external fun reauth(handle: Long, id: String): String
 
     /**
-     * Asks the enrollment server for a new configuration now: "updated" (its
+     * Asks the profile [id]'s enrollment server for a new configuration now: "updated" (its
      * state came as [Event.STORE], stored already), "unchanged", or
      * "too_soon" (asked less than a minute before). Blocks; throws
      * IOException if the server can't be asked.
      */
-    external fun refresh(handle: Long): String
+    external fun refresh(handle: Long, id: String): String
 
     /** Finishes signing in again with the page's code. Blocks. */
-    external fun reauthCode(handle: Long, code: String): Progress
+    external fun reauthCode(handle: Long, id: String, code: String): Progress
 
     /**
      * With `[dns] resolver`: the next query for the underlying network's
@@ -160,6 +177,21 @@ object Weft {
 
     /** The answer to [dnsQuery]'s query [id], as `rawQuery` gave it; null if it failed. */
     external fun dnsAnswer(handle: Long, id: Long, answer: ByteArray?)
+}
+
+/**
+ * A profile for the node, alone or with others: [id] is the app's name for
+ * it, [name] what messages call its network. [profile]: a Weft
+ * configuration with its keys inline, or an enrolled one with its [state]
+ * and [routes], the user's decisions on what its network offers (see
+ * [Weft.decide]).
+ */
+class Member(val id: String, val name: String, val profile: String, val state: String?, val routes: String?) {
+    companion object {
+        /** As the bridge takes them. */
+        fun array(members: List<Member>): Array<String?> =
+            members.flatMap { listOf(it.id, it.name, it.profile, it.state, it.routes) }.toTypedArray()
+    }
 }
 
 /** A query for the underlying network's resolvers, as an app sent it to Weft's. */
@@ -202,7 +234,8 @@ data class DnsStatus(val zones: List<Zone>, val counters: Map<String, Long>) {
  * ([name] is then "segment=destination"). [state]: accepted (used), rejected,
  * undecided (not used until the user decides) or left_out (for [reason]).
  * [public]: it takes the place of something on the Internet, public
- * addresses or names.
+ * addresses or names. [takenBy]: the other network that has the zone, which
+ * the user can take from it (see [Weft.takeZone]).
  */
 data class Offer(
     val name: String,
@@ -212,6 +245,7 @@ data class Offer(
     val public: Boolean,
     val reason: String?,
     val segment: String? = null,
+    val takenBy: String? = null,
 ) {
     /** A default route: all of the device's traffic. */
     val default: Boolean get() = name.endsWith("/0")
@@ -223,8 +257,7 @@ data class Offer(
         const val LEFT_OUT = "left_out"
 
         /** From [Weft.offers]'s JSON, routes, zones, segments; empty if it doesn't parse. */
-        fun parse(json: String): List<Offer> = runCatching {
-            val all = JSONObject(json)
+        fun parse(all: JSONObject): List<Offer> {
             fun offers(key: String, name: (JSONObject) -> String, via: (JSONObject) -> String): List<Offer> {
                 val a = all.getJSONArray(key)
                 return (0 until a.length()).map {
@@ -237,17 +270,31 @@ data class Offer(
                         o.optBoolean("public"),
                         if (o.has("reason")) o.getString("reason") else null,
                         if (key == "segments") o.getString("segment") else null,
+                        if (o.has("taken_by")) o.getString("taken_by") else null,
                     )
                 }
             }
-            offers("routes", { it.getString("prefix") }) { it.getString("via") } +
+            return offers("routes", { it.getString("prefix") }) { it.getString("via") } +
                 offers("zones", { it.getString("zone") }) {
                     it.getJSONArray("servers").join(", ").replace("\"", "")
                 } +
                 offers("segments", { it.getString("segment") + "=" + it.getString("destination") }) {
                     it.getString("destination")
                 }
-        }.getOrDefault(emptyList())
+        }
+    }
+}
+
+/** An enrolled profile's network, among the others: why it's left out ([leftOut]), or what it offers. */
+class Offers(val leftOut: String?, val offers: List<Offer>) {
+    companion object {
+        fun parse(json: String): Map<String, Offers> {
+            val all = JSONArray(json)
+            return (0 until all.length()).associate {
+                val o = all.getJSONObject(it)
+                o.getString("id") to Offers(if (o.has("left_out")) o.getString("left_out") else null, Offer.parse(o))
+            }
+        }
     }
 }
 
@@ -339,8 +386,8 @@ data class Summary(
     val machine: Boolean,
 )
 
-/** What an enrollment thread tells the app. */
-data class Event(val kind: Int, val state: String?, val text: String?, val id: Long, val time: Long) {
+/** What an enrollment thread tells the app, about the profile with the ID [profile]. */
+data class Event(val kind: Int, val profile: String, val state: String?, val text: String?, val id: Long, val time: Long) {
     companion object {
         /** Store [state], then call [Weft.stored]. */
         const val STORE = 1

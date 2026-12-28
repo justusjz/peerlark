@@ -18,7 +18,7 @@ W=$ROOT/target/release/peerlark
 S=$ROOT/target/release/peerlark-server
 (
   cd "$WORK"
-  "$W" ca --unencrypted --name "test CA" >/dev/null 2>&1
+  "$W" ca --unencrypted --name "test CA" --networks fd00::/64,10.42.0.0/24 >/dev/null 2>&1
   "$W" keygen --out phone >/dev/null 2>&1
   "$W" sign --ca-key ca.key --valid-for 1d --public-key phone.pub --name phone \
     --addresses fd00::2/64 >/dev/null 2>&1
@@ -30,6 +30,15 @@ S=$ROOT/target/release/peerlark-server
     printf 'ca = ["""\n%s"""]\n' "$(cat ca.crt)"
     printf '[[routes]]\nprefix = "192.168.1.0/24"\nvia = "fd00::1"\n'
   } > profile.toml
+  # another network, by hand
+  "$W" ca --unencrypted --name "other CA" --networks fd0b::/64 --out other-ca >/dev/null 2>&1
+  "$W" sign --ca-key other-ca.key --valid-for 1d --public-key phone.pub --name phone --out other \
+    --addresses fd0b::2/64 >/dev/null 2>&1
+  {
+    printf 'certificate = """\n%s"""\n' "$(cat other.crt)"
+    printf 'key = """\n%s"""\n' "$(cat phone.key)"
+    printf 'ca = ["""\n%s"""]\n' "$(cat other-ca.crt)"
+  } > other.toml
 )
 PORT=${PORT:-47321}
 cat > "$WORK/server.toml" <<CONF
@@ -57,6 +66,8 @@ done
 INVITE=$("$S" code --admin "$WORK/server.sock" --name phone --groups staff)
 SECOND=$("$S" code --admin "$WORK/server.sock" --name tablet)
 MACHINE=$("$S" code --admin "$WORK/server.sock" --name kiosk --machine)
+THIRD=$("$S" code --admin "$WORK/server.sock" --name tv)
 javac -d "$WORK/classes" dev/nefario/weft/*.java
 java --enable-native-access=ALL-UNNAMED -Djava.library.path=../target/release -cp "$WORK/classes" \
-  dev.nefario.weft.Test "$WORK/profile.toml" "$INVITE" "$SECOND" "$MACHINE"
+  dev.nefario.weft.Test "$WORK/profile.toml" "$INVITE" "$SECOND" "$MACHINE" \
+  "$THIRD" "$WORK/other.toml"

@@ -7,7 +7,9 @@
     <string name="import_profile">Import profile</string>
     <string name="import_failed">This profile can\'t be used: %1$s</string>
     <string name="no_profiles">No profiles yet. Join a network with an invite, or import a Peerlark configuration with its certificate, key and CA inline.</string>
-    <string name="no_profile">No profile selected</string>
+    <string name="no_profile">No network is switched on</string>
+    <string name="not_together">%1$s can\'t be used with the networks that are on: %2$s</string>
+    <string name="left_out">Not in this network now: %1$s</string>
     <string name="delete">Delete</string>
     <string name="delete_title">Delete %1$s?</string>
     <string name="delete_text">Its key is deleted with it.</string>
@@ -25,7 +27,7 @@
     <string name="signing_in">Peerlark: signing in to %1$s</string>
     <string name="removed">The enrollment server removed this device from the network.</string>
     <string name="not_enrolled">This profile isn\'t enrolled.</string>
-    <string name="busy">The VPN is busy with another profile: disconnect first.</string>
+    <string name="busy">The VPN is busy with other networks: disconnect first.</string>
     <string name="reauth_gone">Signing in was interrupted: start again.</string>
     <string name="channel_notices">Network notices</string>
     <string name="channel_account">Signing in</string>
@@ -99,6 +101,7 @@
     <string name="offers_undecided">Not used until you accept it</string>
     <string name="offers_left_out">Left out: %1$s</string>
     <string name="offers_accept">Use</string>
+    <string name="offers_take">Use this network\'s instead</string>
     <string name="offers_reject">Don\'t use</string>
     <string name="offers_accept_all">Use all new</string>
     <string name="offers_reconnect">Peerlark connects again to use your choices.</string>

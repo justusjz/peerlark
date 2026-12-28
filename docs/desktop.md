@@ -3,7 +3,7 @@
 `peerlark-desktop` is a window and an icon in the panel for the networks of a computer with Linux, macOS,
 Windows or FreeBSD: join a network with an invite, connect and disconnect it, see its devices, and
 decide which of its routes, names and segments to use and what gets through the firewall. It does the
-same as the Android app, except that several networks can be connected at the same time.
+same as the Android app.
 
 ![The window: the networks on the left, one of them with its offers, addresses and devices on the right](assets/desktop.png)
 

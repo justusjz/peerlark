@@ -13,9 +13,9 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 
 /**
- * The Quick Settings tile: connects with the selected profile, or
+ * The Quick Settings tile: connects with the profiles that are on, or
  * disconnects. Opens the app where that takes the user: to allow the VPN,
- * to pick a profile, or if Android doesn't let us start the VPN from here.
+ * to switch one on, or if Android doesn't let us start the VPN from here.
  */
 class WeftTileService : TileService() {
     /** While the tile is visible: follows the VPN's state. */
@@ -45,13 +45,12 @@ class WeftTileService : TileService() {
     }
 
     private fun connect() {
-        val profile = Profiles(this).selected()
-        if (profile == null || VpnService.prepare(this) != null) {
+        if (Profiles(this).on().isEmpty() || VpnService.prepare(this) != null) {
             openApp()
             return
         }
         try {
-            WeftVpnService.connect(this, profile)
+            WeftVpnService.connect(this)
         } catch (e: IllegalStateException) {
             // ForegroundServiceStartNotAllowedException: from the app, then
             Log.w(TAG, "can't start the VPN from the tile", e)
@@ -72,8 +71,9 @@ class WeftTileService : TileService() {
             is State.Failed -> getString(R.string.tile_failed)
             is State.Stopped -> {
                 val profiles = Profiles(this)
-                val id = profiles.selected()
-                profiles.list().find { it.id == id }?.name ?: getString(R.string.no_profile)
+                val on = profiles.on()
+                profiles.list().filter { it.id in on }.joinToString(", ") { it.name }
+                    .ifEmpty { getString(R.string.no_profile) }
             }
         }
         tile.updateTile()

@@ -35,9 +35,30 @@ on whatever network it's on then.
 A profile is listed by its name: an enrolled one's is the network's (its
 CA's name, as the server's setup gave it), an imported one's the
 certificate's. "Rename" in its menu (⋮) changes it, only on the phone.
-Choosing another profile while connected switches to it. The Quick Settings
-tile connects to the chosen profile and disconnects; a long press on it
-opens the app, to choose another.
+The Quick Settings tile connects and disconnects; a long press on it opens
+the app.
+
+### Several networks
+
+Each profile is switched on or off, and "Connect" connects to the networks of
+all that are on, in one VPN: one node with a certificate for each, and one
+DNS resolver with the names and zones of all of them (see "Several Networks"
+in docs/configuration.md). Switching one on or off while connected sets the
+VPN up anew, for which it's interrupted for a moment.
+
+Networks only go together if none has a say about another's addresses: the
+CA of each must be restricted to networks of its own (`peerlark ca
+--networks`). Otherwise the app says why, and leaves the profile off. An
+enrolled one that can't be used with the others later on (it was removed, its
+certificate expired, or it got addresses in common with one switched on
+before it) is left out while the others go on, and says why in the list.
+
+If two networks have the same DNS zone, the one switched on first has it.
+"Use this network's instead", under "Routes, names and segments" of the other one, changes
+that.
+
+Settings for the whole node (`listen`, `dns_servers` ...) in an imported
+profile come from the first one that is on; the smallest `mtu` of all counts.
 
 Host names in `[hosts]` are resolved with the DNS servers of the network the
 phone is on, unless the profile sets `dns_servers`.
@@ -81,7 +102,8 @@ tunnel (routes for `0.0.0.0/0` and `::/0` through a gateway).
 With a full tunnel, turn it on (with "Always-on VPN") if nothing may go past
 the network: the app connects again by itself, with a new VPN, when the
 network changes what the VPN needs (addresses or routes from the server, a
-route or zone accepted or rejected, a firewall rule, another profile), and
+route or zone accepted or rejected, a firewall rule, a profile switched on or
+off), and
 when Peerlark ends by a fault, the VPN is off. Between the old VPN and the new
 one, and after such an end, Android sends everything through the underlying
 network, unless that setting blocks it.

@@ -14,7 +14,11 @@
 //! but every change replaces the whole text, so there's nothing to finish
 //! after a crash.
 
-use std::{io, path::Path};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
 
 use crossbeam_channel::{Receiver, Sender, bounded};
 use zeroize::Zeroizing;
@@ -22,7 +26,7 @@ use zeroize::Zeroizing;
 use crate::{
     controlplane::sign::SigningKey,
     enroll::{
-        agent::{self, Agent, Command, Store},
+        agent::{self, Command, Store},
         client::{self, Client, Error, Pending},
         https::Https,
         message::{ErrorCode, Invite, Notice, SignedBundle, hex, normalize_handback_code},
@@ -357,37 +361,88 @@ pub fn default_profile() -> String {
     format!("listen = \"[::]:0\"\nenrollment = \"{PLACEHOLDER}\"\n")
 }
 
-/// The configuration of `profile` (which says `enrollment = "state"`) with
-/// `state`, and `routes`, the user's decisions on what the network offers
-/// (the text of `accepted.toml`, see `decide`; none: none decided): as
-/// `Config::read_files` reads a state directory. What the network offers,
-/// and what became of it, is in `offers`.
-pub fn config(profile: &str, state: &State, routes: Option<&str>) -> Result<Config, String> {
-    let mut config = Config::parse(profile)?;
-    if config.enrollment.as_deref() != Some(Path::new(PLACEHOLDER)) {
-        return Err(format!(
-            "an enrolled profile has enrollment = \"{PLACEHOLDER}\""
-        ));
+/// A profile the app keeps, for a node in its network: alone, or with other
+/// profiles.
+#[derive(Clone)]
+pub struct Member {
+    /// The app's name for it, for `Event`s and `Enrollment`'s commands: not
+    /// empty, and each member's own.
+    pub id: String,
+    /// What messages about several networks call it.
+    pub name: String,
+    /// Its configuration (with `enrollment = "state"` if it's enrolled).
+    pub profile: String,
+    pub state: Option<State>,
+    /// The user's decisions on what the network offers (the text of
+    /// `accepted.toml`, see `decide`; none: none decided).
+    pub routes: Option<String>,
+}
+
+/// The ID of the only member (see `Member::alone`).
+pub const ALONE: &str = "alone";
+
+impl Member {
+    /// The only one there is.
+    pub fn alone(profile: &str, state: &State, routes: Option<&str>) -> Member {
+        Member {
+            id: ALONE.into(),
+            name: String::new(),
+            profile: profile.into(),
+            state: Some(state.clone()),
+            routes: routes.map(String::from),
+        }
     }
-    let (key, new_key) = state.keys();
-    let bundle = Zeroizing::new(state::encode_bundle(&state.bundle));
-    let dir = Path::new(PLACEHOLDER);
-    config
-        .read_files(|path| {
-            let text = if path == dir.join(state::BUNDLE) {
-                Some(bundle.clone())
-            } else if path == dir.join(state::KEY) {
-                key.clone()
-            } else if path == dir.join(state::NEW_KEY) {
-                new_key.clone()
-            } else if path == dir.join(state::DECISIONS) {
-                routes.map(|text| Zeroizing::new(text.to_owned()))
-            } else {
-                None
-            };
-            text.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()))
-        })
-        .map_err(|e| e.to_string())?;
+}
+
+/// The configuration of `profile` (which says `enrollment = "state"`) with
+/// `state` and the decisions `routes`, as `combined` for a single member.
+pub fn config(profile: &str, state: &State, routes: Option<&str>) -> Result<Config, String> {
+    combined(&[Member::alone(profile, state, routes)])
+}
+
+/// The configuration of one node in the networks of all `members`: as
+/// `Config::read_files` reads state directories, whose names are the
+/// members' IDs here. What the networks offer, and what became of it, is in
+/// `offers` and `overview`; an enrolled one the node can't be in for now is
+/// left out.
+pub fn combined(members: &[Member]) -> Result<Config, String> {
+    let mut configs = Vec::new();
+    for (i, member) in members.iter().enumerate() {
+        if member.id.is_empty() || members[..i].iter().any(|m| m.id == member.id) {
+            return Err(format!("the profile ID {:?} is empty or taken", member.id));
+        }
+        let mut config = Config::parse(&member.profile)?;
+        let enrolled = config.enrollment.as_deref() == Some(Path::new(PLACEHOLDER));
+        if enrolled != member.state.is_some() {
+            return Err(match enrolled {
+                true => "the enrollment's state is missing".into(),
+                false => format!("an enrolled profile has enrollment = \"{PLACEHOLDER}\""),
+            });
+        }
+        if enrolled {
+            config.enrollment = Some(PathBuf::from(&member.id));
+        }
+        configs.push((member.name.clone(), config));
+    }
+    let mut config = Config::combined(configs)?;
+    let read = |path: &Path| {
+        let member = members
+            .iter()
+            .find(|m| path.parent() == Some(m.id.as_ref()));
+        let member = member.and_then(|m| Some((m, m.state.as_ref()?)));
+        let text = member.and_then(|(member, state)| {
+            let (key, new_key) = state.keys();
+            match path.file_name()?.to_str()? {
+                state::BUNDLE => Some(Zeroizing::new(state::encode_bundle(&state.bundle))),
+                state::KEY => key,
+                state::NEW_KEY => new_key,
+                state::DECISIONS => member.routes.clone().map(Zeroizing::new),
+                _ => None,
+            }
+        });
+        text.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()))
+    };
+    config.read_files(read).map_err(|e| e.to_string())?;
     Ok(config)
 }
 
@@ -414,6 +469,55 @@ pub fn offers(config: &Config) -> Offers<'_> {
     }
 }
 
+/// What the enrolled network of a member offers, or why the node isn't in it.
+#[derive(serde::Serialize)]
+pub struct Overview<'a> {
+    /// The member's.
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<&'a str>,
+    #[serde(flatten)]
+    offers: Offers<'a>,
+}
+
+/// For each enrolled network of `config` (see `combined`): how it is with the
+/// others, for the app.
+pub fn overview(config: &Config) -> Vec<Overview<'_>> {
+    let used = config.all_networks().filter_map(|network| {
+        Some(Overview {
+            id: network.enrolled.as_ref()?.dir.display().to_string(),
+            left_out: None,
+            offers: offers(network),
+        })
+    });
+    let aside = config.aside.iter().map(|aside| Overview {
+        id: aside.enrolled.dir.display().to_string(),
+        left_out: Some(&aside.reason),
+        offers: Offers {
+            routes: &[],
+            zones: &[],
+            segments: &[],
+        },
+    });
+    used.chain(aside).collect()
+}
+
+/// The decisions `routes` (as for `config`), with the DNS zone `zone` taken
+/// from the other network that has it (see `OfferedZone::taken_by`). The
+/// others' decisions then need `yield_zone`.
+pub fn take_zone(routes: Option<&str>, zone: &str) -> Result<String, String> {
+    let mut decisions = routes.map_or(Ok(Default::default()), state::Decisions::parse)?;
+    decisions.prefer_zone(zone.parse()?);
+    Ok(decisions.text())
+}
+
+/// The decisions `routes` of a network that another one takes `zone` from.
+pub fn yield_zone(routes: &str, zone: &str) -> Result<String, String> {
+    let mut decisions = state::Decisions::parse(routes)?;
+    decisions.yield_zone(&zone.parse()?);
+    Ok(decisions.text())
+}
+
 /// The decisions on what the network offers (`routes`, as for `config`),
 /// with `names` accepted (or rejected) from now on: routes' prefixes, DNS
 /// zones, and what segments carry, as `<segment>=<destination>`. Prefixes
@@ -437,17 +541,17 @@ pub fn decide(routes: Option<&str>, names: &[String], accept: bool) -> Result<St
     Ok(decisions.text())
 }
 
-/// What the enrollment thread tells the app.
+/// What the enrollment thread tells the app, about the member with this ID.
 // few of them, and short-lived
 #[allow(clippy::large_enum_variant)]
 pub enum Event {
     /// Store this state (replacing the old one), then answer: the thread
     /// waits for it.
-    Store(State, Stored),
+    Store(String, State, Stored),
     /// A notice for the user.
-    Notice(Notice),
+    Notice(String, Notice),
     /// The user has to sign in again.
-    Reauth,
+    Reauth(String),
 }
 
 /// The app's answer to `Event::Store`: whether it stored the state.
@@ -459,79 +563,90 @@ impl Stored {
     }
 }
 
-/// The enrollment thread of an enrolled profile, with or without a node:
-/// polls and renews (see `agent`), until stopped or the device was removed.
+/// The enrollment thread of enrolled profiles, with or without a node:
+/// polls and renews (see `agent`), until stopped or the device was removed
+/// from all their networks.
 pub struct Enrollment {
     commands: Sender<Command>,
     events: Receiver<Event>,
 }
 
-/// After a new state was stored: what the node (if any) does with it.
-pub type Apply = Box<dyn FnMut(&State) -> io::Result<()> + Send>;
+/// After a new state was stored, of the member with this ID: what the node
+/// (if any) does with it.
+pub type Apply = Box<dyn FnMut(&str, &State) -> io::Result<()> + Send>;
 
 struct EventStore {
-    state: State,
+    /// By the members' IDs.
+    states: BTreeMap<String, State>,
     events: Sender<Event>,
     apply: Apply,
 }
 
 impl EventStore {
-    fn store(&mut self, state: State) -> io::Result<()> {
+    /// Have the app store the state of the member `dir`, changed by `change`.
+    fn store(&mut self, dir: &Path, change: impl FnOnce(&State) -> State) -> io::Result<()> {
+        let id = dir.display().to_string();
+        let current = self.states.get_mut(&id);
+        let current = current.ok_or_else(|| io::Error::other("no such profile"))?;
+        let state = change(current);
         let (answer, stored) = bounded(1);
         self.events
-            .send(Event::Store(state.clone(), Stored(answer)))
+            .send(Event::Store(id, state.clone(), Stored(answer)))
             .map_err(|_| io::Error::other("the app doesn't take the state"))?;
         stored
             .recv()
             .map_err(|_| io::Error::other("the app didn't store the state"))??;
-        self.state = state;
+        *current = state;
         Ok(())
     }
 }
 
 impl Store for EventStore {
-    fn new_key(&mut self, _: &Path, key: &SigningKey) -> io::Result<()> {
-        let state = self.state.with_new_key(key);
-        self.store(state)
+    fn new_key(&mut self, dir: &Path, key: &SigningKey) -> io::Result<()> {
+        self.store(dir, |state| state.with_new_key(key))
     }
 
-    fn bundle(&mut self, _: &Path, bundle: &SignedBundle) -> io::Result<()> {
-        let state = self.state.with_bundle(bundle);
-        self.store(state)?;
-        (self.apply)(&self.state)
+    fn bundle(&mut self, dir: &Path, bundle: &SignedBundle) -> io::Result<()> {
+        self.store(dir, |state| state.with_bundle(bundle))?;
+        let id = dir.display().to_string();
+        (self.apply)(&id, &self.states[&id])
     }
 
-    fn notice(&mut self, notice: &Notice) {
-        let _ = self.events.send(Event::Notice(notice.clone()));
+    fn notice(&mut self, dir: &Path, notice: &Notice) {
+        let event = Event::Notice(dir.display().to_string(), notice.clone());
+        let _ = self.events.send(event);
     }
 
-    fn reauth(&mut self) {
-        let _ = self.events.send(Event::Reauth);
+    fn reauth(&mut self, dir: &Path) {
+        let _ = self.events.send(Event::Reauth(dir.display().to_string()));
     }
 }
 
 impl Enrollment {
-    /// Start the thread for `config` (from `config`, with `state`). `apply`
-    /// gets every new state once the app stored it.
-    pub fn start(config: &Config, state: &State, apply: Apply) -> io::Result<Enrollment> {
-        let enrolled = config
-            .enrolled
-            .as_ref()
-            .ok_or_else(|| io::Error::other("not an enrolled profile"))?;
-        let agent = Agent::new(enrolled)?;
+    /// Start the thread for the enrolled ones of `members`, whose
+    /// configuration is `config` (see `combined`). `apply` gets every new
+    /// state once the app stored it.
+    pub fn start(config: &Config, members: &[Member], apply: Apply) -> io::Result<Enrollment> {
+        let agents = agent::agents_by_dir(config)?;
+        if agents.is_empty() {
+            return Err(io::Error::other("not an enrolled profile"));
+        }
         let https = Https::system()?;
         let (commands, received) = bounded(4);
         // a few notices may wait while the app stores a state
         let (sender, events) = bounded(32);
+        let states = members
+            .iter()
+            .filter_map(|m| Some((m.id.clone(), m.state.clone()?)));
         let store = EventStore {
-            state: state.clone(),
+            states: states.collect(),
             events: sender,
             apply,
         };
         std::thread::Builder::new()
             .name("enroll".into())
             .spawn(move || {
-                if let Err(e) = agent::run(vec![agent], https, store, &received, false) {
+                if let Err(e) = agent::run(agents, https, store, &received, false) {
                     log::error!(error:% = e; "enrollment failed");
                 }
             })?;
@@ -548,22 +663,23 @@ impl Enrollment {
         let _ = self.commands.try_send(Command::Stop);
     }
 
-    /// Start signing in again: where the user signs in.
-    pub fn reauth(&self) -> Result<String, String> {
-        agent::start_reauth(Some(&self.commands), None)
+    /// Start signing in again, to the network of the member `id`: where the
+    /// user signs in.
+    pub fn reauth(&self, id: &str) -> Result<String, String> {
+        agent::start_reauth(Some(&self.commands), Some(id.into()))
     }
 
-    /// Ask the server for a new bundle now (see `agent::Refreshed`): a new
+    /// Ask the member `id`'s server for a new bundle now (see `agent::Refreshed`): a new
     /// one comes as an `Event::Store`, as at any poll. Blocks until the
     /// server answered.
-    pub fn refresh(&self) -> Result<Refreshed, String> {
-        agent::refresh(Some(&self.commands), None)
+    pub fn refresh(&self, id: &str) -> Result<Refreshed, String> {
+        agent::refresh(Some(&self.commands), Some(id.into()))
     }
 
     /// Finish signing in again with the code; the error says whether
     /// another code may be tried.
-    pub fn reauth_code(&self, code: &str) -> Result<(), CollectError> {
-        agent::finish_reauth(Some(&self.commands), None, code.to_owned())
+    pub fn reauth_code(&self, id: &str, code: &str) -> Result<(), CollectError> {
+        agent::finish_reauth(Some(&self.commands), Some(id.into()), code.to_owned())
             .map_err(|(message, again)| CollectError { message, again })
     }
 }
@@ -577,16 +693,39 @@ mod tests {
     };
 
     fn bundle(ca: &SigningKey, key: &SigningKey, removed: bool) -> SignedBundle {
+        bundle_in(None, ca, key, removed)
+    }
+
+    /// In the network `net`::/64, with a CA for only that, a route and a zone;
+    /// none: in fd00::/64, with a CA for any.
+    fn bundle_in(
+        net: Option<&str>,
+        ca: &SigningKey,
+        key: &SigningKey,
+        removed: bool,
+    ) -> SignedBundle {
+        let scope = net.map(|net| vec![format!("{net}::/64").parse().unwrap()]);
+        let net = net.unwrap_or("fd00");
+        let address = |host: u8| format!("{net}::{host}").parse().unwrap();
+        let zone = |zone: &str| crate::node::resolver::zones::Forward {
+            zones: vec![zone.into()],
+            servers: vec![format!("{net}::53").parse().unwrap()],
+            fallback: true,
+        };
+        let zones = match scope {
+            Some(_) => vec![zone("internal")],
+            None => Vec::new(),
+        };
         let anchor = TrustAnchor {
             public_key: ca.public_key().clone(),
             name: None,
             not_after: None,
-            networks: None,
+            networks: scope,
         };
         let certificate = Certificate::issue(
             Tbs {
                 name: "phone".into(),
-                addresses: vec!["fd00::5/64".parse().unwrap()],
+                addresses: vec![format!("{net}::5/64").parse().unwrap()],
                 groups: vec!["staff".into()],
                 segments: vec![],
                 hostnames: vec![],
@@ -607,13 +746,13 @@ mod tests {
                     certificate,
                     cas: vec![anchor],
                     blocked: vec![],
-                    lighthouses: vec!["fd00::1".parse().unwrap()],
+                    lighthouses: vec![address(1)],
                     relays: vec![],
-                    hosts: vec![("fd00::1".parse().unwrap(), vec!["192.0.2.1:4242".into()])],
-                    dns_forward: Vec::new(),
+                    hosts: vec![(address(1), vec!["192.0.2.1:4242".into()])],
+                    dns_forward: zones,
                     routes: vec![crate::enroll::message::Route {
                         prefix: "192.168.1.0/24".parse().unwrap(),
-                        via: "fd00::1".parse().unwrap(),
+                        via: address(1),
                         backups: Vec::new(),
                     }],
                     segments: Vec::new(),
@@ -733,6 +872,177 @@ mod tests {
         assert!(parsed.summary().removed);
         assert_eq!(parsed.keys(), (None, None));
         assert!(config_err(&removed).contains("removed"));
+    }
+
+    /// A new member of the network `net` (see `bundle_in`).
+    fn member(id: &str, net: Option<&str>, routes: Option<String>) -> Member {
+        let (ca, key) = (SigningKey::generate(), SigningKey::generate());
+        let bundle = bundle_in(net, &ca, &key, false);
+        Member {
+            id: id.into(),
+            name: "home".into(),
+            profile: default_profile(),
+            state: Some(State::new(
+                &bundle,
+                Some(&encode_key(LABEL_PRIVATE_KEY, &key)),
+                None,
+            )),
+            routes,
+        }
+    }
+
+    /// Several profiles are one node, with the zones and routes of all.
+    #[test]
+    fn several_profiles() {
+        use crate::controlplane::status::RouteState::{Accepted, LeftOut};
+        let all = ["192.168.1.0/24".to_string(), "internal".into()];
+        let decided = decide(None, &all, true).unwrap();
+        let mut members = [
+            member("a", Some("fd0a"), Some(decided.clone())),
+            member("b", Some("fd0b"), Some(decided.clone())),
+        ];
+        members[1].profile = format!("mtu = 1300\n{}", default_profile());
+        let both = combined(&members).unwrap();
+        // the same name twice: still two
+        let names: Vec<_> = both.all_networks().map(|n| n.name.clone()).collect();
+        assert_eq!(names, [Some("home".into()), Some("home (2)".into())]);
+        let interface = crate::node::instance::inspect(&both).unwrap();
+        let addresses: Vec<_> = interface.addresses.iter().map(|a| a.to_string()).collect();
+        assert_eq!(addresses, ["fd0a::5/64", "fd0b::5/64"]);
+        assert_eq!((interface.mtu, both.routes.len()), (1300, 1));
+        assert!(!interface.dns.is_empty());
+        let zones = |members: &[Member]| {
+            let config = combined(members).unwrap();
+            let overview = overview(&config);
+            let ids: Vec<_> = overview.iter().map(|o| o.id.as_str()).collect();
+            assert_eq!(ids, ["a", "b"]);
+            [0, 1].map(|i| overview[i].offers.zones[0].clone())
+        };
+        let [first, second] = zones(&members);
+        assert_eq!((first.state, second.state), (Accepted, LeftOut));
+        assert_eq!(second.taken_by.as_deref(), Some("home"));
+        // taken by the second one, and back
+        members[1].routes = Some(take_zone(Some(&decided), "internal").unwrap());
+        let [first, second] = zones(&members);
+        assert_eq!((first.state, second.state), (LeftOut, Accepted));
+        members[0].routes = Some(take_zone(Some(&decided), "internal").unwrap());
+        let second = members[1].routes.clone().unwrap();
+        members[1].routes = Some(yield_zone(&second, "internal").unwrap());
+        let [first, second] = zones(&members);
+        assert_eq!((first.state, second.state), (Accepted, LeftOut));
+
+        // one by hand, with settings for the whole node
+        let hand = |state| Member {
+            state,
+            profile: "enrollment = \"elsewhere\"".into(),
+            ..members[0].clone()
+        };
+        assert!(combined(&[hand(None)]).is_err());
+        assert!(combined(&[hand(members[0].state.clone())]).is_err());
+        // an ID twice, or none
+        assert!(combined(&[members[0].clone(), members[0].clone()]).is_err());
+        assert!(combined(&[]).is_err());
+    }
+
+    /// One the node can't be in with the others is left out, and says why.
+    #[test]
+    fn profiles_left_out() {
+        use crate::node::files;
+        let left_out = |members: &[Member]| {
+            let config = combined(members).unwrap();
+            assert!(crate::node::instance::inspect(&config).is_ok());
+            let overview = overview(&config);
+            let out = overview
+                .iter()
+                .filter_map(|o| Some((o.id.clone(), o.left_out?)));
+            let out: Vec<_> = out.map(|(id, why)| (id, why.to_string())).collect();
+            assert_eq!(out.len(), 1, "{out:?}");
+            out.into_iter().next().unwrap()
+        };
+        let home = member("home", Some("fd0a"), None);
+        // the same addresses
+        let (id, why) = left_out(&[home.clone(), member("too", Some("fd0a"), None)]);
+        assert!(id == "too" && why.contains("in common"), "{why}");
+        // CAs from before there were networks in them
+        let (id, why) = left_out(&[member("old", None, None), member("older", None, None)]);
+        assert!(id == "older" && why.contains("any address"), "{why}");
+        // removed
+        let mut gone = member("gone", Some("fd0b"), None);
+        let (ca, key) = (SigningKey::generate(), SigningKey::generate());
+        let removed = bundle_in(Some("fd0b"), &ca, &key, true);
+        gone.state = Some(gone.state.unwrap().with_bundle(&removed));
+        let (id, why) = left_out(&[gone.clone(), home]);
+        assert!(id == "gone" && why.contains("removed"), "{why}");
+        assert!(combined(std::slice::from_ref(&gone)).is_err());
+        // next to one by hand: no server to ask, but a network
+        let (ca, key) = (SigningKey::generate(), SigningKey::generate());
+        let hand = bundle_in(Some("fd0a"), &ca, &key, false);
+        let network = hand.bundle().network.as_ref().unwrap();
+        let profile = format!(
+            "certificate = \"\"\"\n{}\"\"\"\nkey = \"\"\"\n{}\"\"\"\nca = [\"\"\"\n{}\"\"\"]\n",
+            *files::encode_pem(files::LABEL_CERTIFICATE, network.certificate.as_bytes()),
+            *encode_key(LABEL_PRIVATE_KEY, &key),
+            files::encode_ca(&network.cas[0]),
+        );
+        let hand = Member {
+            profile,
+            state: None,
+            ..member("hand", None, None)
+        };
+        let config = combined(&[hand, gone]).unwrap();
+        assert!(crate::node::instance::inspect(&config).is_ok());
+        assert_eq!(config.enrollments().count(), 0);
+    }
+
+    /// Each state goes to its profile.
+    #[test]
+    fn stores_each_state() {
+        let (a, b) = (
+            member("a", Some("fd0a"), None),
+            member("b", Some("fd0b"), None),
+        );
+        let states = [&a, &b].map(|m| (m.id.clone(), m.state.clone().unwrap()));
+        let (events, received) = bounded(4);
+        let (applied, apply) = bounded(4);
+        let mut store = EventStore {
+            states: states.into(),
+            events,
+            apply: Box::new(move |id, state| {
+                applied
+                    .send((id.to_owned(), state.text().to_owned()))
+                    .unwrap();
+                Ok(())
+            }),
+        };
+        let app = std::thread::spawn(move || {
+            let mut stored = Vec::new();
+            while let Ok(event) = received.recv() {
+                match event {
+                    Event::Store(id, state, answer) => {
+                        stored.push((id, state.text().to_owned()));
+                        answer.answer(Ok(()));
+                    }
+                    Event::Reauth(id) => stored.push((id, "reauth".into())),
+                    Event::Notice(..) => panic!(),
+                }
+            }
+            stored
+        });
+        let new_key = SigningKey::generate();
+        store.new_key(Path::new("b"), &new_key).unwrap();
+        let (ca, key) = (SigningKey::generate(), SigningKey::generate());
+        let bundle = bundle_in(Some("fd0a"), &ca, &key, false);
+        store.bundle(Path::new("a"), &bundle).unwrap();
+        store.reauth(Path::new("b"));
+        assert!(store.new_key(Path::new("c"), &new_key).is_err());
+        drop(store);
+        let stored = app.join().unwrap();
+        let with_key = b.state.unwrap().with_new_key(&new_key);
+        assert_eq!(stored[0], ("b".into(), with_key.text().to_owned()));
+        assert_eq!(stored[1], apply.recv().unwrap());
+        assert_eq!(stored[1].0, "a");
+        assert_eq!(stored[2], ("b".into(), "reauth".into()));
+        assert!(apply.recv().is_err());
     }
 
     fn config_err(state: &State) -> String {
