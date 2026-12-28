@@ -81,6 +81,18 @@ impl<'a> Value<'a> {
         bytes[end..].iter().all(|&b| b == 0).then_some(value)
     }
 
+    /// The bytes of the value at the start of `bytes`, in the deterministic
+    /// encoding, if nothing but zero bytes follow it: a padded item, for
+    /// data whose padding is authenticated (hidden handshake messages), but
+    /// whose item alone is signed. Use `decode_deterministic` on the result.
+    pub fn strip_padding(bytes: &'a [u8]) -> Option<&'a [u8]> {
+        let (_, end) = Decoder::new(bytes, true).run()?;
+        bytes[end..]
+            .iter()
+            .all(|&b| b == 0)
+            .then_some(&bytes[..end])
+    }
+
     /// The deterministic encoding: map keys sorted by their encoded bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.encoded_len());

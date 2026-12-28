@@ -347,6 +347,7 @@ fn settings(config: &Config) -> Settings {
             advertise: config.advertise.clone(),
             report_interval: (config.report_interval > 0)
                 .then(|| Duration::from_secs(config.report_interval)),
+            require_contact_key: config.require_contact_key,
         },
         relay: Relays {
             relays: config.relays.clone(),

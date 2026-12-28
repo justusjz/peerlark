@@ -502,7 +502,7 @@ pub fn handshake(data: &[u8]) {
         // anew every time (from the same message 1)
         static MESSAGE_1: OnceLock<Vec<u8>> = OnceLock::new();
         let message_1 = MESSAGE_1.get_or_init(|| message_1);
-        let (responder, _) =
+        let (mut responder, _) =
             respond_to(&ids.responder, message_1, NOW, |_| true, || Some(1)).unwrap();
         if responder.check_message_3(message).is_ok() {
             responder.accept();
@@ -1098,6 +1098,7 @@ pub fn fragment_with(message: u8, index: u16, count: u16, payload: &[u8], token:
         header: Header {
             message,
             handshake_id: HANDSHAKE_ID,
+            hidden: false,
             token,
         },
         body: Body::Fragment {
@@ -1116,6 +1117,7 @@ pub fn ack_with(message: u8, count: u16, bitmap: &[u8], token: Token) -> Vec<u8>
         header: Header {
             message,
             handshake_id: HANDSHAKE_ID,
+            hidden: false,
             token,
         },
         body: Body::Ack { count, bitmap },
@@ -1127,6 +1129,7 @@ fn header(message: u8, path: bool, validated: bool) -> Header {
     Header {
         message,
         handshake_id: HANDSHAKE_ID,
+        hidden: false,
         token: if validated {
             TOKENS[usize::from(path)]
         } else {
@@ -1261,6 +1264,7 @@ pub fn seeds() -> Vec<(&'static str, Vec<u8>)> {
     let message = Message::Query {
         overlay: "fd00::2".parse().unwrap(),
         connect: false,
+        rekey: false,
     }
     .encode();
     let mut ipv6 = vec![0u8; 48];
@@ -1280,7 +1284,7 @@ pub fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         1,
         NOW,
     );
-    let (responder2, message_2b) =
+    let (mut responder2, message_2b) =
         respond_to(&ids.responder, &message_1b, NOW, |_| true, || Some(1)).unwrap();
     let checked = initiator2
         .check_message_2(&ids.initiator, &message_2b, NOW)

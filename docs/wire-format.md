@@ -280,8 +280,8 @@ ends the transport it came in. The initiator only starts over once none are left
 brought a valid message 2 in time.
 
 **At the responder,** the same message 1 may arrive in several handshakes. It recognizes the
-copies (e.g. by a hash; of the decrypted message in hidden handshakes, whose copies are encrypted
-with different nonces) and answers all of them with the same message 2, made once, while the
+copies (e.g. by a hash; of the decrypted message in hidden handshakes, whose copies may be
+encrypted with different nonces) and answers all of them with the same message 2, made once, while the
 first is incomplete. The first valid message 3 completes the handshake, whichever transport it
 arrives in, and ends the others. A responder that treats them as separate handshakes (as Peerlark did
 up to 0.3.2) still works: each gets its own message 2, the initiator completes one of them, and
@@ -1203,7 +1203,10 @@ Body3 {
 }
 ```
 
-The fields mean what they mean in the plain form (see Messages). With messages as their CBOR
+The fields mean what they mean in the plain form (see Messages). An initiator whose suite is
+one of 2 to 9 uses suite 10 to 13 with the same components here (e.g. 13 for 5 and 9); one with
+suite 1 makes plain handshakes only. A responder accepts suite 10 to 13 here if it accepts
+any suite with the same components. With messages as their CBOR
 items, and `(a, b, ...)` the length-prefixed concatenation of suites 10 to 13:
 
 - The responder signs `(msg1, body)` with the context `"peerlark handshake v4 responder"`.

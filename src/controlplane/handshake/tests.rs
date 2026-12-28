@@ -28,7 +28,7 @@ impl Initiator {
 }
 
 impl Responder {
-    fn handle_message_3(self, message_3: &[u8]) -> Result<Established, HandshakeError> {
+    fn handle_message_3(mut self, message_3: &[u8]) -> Result<Established, HandshakeError> {
         self.check_message_3(message_3)?;
         Ok(self.accept())
     }
@@ -754,7 +754,7 @@ fn v2_signatures_dont_count_for_v3() {
     let suite = Suite::MlKem1024P384V3;
     let p = pair_with(suite);
     let (_, m1) = Initiator::start(&p.a, suite, ip("fd00::2"), 1, NOW);
-    let (responder, m2) = respond(&p.b, &m1, NOW, allow_all, || Some(2)).unwrap();
+    let (mut responder, m2) = respond(&p.b, &m1, NOW, allow_all, || Some(2)).unwrap();
     for (context, data) in [
         (
             INITIATOR_CONTEXT,
@@ -1070,4 +1070,293 @@ fn messages_in_the_old_field_order() {
         initiator.handle_message_2(&p.a, &old_m2, NOW),
         Err(HandshakeError::Malformed)
     ));
+}
+
+// --- hidden handshakes ---------------------------------------------------
+
+const HIDDEN_SUITE: Suite = Suite::MlKem1024P384V3;
+
+/// Run a hidden handshake from a to b, with message 1 encrypted with
+/// `key` and b accepting `accepted`. Returns both tunnels and the messages
+/// as sent.
+fn hidden_handshake(
+    p: &Pair,
+    key: &ContactKey,
+    accepted: &[ContactKey],
+) -> Result<(Established, Established, [Vec<u8>; 3]), HandshakeError> {
+    let (initiator, m1) = Initiator::start_hidden(&p.a, HIDDEN_SUITE, ip("fd00::2"), 11, NOW, key);
+    assert!(initiator.is_hidden());
+    let (mut responder, m2) = respond_hidden(&p.b, accepted, &m1, NOW, || Some(22))?;
+    assert!(responder.is_hidden());
+    // the initiator is only known with message 3
+    assert!(responder.peer().is_none());
+    let (m3, a) = initiator.handle_message_2(&p.a, &m2, NOW)?;
+    responder.check_message_3(&m3)?;
+    assert_eq!(responder.peer().unwrap().tbs().address(), ip("fd00::1"));
+    let b = responder.accept();
+    Ok((a, b, [m1, m2, m3]))
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn hidden_handshake_completes() {
+    let p = pair_with(HIDDEN_SUITE);
+    let key = [5; 32];
+    let (a, b, messages) = hidden_handshake(&p, &key, &[key]).unwrap();
+    assert_eq!(a.send_key, b.recv_key);
+    assert_eq!(a.recv_key, b.send_key);
+    assert_ne!(a.send_key, a.recv_key);
+    assert_eq!(a.peer.tbs().address(), ip("fd00::2"));
+    assert_eq!(b.peer.tbs().address(), ip("fd00::1"));
+    assert_eq!((a.local_tunnel_id, a.remote_tunnel_id), (11, 22));
+    assert_eq!((b.local_tunnel_id, b.remote_tunnel_id), (22, 11));
+    assert_eq!(a.transcript_hash, b.transcript_hash);
+    assert_eq!(a.suite, HIDDEN_SUITE);
+    for m in &messages {
+        // nonce, padded plaintext, tag
+        assert_eq!(
+            (m.len() - xchacha::NONCE_LEN - xchacha::TAG_LEN) % PADDING,
+            0
+        );
+        // neither certificate, nor anything from them, in the clear
+        for identity in [&p.a, &p.b] {
+            let cert = identity.certificate.as_bytes();
+            assert!(!contains(m, &cert[cert.len() - 64..]));
+            assert!(!contains(m, identity.certificate.tbs().name.as_bytes()));
+        }
+    }
+    // other keys than the plain form's, for the same suite
+    let (pa, pb, _) = handshake_pair_with(&p, HIDDEN_SUITE);
+    assert_ne!(pa.send_key, a.send_key);
+    assert_eq!(pa.send_key, pb.recv_key);
+}
+
+fn handshake_pair_with(p: &Pair, suite: Suite) -> (Established, Established, ()) {
+    let (initiator, m1) = Initiator::start(&p.a, suite, ip("fd00::2"), 11, NOW);
+    let (responder, m2) = respond(&p.b, &m1, NOW, allow_all, || Some(22)).unwrap();
+    let (m3, a) = initiator.handle_message_2(&p.a, &m2, NOW).unwrap();
+    (a, responder.handle_message_3(&m3).unwrap(), ())
+}
+
+#[test]
+fn hidden_handshake_keys() {
+    let p = pair_with(HIDDEN_SUITE);
+    let (current, older) = ([1; 32], [2; 32]);
+    // the open key, if accepted
+    assert!(hidden_handshake(&p, &OPEN_KEY, &[current, OPEN_KEY]).is_ok());
+    // not when the responder requires its own
+    assert_eq!(
+        hidden_handshake(&p, &OPEN_KEY, &[current, older]).err(),
+        Some(HandshakeError::Undecryptable)
+    );
+    // an older one of ours
+    assert!(hidden_handshake(&p, &older, &[current, older]).is_ok());
+    // someone else's
+    assert_eq!(
+        hidden_handshake(&p, &[3; 32], &[current, older, OPEN_KEY]).err(),
+        Some(HandshakeError::Undecryptable)
+    );
+}
+
+#[test]
+fn hidden_messages_dont_pass_as_others() {
+    let p = pair_with(HIDDEN_SUITE);
+    let key = [5; 32];
+    let (initiator, m1) = Initiator::start_hidden(&p.a, HIDDEN_SUITE, ip("fd00::2"), 1, NOW, &key);
+    let (mut responder, m2) = respond_hidden(&p.b, &[key], &m1, NOW, || Some(2)).unwrap();
+    // message 2 replayed as a message 1, to the initiator or the responder
+    assert_eq!(
+        respond_hidden(&p.a, &[key], &m2, NOW, || Some(3)).err(),
+        Some(HandshakeError::Undecryptable)
+    );
+    // message 1 reflected as message 2
+    assert_eq!(
+        initiator.check_message_2(&p.a, &m1, NOW).err(),
+        Some(HandshakeError::Undecryptable)
+    );
+    // any change to message 2
+    for i in [0, 24, m2.len() / 2, m2.len() - 1] {
+        let mut bad = m2.clone();
+        bad[i] ^= 1;
+        assert_eq!(
+            initiator.check_message_2(&p.a, &bad, NOW).err(),
+            Some(HandshakeError::Undecryptable),
+            "{i}"
+        );
+    }
+    let (m3, _) = initiator.handle_message_2(&p.a, &m2, NOW).unwrap();
+    let mut bad = m3.clone();
+    bad[30] ^= 1;
+    assert_eq!(
+        responder.check_message_3(&bad).err(),
+        Some(HandshakeError::Undecryptable)
+    );
+    // message 2 as a message 3
+    assert_eq!(
+        responder.check_message_3(&m2).err(),
+        Some(HandshakeError::Undecryptable)
+    );
+    assert!(responder.peer().is_none());
+    assert!(responder.check_message_3(&m3).is_ok());
+}
+
+/// The hidden form signs under its own contexts: `(msg1, body)` and
+/// `(msg1, msg2, body3)`, over the CBOR items without padding.
+#[test]
+fn hidden_handshakes_sign_under_their_contexts() {
+    let p = pair_with(HIDDEN_SUITE);
+    let key = [5; 32];
+    let (initiator, m1) = Initiator::start_hidden(&p.a, HIDDEN_SUITE, ip("fd00::2"), 1, NOW, &key);
+    let (mut responder, m2) = respond_hidden(&p.b, &[key], &m1, NOW, || Some(2)).unwrap();
+    let (m3, _) = initiator.handle_message_2(&p.a, &m2, NOW).unwrap();
+    responder.check_message_3(&m3).unwrap();
+    let item1 = wire::open(&key, AD_MESSAGE_1, &m1).unwrap();
+    let item2 = wire::open(&key, AD_MESSAGE_2, &m2).unwrap();
+    let ResponderKeys::Hidden(keys) = &responder.keys else {
+        panic!("hidden");
+    };
+    let item3 = wire::open(&keys.message_3, AD_MESSAGE_3, &m3).unwrap();
+    let outer2: Message2 = decode_deterministic(&item2).unwrap();
+    let outer3: HiddenMessage3 = decode_deterministic(&item3).unwrap();
+    let body3: Body3 = decode_deterministic(&outer3.body).unwrap();
+    assert_eq!(body3.certificate, p.a.certificate.as_bytes());
+    let (ka, kb) = (p.a.key.public_key(), p.b.key.public_key());
+    let signed2 = concat(&[&item1, &outer2.body]);
+    let signed3 = concat(&[&item1, &item2, &outer3.body]);
+    assert!(kb.verify(RESPONDER_CONTEXT_V4, &signed2, &outer2.signature));
+    assert!(ka.verify(INITIATOR_CONTEXT_V4, &signed3, &outer3.signature));
+    assert!(!kb.verify(RESPONDER_CONTEXT_V3, &signed2, &outer2.signature));
+    assert!(!ka.verify(INITIATOR_CONTEXT_V3, &signed3, &outer3.signature));
+    // message 1 has no certificate
+    let value = Value::decode_deterministic(&item1).unwrap();
+    assert!(value.fields().unwrap().get("certificate").is_none());
+}
+
+/// A message 3 for another certificate than the one that signed it, or a
+/// signature under the plain form's context, doesn't pass.
+#[test]
+fn hidden_message_3_must_be_signed_by_its_certificate() {
+    let p = pair_with(HIDDEN_SUITE);
+    let key = [5; 32];
+    let (_, m1) = Initiator::start_hidden(&p.a, HIDDEN_SUITE, ip("fd00::2"), 1, NOW, &key);
+    let (mut responder, _) = respond_hidden(&p.b, &[key], &m1, NOW, || Some(2)).unwrap();
+    let ResponderKeys::Hidden(keys) = &responder.keys else {
+        panic!("hidden");
+    };
+    let k3 = keys.message_3.clone();
+    let signed = |body: &[u8]| concat(&[&responder.message_1, &responder.message_2, body]);
+    let seal3 = |certificate: &[u8], context: &[u8], key: &SigningKey| {
+        let body = encode(&Body3 {
+            certificate: certificate.to_vec(),
+        });
+        let signature = key.sign(context, &signed(&body));
+        wire::seal(
+            &k3,
+            AD_MESSAGE_3,
+            &encode(&HiddenMessage3 { body, signature }),
+        )
+    };
+    // the responder's certificate, signed by the initiator
+    let bad = seal3(p.b.certificate.as_bytes(), INITIATOR_CONTEXT_V4, &p.a.key);
+    let wrong_context = seal3(p.a.certificate.as_bytes(), INITIATOR_CONTEXT_V3, &p.a.key);
+    let good = seal3(p.a.certificate.as_bytes(), INITIATOR_CONTEXT_V4, &p.a.key);
+    assert_eq!(
+        responder.check_message_3(&bad).err(),
+        Some(HandshakeError::BadSignature)
+    );
+    assert_eq!(
+        responder.check_message_3(&wrong_context).err(),
+        Some(HandshakeError::BadSignature)
+    );
+    assert!(responder.peer().is_none());
+    assert!(responder.check_message_3(&good).is_ok());
+}
+
+#[test]
+fn hidden_handshakes_only_use_v3_suites() {
+    let mut p = pair_with(Suite::MlKem1024P384);
+    p.b.accepted_suites = Suite::ALL.to_vec();
+    let key = [5; 32];
+    // bypassing `start_hidden`'s check
+    let (_, m1) = Initiator::start_with(
+        &p.a,
+        Suite::MlKem1024P384,
+        ip("fd00::2"),
+        1,
+        NOW,
+        Some(&key),
+    );
+    assert_eq!(
+        respond_hidden(&p.b, &[key], &m1, NOW, || Some(2)).err(),
+        Some(HandshakeError::SuiteNotAccepted)
+    );
+    assert_eq!(Suite::MlKem1024P384.hidden(), Some(Suite::MlKem1024P384V3));
+    assert_eq!(
+        Suite::MlKem1024P384V2.hidden(),
+        Some(Suite::MlKem1024P384V3)
+    );
+    assert_eq!(
+        Suite::Sntrup1277Hqc192P384V3.hidden(),
+        Some(Suite::Sntrup1277Hqc192P384V3)
+    );
+    assert_eq!(Suite::MlKem768X25519.hidden(), None);
+    // a responder that accepts suite 3 accepts its v3 version here, but
+    // not another suite's
+    let mut p = pair_with(Suite::MlKem1024P384);
+    p.a.suite = HIDDEN_SUITE;
+    assert!(hidden_handshake(&p, &key, &[key]).is_ok());
+    p.b.accepted_suites = vec![Suite::EFrodo976P384];
+    assert_eq!(
+        hidden_handshake(&p, &key, &[key]).err(),
+        Some(HandshakeError::SuiteNotAccepted)
+    );
+}
+
+#[test]
+fn hidden_handshake_checks() {
+    let p = pair_with(HIDDEN_SUITE);
+    let key = [5; 32];
+    let start = |peer: &str, now: u64| {
+        Initiator::start_hidden(&p.a, HIDDEN_SUITE, ip(peer), 1, now, &key).1
+    };
+    let respond = |m1: &[u8]| respond_hidden(&p.b, &[key], m1, NOW, || Some(2)).err();
+    assert_eq!(
+        respond(&start("fd00::9", NOW)),
+        Some(HandshakeError::NotRequestedPeer)
+    );
+    assert_eq!(
+        respond(&start("fd00::2", NOW + MAX_CLOCK_AHEAD + 1)),
+        Some(HandshakeError::TimestampInFuture)
+    );
+    // padding must be zeros
+    let item = wire::open(&key, AD_MESSAGE_1, &start("fd00::2", NOW)).unwrap();
+    let mut padded = item.clone();
+    padded.resize(item.len().next_multiple_of(PADDING) + PADDING, 0);
+    assert!(respond(&xchacha::seal(&key, AD_MESSAGE_1, &padded)).is_none());
+    *padded.last_mut().unwrap() = 1;
+    assert_eq!(
+        respond(&xchacha::seal(&key, AD_MESSAGE_1, &padded)),
+        Some(HandshakeError::Undecryptable)
+    );
+    // the CBOR item alone, unpadded, is fine too
+    assert!(respond(&xchacha::seal(&key, AD_MESSAGE_1, &item)).is_none());
+}
+
+#[test]
+fn hidden_handshake_with_psk() {
+    let mut p = pair_with(HIDDEN_SUITE);
+    (p.a.psk, p.b.psk) = (psks(Some(1), &[], false), psks(Some(1), &[], true));
+    let key = [5; 32];
+    let (a, b, _) = hidden_handshake(&p, &key, &[key]).unwrap();
+    assert!(a.psk && b.psk);
+    assert_eq!(a.send_key, b.recv_key);
+    // the responder requires one the initiator doesn't have
+    p.a.psk = psks(Some(2), &[], false);
+    assert_eq!(
+        hidden_handshake(&p, &key, &[key]).err(),
+        Some(HandshakeError::PskRequired)
+    );
 }

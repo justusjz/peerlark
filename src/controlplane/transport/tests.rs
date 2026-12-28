@@ -182,6 +182,7 @@ impl Sim {
                                 header: Header {
                                     message: 1,
                                     handshake_id: id,
+                                    hidden: false,
                                     token,
                                 },
                                 body: Body::Cookie,
@@ -402,6 +403,7 @@ fn spoofed_acks_are_ignored() {
         header: Header {
             message: 1,
             handshake_id: [7; 8],
+            hidden: false,
             token: NO_TOKEN,
         },
         body: Body::Fragment {
@@ -421,6 +423,7 @@ fn spoofed_acks_are_ignored() {
             header: Header {
                 message: 2,
                 handshake_id: [7; 8],
+                hidden: false,
                 token,
             },
             body: Body::Ack {
@@ -462,6 +465,7 @@ fn acknowledgements_pull_no_floods() {
         header: Header {
             message: 1,
             handshake_id: [7; 8],
+            hidden: false,
             token: [9; 16],
         },
         body: Body::Fragment {
@@ -484,6 +488,7 @@ fn acknowledgements_pull_no_floods() {
             header: Header {
                 message: 2,
                 handshake_id: [7; 8],
+                hidden: false,
                 token: [9; 16],
             },
             body: Body::Ack { count: 30, bitmap },
@@ -574,6 +579,7 @@ fn fragment_of(id: u8, index: u16, count: u16, payload: &[u8]) -> Vec<u8> {
         header: Header {
             message: 1,
             handshake_id: [id; 8],
+            hidden: false,
             token: NO_TOKEN,
         },
         body: Body::Fragment {
@@ -695,6 +701,7 @@ fn early_message_3_is_ignored() {
         header: Header {
             message: 3,
             handshake_id: [1; 8],
+            hidden: false,
             token,
         },
         body: Body::Fragment {
@@ -779,6 +786,7 @@ fn foreign_handshake_ids_are_ignored() {
         header: Header {
             message: 2,
             handshake_id: [8; 8],
+            hidden: false,
             token: [9; 16],
         },
         body: Body::Fragment {
@@ -1005,6 +1013,7 @@ fn responder_amplification_limit_is_per_path() {
             header: Header {
                 message: 1,
                 handshake_id: [7; 8],
+                hidden: false,
                 token: NO_TOKEN,
             },
             body: Body::Fragment {
@@ -1046,6 +1055,7 @@ fn cookies_dont_lock_and_only_affect_their_path() {
         header: Header {
             message: 1,
             handshake_id: [7; 8],
+            hidden: false,
             token: [5; 16],
         },
         body: Body::Cookie,
@@ -1086,6 +1096,7 @@ fn only_current_acks_lock() {
             header: Header {
                 message,
                 handshake_id: [7; 8],
+                hidden: false,
                 token: [5; 16],
             },
             body: Body::Ack {
@@ -1115,6 +1126,7 @@ fn forged_ack_of_message_1_doesnt_take_message_3() {
             header: Header {
                 message,
                 handshake_id: [7; 8],
+                hidden: false,
                 token: [5; 16],
             },
             body: Body::Ack { count, bitmap },
@@ -1173,6 +1185,7 @@ fn tokens_are_fixed_once_message_2_arrives() {
             header: Header {
                 message: if matches!(body, Body::Cookie) { 1 } else { 2 },
                 handshake_id: [7; 8],
+                hidden: false,
                 token,
             },
             body,
@@ -1283,6 +1296,7 @@ fn unpreferred_paths_only_ever_get_fragment_0_before_an_answer() {
         header: Header {
             message: 1,
             handshake_id: [7; 8],
+            hidden: false,
             token: [5; 16],
         },
         body: Body::Cookie,
@@ -1353,6 +1367,7 @@ fn candidates_get_message_1_in_full() {
         header: Header {
             message: 2,
             handshake_id: [7; 8],
+            hidden: false,
             token: [5; 16],
         },
         body: Body::Fragment {
@@ -1387,6 +1402,7 @@ fn a_quiet_acknowledger_is_given_up() {
         header: Header {
             message: 1,
             handshake_id: [7; 8],
+            hidden: false,
             token: [5; 16],
         },
         body: Body::Ack {
@@ -1411,6 +1427,7 @@ fn a_quiet_acknowledger_is_given_up() {
         header: Header {
             message: 2,
             handshake_id: [7; 8],
+            hidden: false,
             token: [5; 16],
         },
         body: Body::Fragment {
@@ -1443,6 +1460,7 @@ fn a_quiet_acknowledger_is_given_up() {
         header: Header {
             message: 1,
             handshake_id: [7; 8],
+            hidden: false,
             token: [5; 16],
         },
         body: Body::Ack {

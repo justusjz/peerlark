@@ -42,6 +42,11 @@ const LABEL_I_TO_R: &[u8] = b"weft v1 initiator to responder";
 const LABEL_R_TO_I: &[u8] = b"weft v1 responder to initiator";
 const LABEL_I_TO_R_V3: &[u8] = b"weft v3 initiator to responder";
 const LABEL_R_TO_I_V3: &[u8] = b"weft v3 responder to initiator";
+/// The labels of hidden handshakes (see "Hidden Handshake" in
+/// docs/wire-format.md), with the v3 suites' prk.
+const LABEL_MESSAGE_3_V4: &[u8] = b"peerlark v4 message 3";
+const LABEL_I_TO_R_V4: &[u8] = b"peerlark v4 initiator to responder";
+const LABEL_R_TO_I_V4: &[u8] = b"peerlark v4 responder to initiator";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suite {
@@ -158,6 +163,19 @@ impl Suite {
                 Suite::Sntrup1277Hqc192P384
             }
             other => other,
+        }
+    }
+
+    /// The suite for hidden handshakes, which only use the v3 suites (see
+    /// "Hidden Handshake" in docs/wire-format.md): the v3 suite with the
+    /// same components. Suite 1 has none.
+    pub fn hidden(self) -> Option<Suite> {
+        match self.base() {
+            Suite::EFrodo976P384 => Some(Suite::EFrodo976P384V3),
+            Suite::MlKem1024P384 => Some(Suite::MlKem1024P384V3),
+            Suite::EFrodo976Hqc192P384 => Some(Suite::EFrodo976Hqc192P384V3),
+            Suite::Sntrup1277Hqc192P384 => Some(Suite::Sntrup1277Hqc192P384V3),
+            _ => None,
         }
     }
 
@@ -610,6 +628,40 @@ impl SharedSecrets {
         DataKeys {
             initiator_to_responder: expand(i_to_r),
             responder_to_initiator: expand(r_to_i),
+        }
+    }
+}
+
+/// The keys of a hidden handshake: `k3` for message 3, and the data keys.
+pub struct HiddenKeys {
+    pub message_3: Zeroizing<[u8; 32]>,
+    pub data: DataKeys,
+}
+
+impl SharedSecrets {
+    /// Derive the keys of a hidden handshake from the v3 suites' prk over
+    /// `transcript` (`len(msg1) || msg1 || len(msg2) || msg2`, of the
+    /// plaintexts), with the hidden form's labels. Consumes the secrets.
+    /// Only for the v3 suites.
+    pub fn derive_hidden(self, psk: Option<&[u8; PSK_LEN]>, transcript: &[u8]) -> HiddenKeys {
+        assert!(
+            self.suite.direct_transcript(),
+            "hidden handshakes use the v3 suites"
+        );
+        let prk = self.xor_prk(psk, transcript);
+        let expand = |label: &[u8]| {
+            let mut key = Zeroizing::new([0u8; 32]);
+            prk.expand(&[label], KeyLen32)
+                .and_then(|okm| okm.fill(key.as_mut()))
+                .expect("HKDF output length is valid");
+            key
+        };
+        HiddenKeys {
+            message_3: expand(LABEL_MESSAGE_3_V4),
+            data: DataKeys {
+                initiator_to_responder: expand(LABEL_I_TO_R_V4),
+                responder_to_initiator: expand(LABEL_R_TO_I_V4),
+            },
         }
     }
 }

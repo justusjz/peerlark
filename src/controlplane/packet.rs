@@ -33,11 +33,18 @@ const KIND_ACK: u8 = 1;
 const KIND_COOKIE: u8 = 2;
 const KIND_REJECT: u8 = 3;
 
+/// The forms of a handshake (see "Handshake Packets" in
+/// docs/wire-format.md).
+const FORM_PLAIN: u8 = 0;
+const FORM_HIDDEN: u8 = 1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     /// Message number: 1, 2 or 3.
     pub message: u8,
     pub handshake_id: HandshakeId,
+    /// The handshake's form: `HIDDEN` (true) or `PLAIN`.
+    pub hidden: bool,
     pub token: Token,
 }
 
@@ -79,11 +86,16 @@ pub fn bitmap_len(count: u16) -> usize {
 impl<'a> Packet<'a> {
     /// Parse a handshake packet. Returns `None` for anything malformed.
     pub fn parse(data: &'a [u8]) -> Option<Packet<'a>> {
-        // the reserved byte must be zero, so that a later version can give
-        // it a meaning we don't silently misread
-        if data.len() < HEADER_LEN || data[0] != OUTER_PACKET_TYPE_HANDSHAKE || data[3] != 0 {
+        if data.len() < HEADER_LEN || data[0] != OUTER_PACKET_TYPE_HANDSHAKE {
             return None;
         }
+        // other forms are dropped, so that a later version can give them a
+        // meaning we don't silently misread
+        let hidden = match data[3] {
+            FORM_PLAIN => false,
+            FORM_HIDDEN => true,
+            _ => return None,
+        };
         let message = data[2];
         if !(1..=3).contains(&message) {
             return None;
@@ -91,6 +103,7 @@ impl<'a> Packet<'a> {
         let header = Header {
             message,
             handshake_id: data[4..12].try_into().unwrap(),
+            hidden,
             token: data[12..28].try_into().unwrap(),
         };
         let rest = &data[HEADER_LEN..];
@@ -146,7 +159,11 @@ impl<'a> Packet<'a> {
             Body::Cookie => KIND_COOKIE,
             Body::Reject { .. } => KIND_REJECT,
         };
-        out.extend_from_slice(&[OUTER_PACKET_TYPE_HANDSHAKE, kind, self.header.message, 0]);
+        let form = match self.header.hidden {
+            true => FORM_HIDDEN,
+            false => FORM_PLAIN,
+        };
+        out.extend_from_slice(&[OUTER_PACKET_TYPE_HANDSHAKE, kind, self.header.message, form]);
         out.extend_from_slice(&self.header.handshake_id);
         out.extend_from_slice(&self.header.token);
         match self.body {
@@ -183,6 +200,7 @@ mod tests {
         Header {
             message: 2,
             handshake_id: [1; 8],
+            hidden: false,
             token: [3; 16],
         }
     }
@@ -300,9 +318,12 @@ mod tests {
         let mut p = fragment(0, 1, b"x");
         p[2] = 4;
         assert!(Packet::parse(&p).is_none());
-        // the reserved byte must be zero
+        // the form is 0 or 1
         let mut p = fragment(0, 1, b"x");
         p[3] = 1;
+        assert!(Packet::parse(&p).unwrap().header.hidden);
+        assert_eq!(Packet::parse(&p).unwrap().to_vec(), p);
+        p[3] = 2;
         assert!(Packet::parse(&p).is_none());
         assert!(Packet::parse(&fragment(0, 1, b"x")[..HEADER_LEN + 2]).is_none());
         // cookie packets have no body

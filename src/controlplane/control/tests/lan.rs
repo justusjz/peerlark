@@ -53,6 +53,7 @@ fn forge(packet: &Packet) -> Vec<Vec<u8>> {
     let header = |message| Header {
         message,
         handshake_id: packet.header.handshake_id,
+        hidden: false,
         token: [7; 16],
     };
     let bitmap = vec![0xff; usize::from(count).div_ceil(8)];

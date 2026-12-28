@@ -174,6 +174,11 @@ pub struct Config {
     /// peers that lack it go without).
     #[serde(default)]
     require_psk: bool,
+    /// Only answer hidden handshakes under our contact key, so that only
+    /// nodes that got it from a lighthouse reach us (see "Hidden
+    /// Handshakes" in docs/configuration.md). Not on lighthouses.
+    #[serde(default)]
+    pub require_contact_key: bool,
     /// DNS servers for host names in `[hosts]` (IP addresses, port 53 unless
     /// given); without any, those in /etc/resolv.conf at startup.
     #[serde(default, deserialize_with = "dns_servers")]
@@ -997,6 +1002,10 @@ impl Config {
         }
         if self.require_psk && self.psk.is_none() {
             return Err("require_psk needs a psk to send".into());
+        }
+        // nodes reach lighthouses at fixed addresses, with the open key
+        if self.require_contact_key && self.am_lighthouse {
+            return Err("a lighthouse can't have require_contact_key".into());
         }
         validate_aeads(&self.aeads, AeadAlgorithm::hardware_supported)?;
         if self.threads == 0 || self.udp_sockets == 0 || self.tun_queues == 0 {
@@ -2720,6 +2729,13 @@ ca = ["ca.crt"]
         );
         // with a PSK, it's used where the peer has it, but required only on request
         assert!(!parse("psk = \"n.psk\"").unwrap().require_psk());
+        assert!(!parse("").unwrap().require_contact_key);
+        assert!(
+            parse("require_contact_key = true")
+                .unwrap()
+                .require_contact_key
+        );
+        assert!(parse("require_contact_key = true\nam_lighthouse = true").is_err());
         assert!(
             parse("psk = \"n.psk\"\nrequire_psk = true")
                 .unwrap()

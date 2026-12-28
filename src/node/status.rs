@@ -449,6 +449,10 @@ pub fn peer(peer: &PeerStatus, now: u64) -> String {
     add("AEAD", peer.aead.clone());
     add("PSK", peer.psk.map(|p| if p { "yes" } else { "no" }.into()));
     add(
+        "hidden",
+        peer.hidden.map(|h| if h { "yes" } else { "no" }.into()),
+    );
+    add(
         "handshake",
         peer.handshake_ago.map(|t| {
             let by = match peer.initiator {

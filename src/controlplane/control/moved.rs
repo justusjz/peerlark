@@ -200,6 +200,7 @@ impl Control<'_, '_> {
             let query = Message::Query {
                 overlay: peer,
                 connect: false,
+                rekey: false,
             };
             self.send_message(lighthouse, &query, now);
         }
