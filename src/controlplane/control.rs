@@ -20,8 +20,8 @@ use crate::{
         cert::{Certificate, Tbs},
         claims::Claims,
         handshake::{
-            Established, HandshakeError, Identity, Initiator, REJECT_CERTIFICATE, Responder,
-            reject_reason_text, respond,
+            ContactKey, Established, HandshakeError, Identity, Initiator, REJECT_CERTIFICATE,
+            Responder, reject_reason_text, respond, respond_hidden,
         },
         hosts::{DnsReply, Hosts, Lookups, Name, Names},
         kem::Suite,
@@ -176,6 +176,9 @@ pub struct Lighthouses {
     /// How often we report to the lighthouses (at most
     /// `MAX_REPORT_INTERVAL`); `None`: never, we only ask them.
     pub report_interval: Option<Duration>,
+    /// Only answer hidden handshakes under our contact key (see "Contact
+    /// Keys" in docs/wire-format.md); never on a lighthouse.
+    pub require_contact_key: bool,
 }
 
 impl Default for Lighthouses {
@@ -185,6 +188,7 @@ impl Default for Lighthouses {
             am_lighthouse: false,
             advertise: Vec::new(),
             report_interval: Some(DEFAULT_REPORT_INTERVAL),
+            require_contact_key: false,
         }
     }
 }
@@ -196,10 +200,12 @@ pub const MAX_REPORT_INTERVAL: Duration = Duration::from_secs(600);
 /// A lighthouse keeps a Report for this many of the sender's intervals.
 const REPORTS_UNTIL_EXPIRY: u32 = 3;
 
+mod contact;
 mod gateways;
 pub mod hostnames;
 mod local;
 mod segments;
+use contact::{ContactKeys, Vouched};
 use gateways::Gateways;
 pub use local::LocalAddresses;
 pub use local::is_private;
@@ -317,6 +323,7 @@ struct ReportAck {
 struct Record {
     addrs: Vec<SocketAddr>,
     relays: Vec<Ipv6Addr>,
+    contact_key: Option<ContactKey>,
     /// When it's forgotten, without a new one.
     expires: Instant,
 }
@@ -570,8 +577,12 @@ fn trust_check(
 /// isn't known here: one that was dropped goes with the tunnel's lifetime.
 fn unmet_policy(identity: &Identity, info: &TunnelInfo) -> Option<&'static str> {
     // our own suite needn't be one we accept from others
-    let suite = identity.accepted_suites.contains(&info.suite)
-        || (info.initiator && info.suite == identity.suite);
+    let ours = match info.hidden {
+        false => Some(identity.suite),
+        true => identity.suite.hidden(),
+    };
+    let suite =
+        identity.accepts(info.suite, info.hidden) || (info.initiator && ours == Some(info.suite));
     if identity.psk.require && !info.psk {
         Some("set up without a pre-shared key, which is required now")
     } else if !suite {
@@ -664,6 +675,8 @@ struct TunnelInfo {
     suite: Suite,
     aead: AeadAlgorithm,
     psk: bool,
+    /// Whether the handshake was hidden.
+    hidden: bool,
     established: Instant,
     rekeyed: bool,
     /// The peer's certificate, to check it again when the CAs change.
@@ -736,6 +749,13 @@ struct Peer {
     websocket_next: Option<Instant>,
     /// What its removed tunnels carried since then.
     retired: Traffic,
+    /// Its contact key, as a lighthouse gave it to us, and when (see
+    /// `Control::contact_key_for`).
+    contact_key: Option<(ContactKey, Instant)>,
+    /// A rekey through this endpoint waits for the lighthouses' Answer
+    /// with the peer's contact key, until then (see
+    /// `Control::rekey_after_query`).
+    pending_rekey: Option<(Endpoint, Instant)>,
 }
 
 impl Peer {
@@ -995,6 +1015,10 @@ pub struct Control<'n, 'a> {
     reload_failed: Option<(Instant, String)>,
     /// Our lighthouses' latest answers to our Reports, for `weft status`.
     report_acks: HashMap<Ipv6Addr, ReportAck>,
+    /// Our contact keys (see "Contact Keys" in docs/wire-format.md).
+    contact_keys: ContactKeys,
+    /// Endpoints lighthouses vouched for (see "Tokens").
+    vouched: Vouched,
     /// The data plane's sinks, for their counters (see `watch_sinks`).
     udp_sinks: Vec<Arc<UdpSinkStats>>,
     tun_sinks: Vec<Arc<TunSinkStats>>,
@@ -1097,6 +1121,8 @@ impl<'n, 'a> Control<'n, 'a> {
             reloaded: None,
             reload_failed: None,
             report_acks: HashMap::new(),
+            contact_keys: ContactKeys::new(now),
+            vouched: Vouched::default(),
             udp_sinks: Vec::new(),
             tun_sinks: Vec::new(),
             websocket_stats: None,
@@ -1581,6 +1607,12 @@ impl<'n, 'a> Control<'n, 'a> {
             .chain(self.sessions.keys().filter_map(|id| self.websocket_due(id)))
             .chain((!self.relay.relays.is_empty()).then_some(self.next_registration))
             .chain(self.names.next_deadline())
+            .chain(std::iter::once(self.contact_keys.next_rotation()))
+            .chain(
+                self.peers
+                    .values()
+                    .filter_map(|p| p.pending_rekey.map(|(_, t)| t)),
+            )
             // in the past: right away
             .chain(self.gateways.due.then_some(self.started))
             .fold(self.next_scan.min(self.next_expiry), Instant::min)
@@ -1690,8 +1722,10 @@ impl<'n, 'a> Control<'n, 'a> {
         }
         let session = self.sessions.get_mut(&id).unwrap();
         if let Body::Reject { reason } = packet.body {
+            // hidden handshakes have no rejections
             if let Role::Initiating { isolated, .. } = session.role
                 && session.tunnel_id.is_some()
+                && !session.transport.is_hidden()
                 && packet.header.token == NO_TOKEN
             {
                 crate::limited!(
@@ -1735,19 +1769,27 @@ impl<'n, 'a> Control<'n, 'a> {
             return false;
         };
         let session = self.sessions.get_mut(&id).unwrap();
-        if !matches!(session.role, Role::Responding) {
+        if !matches!(session.role, Role::Responding)
+            || session.transport.is_hidden() != packet.header.hidden
+        {
             return false;
         }
         let responder = session.tunnel_id.and_then(|t| self.responders.get(&t));
-        // once message 2 is made, the initiator is known: a relay must name
-        // it as the sender, as on the first path
-        if let Some(responder) = responder
-            && !relay_allows(&src, responder.peer().tbs().address())
+        // once message 2 is made, the initiator of a plain handshake is
+        // known: a relay must name it as the sender, as on the first path
+        // (a hidden one's is checked with message 3)
+        if let Some(peer) = responder.and_then(|r| r.peer())
+            && !relay_allows(&src, peer.tbs().address())
         {
             self.send_reject(id, REJECT_CERTIFICATE, src, now);
             return false;
         }
-        session.transport.add_endpoint(src, token)
+        let vouched = self.vouched.contains(&src, now);
+        let added = session.transport.add_endpoint(src, token);
+        if vouched {
+            session.transport.vouch(&src);
+        }
+        added
     }
 
     /// The token for a fragment of message 1 from `src`: the one it
@@ -1762,18 +1804,19 @@ impl<'n, 'a> Control<'n, 'a> {
         if self.tokens.check(now, &src, &id, &header.token) {
             return Some(header.token);
         }
-        self.send_cookie(id, src, now);
+        self.send_cookie(id, src, header.hidden, now);
         None
     }
 
     /// Answer with a `COOKIE` packet: the token for `src`, without keeping
     /// any state.
-    fn send_cookie(&mut self, id: HandshakeId, src: Endpoint, now: Instant) {
+    fn send_cookie(&mut self, id: HandshakeId, src: Endpoint, hidden: bool, now: Instant) {
         self.handshake_counters.cookies_sent += 1;
         let reply = Packet {
             header: Header {
                 message: 1,
                 handshake_id: id,
+                hidden,
                 token: self.tokens.make(now, &src, &id),
             },
             body: Body::Cookie,
@@ -1850,8 +1893,11 @@ impl<'n, 'a> Control<'n, 'a> {
         let under_load = responding >= self.timers.max_responders;
         let token = packet.header.token;
         let valid = token != NO_TOKEN && self.tokens.check(now, &src, &id, &token);
-        if !valid && (token != NO_TOKEN || (under_load && src.remote().is_some())) {
-            self.send_cookie(id, src, now);
+        // an endpoint a lighthouse vouched for is proven as well (see
+        // "Tokens" in docs/wire-format.md)
+        let vouched = self.vouched.contains(&src, now);
+        if !valid && (token != NO_TOKEN || (under_load && !vouched && src.remote().is_some())) {
+            self.send_cookie(id, src, packet.header.hidden, now);
             return false;
         }
         // under load, the token proved the source address, so each source
@@ -1870,8 +1916,12 @@ impl<'n, 'a> Control<'n, 'a> {
             self.transport_config.clone(),
             self.budget.clone(),
             now,
-        );
+        )
+        .with_hidden(packet.header.hidden);
         transport.add_endpoint(src, token);
+        if vouched {
+            transport.vouch(&src);
+        }
         self.sessions.insert(
             id,
             Session {
@@ -1911,7 +1961,8 @@ impl<'n, 'a> Control<'n, 'a> {
             self.transport_config.clone(),
             self.budget.clone(),
             session.transport.started(),
-        );
+        )
+        .with_hidden(session.transport.is_hidden());
         for endpoint in session.transport.endpoints() {
             transport.add_endpoint(endpoint, self.tokens.make(now, &endpoint, id));
         }
@@ -1929,6 +1980,7 @@ impl<'n, 'a> Control<'n, 'a> {
             header: Header {
                 message: 1,
                 handshake_id: id,
+                hidden: false,
                 token: NO_TOKEN,
             },
             body: Body::Reject { reason },
@@ -1976,6 +2028,10 @@ impl<'n, 'a> Control<'n, 'a> {
             .map(|(_, s)| (s.tunnel_id, s.generation));
         let session = self.sessions.get_mut(id).expect("checked");
         let endpoints: Vec<Endpoint> = session.transport.endpoints().collect();
+        let hidden = session.transport.is_hidden();
+        let contact_keys = self
+            .contact_keys
+            .accepted(self.lighthouse.require_contact_key);
         let allocator = &mut self.allocator;
         // room for what we'll keep (about: a KEM's ciphertext is no larger
         // than message 1, more or less), before the expensive part (the
@@ -2001,9 +2057,10 @@ impl<'n, 'a> Control<'n, 'a> {
             // transports: the same answer
             Some((Some(tunnel_id), generation)) => {
                 let state = &self.responders[&tunnel_id];
-                let address = state.peer().tbs().address();
-                let answer = (tunnel_id, address, state.message_2().to_vec());
-                let result = match fits(address) {
+                // a hidden one's initiator is only known with message 3
+                let address = state.peer().map(|p| p.tbs().address());
+                let answer = (tunnel_id, address, state.sent_message_2().to_vec());
+                let result = match address.is_none_or(fits) {
                     true => Ok(answer),
                     false => Err(HandshakeError::PeerNotAllowed),
                 };
@@ -2020,6 +2077,26 @@ impl<'n, 'a> Control<'n, 'a> {
                 self.handshake_counters.refuse("responder memory full");
                 self.sessions.remove(id);
                 return;
+            }
+            // hidden: no certificate until message 3, and what it costs us
+            // starts once it decrypted and passed the checks
+            None if hidden => {
+                let result = respond_hidden(identity, &contact_keys, data, unix, || {
+                    costly = true;
+                    full = budget.try_charge(expected).is_none();
+                    if full {
+                        return None;
+                    }
+                    let id = allocator.allocate()?;
+                    allocated = Some(id);
+                    Some(id.raw())
+                });
+                let result = result.map(|(state, message_2)| {
+                    let tunnel_id = allocated.expect("allocated with success");
+                    self.responders.insert(tunnel_id, state);
+                    (tunnel_id, None, message_2)
+                });
+                (result, self.certificate_generation)
             }
             None => {
                 let result = respond(
@@ -2045,7 +2122,7 @@ impl<'n, 'a> Control<'n, 'a> {
                 );
                 let result = result.map(|(state, message_2)| {
                     let tunnel_id = allocated.expect("allocated with success");
-                    let address = state.peer().tbs().address();
+                    let address = state.peer().map(|p| p.tbs().address());
                     self.responders.insert(tunnel_id, state);
                     (tunnel_id, address, message_2)
                 });
@@ -2070,7 +2147,10 @@ impl<'n, 'a> Control<'n, 'a> {
                     "handshake from an unknown peer failed"
                 );
                 self.handshake_counters.refuse(format!("{e:?}"));
-                if let Some(reason) = e.reject_reason() {
+                // hidden handshakes are dropped without an answer
+                if let Some(reason) = e.reject_reason()
+                    && !hidden
+                {
                     for endpoint in endpoints {
                         self.send_reject(*id, reason, endpoint, now);
                     }
@@ -2098,10 +2178,13 @@ impl<'n, 'a> Control<'n, 'a> {
             return;
         };
         session.charge = Some(charge);
-        let wrong: Vec<Endpoint> = endpoints
-            .into_iter()
-            .filter(|e| !relay_allows(e, address))
-            .collect();
+        let wrong: Vec<Endpoint> = match address {
+            Some(address) => endpoints
+                .into_iter()
+                .filter(|e| !relay_allows(e, address))
+                .collect(),
+            None => Vec::new(),
+        };
         for e in &wrong {
             session.transport.remove_endpoint(e);
         }
@@ -2191,17 +2274,23 @@ impl<'n, 'a> Control<'n, 'a> {
         let Some(tunnel_id) = self.sessions.get(id).and_then(|s| s.tunnel_id) else {
             return;
         };
-        let Some(state) = self.responders.get(&tunnel_id) else {
+        let Some(state) = self.responders.get_mut(&tunnel_id) else {
             return;
         };
         // the configuration may have changed since message 1 (see
-        // `reload`), e.g. the peer's certificate may be blocked now
+        // `reload`), e.g. the peer's certificate may be blocked now; a
+        // hidden handshake's certificate only comes now, and through a
+        // relay, must be the sender's the relay names
+        let hidden = state.is_hidden();
+        let (identity, claims) = (&self.identity, &self.claims);
         let result = state.check_message_3(data).and_then(|()| {
-            state
-                .peer()
-                .verify(&self.identity.anchors, unix)
+            let peer = state.peer().expect("checked");
+            if hidden && !relay_allows(&endpoint, peer.tbs().address()) {
+                return Err(HandshakeError::PeerNotAllowed);
+            }
+            peer.verify(&identity.anchors, unix)
                 .map_err(HandshakeError::Certificate)?;
-            trust_check(&self.claims, &self.identity, state.peer())
+            trust_check(claims, identity, peer)
         });
         match result {
             Ok(()) => {
@@ -2682,7 +2771,7 @@ impl<'n, 'a> Control<'n, 'a> {
             info.rekeyed = true;
         }
         if let Some(endpoint) = self.shared.table.with_overlay(&peer, |t| t.endpoint()) {
-            self.rekey(peer, endpoint, now);
+            self.rekey_after_query(peer, endpoint, now);
         }
     }
 
@@ -2737,13 +2826,29 @@ impl<'n, 'a> Control<'n, 'a> {
             self.nothing_on_the_way(peer, "out of tunnel IDs");
             return;
         };
-        let (initiator, message_1) = Initiator::start(
-            &self.identity,
-            self.identity.suite,
-            peer,
-            tunnel_id.raw(),
-            self.unix(now),
-        );
+        // hidden with the peer's contact key, if we have one (see
+        // `contact_key_for`), and our suite has a v3 version
+        let hidden = self
+            .contact_key_for(peer, now)
+            .zip(self.identity.suite.hidden());
+        let (initiator, message_1) = match hidden {
+            Some((contact_key, suite)) => Initiator::start_hidden(
+                &self.identity,
+                suite,
+                peer,
+                tunnel_id.raw(),
+                self.unix(now),
+                &contact_key,
+            ),
+            None => Initiator::start(
+                &self.identity,
+                self.identity.suite,
+                peer,
+                tunnel_id.raw(),
+                self.unix(now),
+            ),
+        };
+        let hidden = hidden.is_some();
         self.initiators.insert(tunnel_id, initiator);
         self.handshake_counters.started += 1;
         let configured = self.host_addrs(peer);
@@ -2791,7 +2896,8 @@ impl<'n, 'a> Control<'n, 'a> {
                         max_fragment,
                         self.transport_config.clone(),
                         now,
-                    ),
+                    )
+                    .with_hidden(hidden),
                     tunnel_id: Some(tunnel_id),
                     message_1: None,
                     finished_at: None,
@@ -3214,6 +3320,7 @@ impl<'n, 'a> Control<'n, 'a> {
             suite: established.suite,
             aead: established.aead,
             psk: established.psk,
+            hidden: established.hidden,
             established: now,
             rekeyed: false,
             valid_until: established.peer.valid_until(&self.identity.anchors),
@@ -3268,7 +3375,12 @@ impl<'n, 'a> Control<'n, 'a> {
             let waiting: Vec<Ipv6Addr> = self.lookups.keys().copied().collect();
             for overlay in waiting {
                 let connect = self.reverse_connects();
-                self.send_message(peer, &Message::Query { overlay, connect }, now);
+                let query = Message::Query {
+                    overlay,
+                    connect,
+                    rekey: false,
+                };
+                self.send_message(peer, &query, now);
             }
         }
         if outdated {
@@ -3688,6 +3800,7 @@ impl<'n, 'a> Control<'n, 'a> {
                         let query = Message::Query {
                             overlay: peer,
                             connect: false,
+                            rekey: false,
                         };
                         self.send_message(lighthouse, &query, now);
                     }
@@ -4161,6 +4274,8 @@ impl<'n, 'a> Control<'n, 'a> {
                 self.finish(&id);
             }
         }
+        self.rotate_contact_key(now);
+        self.rekey_timeouts(now);
         self.lighthouse_timeouts(now);
         self.relay_timeouts(now);
         self.probe_timeouts(now);
@@ -4225,6 +4340,7 @@ impl<'n, 'a> Control<'n, 'a> {
                 addrs,
                 relays,
                 interval,
+                contact_key,
             } if self.lighthouse.am_lighthouse => {
                 // a few missed Reports, then the node is gone
                 let lasts = Duration::from_secs(interval.into())
@@ -4235,6 +4351,7 @@ impl<'n, 'a> Control<'n, 'a> {
                     Record {
                         addrs,
                         relays,
+                        contact_key,
                         expires: now + lasts,
                     },
                 );
@@ -4257,7 +4374,11 @@ impl<'n, 'a> Control<'n, 'a> {
             Message::ReportAck { addr } if self.is_lighthouse(from) => {
                 self.report_acks.insert(from, ReportAck { at: now, addr });
             }
-            Message::Query { overlay, connect } if self.lighthouse.am_lighthouse => {
+            Message::Query {
+                overlay,
+                connect,
+                rekey,
+            } if self.lighthouse.am_lighthouse => {
                 // asked for any of the node's addresses
                 let node = self.resolve(overlay);
                 let addrs = self.locate(node);
@@ -4269,8 +4390,14 @@ impl<'n, 'a> Control<'n, 'a> {
                     node,
                     addrs,
                     relays,
+                    contact_key: self.records.get(&node).and_then(|r| r.contact_key),
                 };
                 self.send_message(from, &answer, now);
+                // before a rekey, the requester has a tunnel to the node,
+                // and only wants its contact key
+                if rekey {
+                    return;
+                }
                 // the requester's handshake is on its way: let the target
                 // open its NAT for it; or, with `connect`, the requester
                 // can't reach it: have the target connect (see "Reverse
@@ -4287,11 +4414,23 @@ impl<'n, 'a> Control<'n, 'a> {
                     } else {
                         (self.locate(from), Vec::new())
                     };
+                    // the endpoint of the requester's tunnel to us, which
+                    // we vouch for (not if relayed, or a WebSocket path)
+                    let addr = self
+                        .shared
+                        .table
+                        .with_overlay(&from, |t| match t.endpoint() {
+                            Endpoint::Udp(udp) => Some(udp.remote),
+                            _ => None,
+                        })
+                        .flatten();
                     let punch = Message::Punch {
                         overlay: from,
                         addrs,
                         relays,
                         connect,
+                        addr,
+                        contact_key: self.records.get(&from).and_then(|r| r.contact_key),
                     };
                     self.send_message(node, &punch, now);
                 }
@@ -4301,7 +4440,11 @@ impl<'n, 'a> Control<'n, 'a> {
                 node,
                 addrs,
                 relays,
+                contact_key,
             } if self.is_lighthouse(from) => {
+                // a wrong key only makes our handshake with the node fail
+                self.learn_contact_key(node, contact_key, now);
+                self.answered_for_rekey(node, contact_key, now);
                 self.handle_answer(from, overlay, node, addrs, relays, now);
             }
             Message::RelayRegister if self.relay.am_relay => {
@@ -4334,7 +4477,16 @@ impl<'n, 'a> Control<'n, 'a> {
                 addrs,
                 relays,
                 connect,
+                addr,
+                contact_key,
             } if self.is_lighthouse(from) => {
+                if let Some(addr) = addr {
+                    self.vouch(addr, now);
+                }
+                // for a reverse connect, as from an Answer
+                if connect {
+                    self.learn_contact_key(overlay, contact_key, now);
+                }
                 // with a tunnel: the requester looks for a direct path, or a
                 // local one if it's direct already, and authenticated Probes
                 // open our NAT (or firewall) as well as PUNCH packets (see
@@ -4747,6 +4899,7 @@ impl<'n, 'a> Control<'n, 'a> {
                     status.suite = Some(t.suite.name().into());
                     status.aead = Some(t.aead.name().into());
                     status.psk = Some(t.psk);
+                    status.hidden = Some(t.hidden);
                     status.initiator = Some(t.initiator);
                 }
                 status
@@ -4836,7 +4989,12 @@ impl<'n, 'a> Control<'n, 'a> {
         let connect =
             self.reverse_connects() && self.lookups.get(&overlay).is_some_and(|l| l.relayed);
         for lighthouse in self.lighthouse.lighthouses.clone() {
-            if !self.send_message(lighthouse, &Message::Query { overlay, connect }, now) {
+            let query = Message::Query {
+                overlay,
+                connect,
+                rekey: false,
+            };
+            if !self.send_message(lighthouse, &query, now) {
                 self.need_tunnel(lighthouse, now);
             }
         }
@@ -5166,6 +5324,7 @@ impl<'n, 'a> Control<'n, 'a> {
             relays: self.our_relays(),
             // the lighthouse forgets us after a few missed Reports
             interval: u32::try_from(interval.as_secs()).unwrap_or(u32::MAX),
+            contact_key: Some(self.contact_keys.current()),
         };
         self.send_message(lighthouse, &report, now);
         self.query_segments(lighthouse, now);
@@ -5336,7 +5495,7 @@ impl<'n, 'a> Control<'n, 'a> {
                 {
                     info.rekeyed = true;
                     // the current endpoint keeps its local address
-                    self.rekey(peer, t.endpoint(), now);
+                    self.rekey_after_query(peer, t.endpoint(), now);
                 }
             }
         }

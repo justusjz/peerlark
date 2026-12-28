@@ -484,6 +484,9 @@ pub struct PeerStatus {
     pub aead: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub psk: Option<bool>,
+    /// Whether its handshake hid the certificates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
     /// Whether we started its handshake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiator: Option<bool>,

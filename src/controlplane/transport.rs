@@ -440,6 +440,9 @@ pub struct HandshakeTransport {
     role: Role,
     config: Config,
     handshake_id: HandshakeId,
+    /// The handshake's form: every packet of it has the same, and others
+    /// are dropped.
+    hidden: bool,
     paths: Vec<Path>,
     /// The only path we send to, once known.
     locked: Option<usize>,
@@ -479,6 +482,7 @@ impl HandshakeTransport {
             role,
             config,
             handshake_id,
+            hidden: false,
             paths: Vec::new(),
             locked: None,
             last_sent: 0,
@@ -572,6 +576,29 @@ impl HandshakeTransport {
         let mut t = Self::new(Role::Responder, handshake_id, config, now);
         t.budget = Some(budget);
         t
+    }
+
+    /// Make this a hidden handshake's transport (see "Hidden Handshake" in
+    /// docs/wire-format.md): only right after creating it.
+    pub fn with_hidden(mut self, hidden: bool) -> Self {
+        self.hidden = hidden;
+        self
+    }
+
+    /// Responder: a lighthouse vouched for `endpoint` (see "Tokens" in
+    /// docs/wire-format.md), so the amplification limit no longer applies
+    /// to it. Doesn't lock the handshake to it: only a token does that.
+    pub fn vouch(&mut self, endpoint: &Endpoint) {
+        if self.role == Role::Responder
+            && let Some(p) = self.path_index(endpoint)
+        {
+            self.paths[p].validated = true;
+        }
+    }
+
+    /// Whether this is a hidden handshake's transport.
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
     }
 
     #[cfg(test)]
@@ -827,7 +854,7 @@ impl HandshakeTransport {
         }
         let packet = Packet::parse(bytes)?;
         let header = packet.header;
-        if header.handshake_id != self.handshake_id {
+        if header.handshake_id != self.handshake_id || header.hidden != self.hidden {
             return None;
         }
         let p = self.path_index(&src)?;
@@ -1198,10 +1225,11 @@ impl HandshakeTransport {
 
     /// The next packet for path `p`, if any is due and within its budget.
     fn poll_path(&mut self, p: usize) -> Option<Vec<u8>> {
-        let (handshake_id, token) = (self.handshake_id, self.paths[p].token);
+        let (handshake_id, token, hidden) = (self.handshake_id, self.paths[p].token, self.hidden);
         let header = |message| Header {
             message,
             handshake_id,
+            hidden,
             token,
         };
         while let Some(&message) = self.paths[p].acks.front() {
@@ -1238,6 +1266,7 @@ impl HandshakeTransport {
             header: Header {
                 message: outgoing.message,
                 handshake_id: self.handshake_id,
+                hidden: self.hidden,
                 token: path.token,
             },
             body: Body::Fragment {

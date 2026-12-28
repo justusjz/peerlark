@@ -7,7 +7,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use arrayvec::ArrayVec;
 
 use crate::{
-    controlplane::cert::MAX_SEGMENT_NAME, dataplane::multicast::MAX_NODES, util::cbor::Value,
+    controlplane::{cert::MAX_SEGMENT_NAME, handshake::ContactKey},
+    dataplane::multicast::MAX_NODES,
+    util::cbor::Value,
 };
 
 /// The first payload byte of a control message.
@@ -25,6 +27,8 @@ const KEY_ADDR: u64 = 8;
 const KEY_SEGMENT: u64 = 9;
 const KEY_MEMBERS: u64 = 10;
 const KEY_CONNECT: u64 = 11;
+const KEY_CONTACT_KEY: u64 = 12;
+const KEY_REKEY: u64 = 13;
 
 const TYPE_REPORT: u64 = 1;
 const TYPE_QUERY: u64 = 2;
@@ -61,11 +65,14 @@ pub const MAX_SEGMENT_MEMBERS: usize = MAX_NODES;
 pub enum Message {
     /// Node → lighthouse: underlay addresses we can be reached at, in
     /// addition to the one the lighthouse sees, and our relays. `interval`:
-    /// seconds until our next Report.
+    /// seconds until our next Report. `contact_key`: our current contact
+    /// key (see "Hidden Handshake" in docs/wire-format.md; `None` from
+    /// versions up to 0.3).
     Report {
         addrs: Vec<SocketAddr>,
         relays: Vec<Ipv6Addr>,
         interval: u32,
+        contact_key: Option<ContactKey>,
     },
     /// Lighthouse → node: the answer to a Report, which the lighthouse
     /// kept. `addr`: where it came from, as the lighthouse sees it (`None`
@@ -73,26 +80,37 @@ pub enum Message {
     ReportAck { addr: Option<SocketAddr> },
     /// Node → lighthouse: where can `overlay` be reached? With `connect`,
     /// the node can't send UDP: have `overlay` connect to it (see "Reverse
-    /// Connects" in docs/wire-format.md).
-    Query { overlay: Ipv6Addr, connect: bool },
+    /// Connects" in docs/wire-format.md). With `rekey`, the node has a
+    /// tunnel to `overlay` and only wants its contact key: no Punch.
+    Query {
+        overlay: Ipv6Addr,
+        connect: bool,
+        rekey: bool,
+    },
     /// Lighthouse → node: `overlay` (as queried) belongs to the node `node`
     /// (its overlay address), which can be reached at `addrs` and through
-    /// `relays` (both empty if unknown).
+    /// `relays` (both empty if unknown), with `contact_key` if it reported
+    /// one.
     Answer {
         overlay: Ipv6Addr,
         node: Ipv6Addr,
         addrs: Vec<SocketAddr>,
         relays: Vec<Ipv6Addr>,
+        contact_key: Option<ContactKey>,
     },
     /// Lighthouse → node: `overlay` at `addrs` is about to contact you;
     /// send it a few packets so that your NAT lets its handshake in. With
     /// `connect`, it can't: connect to it yourself, at `addrs` and through
-    /// `relays` (its relays).
+    /// `relays` (its relays), with `contact_key`. `addr`: the endpoint of
+    /// its tunnel to the lighthouse, which the lighthouse vouches for (see
+    /// "Tokens" in docs/wire-format.md).
     Punch {
         overlay: Ipv6Addr,
         addrs: Vec<SocketAddr>,
         relays: Vec<Ipv6Addr>,
         connect: bool,
+        addr: Option<SocketAddr>,
+        contact_key: Option<ContactKey>,
     },
     /// Node → relay: I use you as my relay; forward datagrams to me.
     RelayRegister,
@@ -258,6 +276,7 @@ impl Message {
                 addrs,
                 relays,
                 interval,
+                contact_key,
             } => {
                 field(KEY_TYPE, TYPE_REPORT.into());
                 field(KEY_ADDRS, encode_addrs(addrs));
@@ -265,12 +284,22 @@ impl Message {
                     field(KEY_RELAYS, encode_overlays(relays));
                 }
                 field(KEY_INTERVAL, u64::from(*interval).into());
+                if let Some(key) = contact_key {
+                    field(KEY_CONTACT_KEY, key.to_vec().into());
+                }
             }
-            Message::Query { overlay, connect } => {
+            Message::Query {
+                overlay,
+                connect,
+                rekey,
+            } => {
                 field(KEY_TYPE, TYPE_QUERY.into());
                 field(KEY_OVERLAY, overlay.octets().to_vec().into());
                 if *connect {
                     field(KEY_CONNECT, true.into());
+                }
+                if *rekey {
+                    field(KEY_REKEY, true.into());
                 }
             }
             Message::Answer {
@@ -278,6 +307,7 @@ impl Message {
                 node,
                 addrs,
                 relays,
+                contact_key,
             } => {
                 field(KEY_TYPE, TYPE_ANSWER.into());
                 field(KEY_OVERLAY, overlay.octets().to_vec().into());
@@ -288,12 +318,17 @@ impl Message {
                 if !relays.is_empty() {
                     field(KEY_RELAYS, encode_overlays(relays));
                 }
+                if let Some(key) = contact_key {
+                    field(KEY_CONTACT_KEY, key.to_vec().into());
+                }
             }
             Message::Punch {
                 overlay,
                 addrs,
                 relays,
                 connect,
+                addr,
+                contact_key,
             } => {
                 field(KEY_TYPE, TYPE_PUNCH.into());
                 field(KEY_OVERLAY, overlay.octets().to_vec().into());
@@ -301,8 +336,14 @@ impl Message {
                 if !relays.is_empty() {
                     field(KEY_RELAYS, encode_overlays(relays));
                 }
+                if let Some(addr) = addr {
+                    field(KEY_ADDR, encode_addr(addr));
+                }
                 if *connect {
                     field(KEY_CONNECT, true.into());
+                }
+                if let Some(key) = contact_key {
+                    field(KEY_CONTACT_KEY, key.to_vec().into());
                 }
             }
             Message::RelayRegister => field(KEY_TYPE, TYPE_RELAY_REGISTER.into()),
@@ -365,10 +406,12 @@ impl Message {
                 addrs: decode_addrs(get(KEY_ADDRS))?,
                 relays: decode_overlays(get(KEY_RELAYS))?,
                 interval: get(KEY_INTERVAL)?.as_uint()?,
+                contact_key: decode_contact_key(get(KEY_CONTACT_KEY))?,
             },
             TYPE_QUERY => Message::Query {
                 overlay: decode_overlay(get(KEY_OVERLAY))?,
                 connect: decode_connect(get(KEY_CONNECT))?,
+                rekey: decode_connect(get(KEY_REKEY))?,
             },
             TYPE_ANSWER => {
                 let overlay = decode_overlay(get(KEY_OVERLAY))?;
@@ -381,6 +424,7 @@ impl Message {
                     node,
                     addrs: decode_addrs(get(KEY_ADDRS))?,
                     relays: decode_overlays(get(KEY_RELAYS))?,
+                    contact_key: decode_contact_key(get(KEY_CONTACT_KEY))?,
                 }
             }
             TYPE_PUNCH => Message::Punch {
@@ -388,6 +432,11 @@ impl Message {
                 addrs: decode_addrs(get(KEY_ADDRS))?,
                 relays: decode_overlays(get(KEY_RELAYS))?,
                 connect: decode_connect(get(KEY_CONNECT))?,
+                addr: match get(KEY_ADDR) {
+                    Some(addr) => Some(decode_addr(addr)?),
+                    None => None,
+                },
+                contact_key: decode_contact_key(get(KEY_CONTACT_KEY))?,
             },
             TYPE_RELAY_REGISTER => Message::RelayRegister,
             TYPE_NOT_A_RELAY => Message::NotARelay,
@@ -428,7 +477,20 @@ impl Message {
     }
 }
 
-/// `connect`: `true`, or absent (no). Anything else is malformed.
+/// `contact_key`: 32 bytes, or absent. Anything else is malformed; so is
+/// the open key, which nobody reports.
+fn decode_contact_key(value: Option<&Value>) -> Option<Option<ContactKey>> {
+    match value {
+        None => Some(None),
+        Some(value) => {
+            let key: ContactKey = value.as_bytes()?.try_into().ok()?;
+            (key != crate::controlplane::handshake::OPEN_KEY).then_some(Some(key))
+        }
+    }
+}
+
+/// `connect` (and `rekey`): `true`, or absent (no). Anything else is
+/// malformed.
 fn decode_connect(value: Option<&Value>) -> Option<bool> {
     match value {
         None => Some(false),
@@ -495,11 +557,13 @@ mod tests {
             addrs: addrs.clone(),
             relays: relays.clone(),
             interval: 10,
+            contact_key: None,
         });
         roundtrip(Message::Report {
             addrs: vec![],
             relays: vec![],
             interval: 0,
+            contact_key: None,
         });
         roundtrip(Message::ReportAck {
             addr: Some(addrs[0]),
@@ -511,22 +575,26 @@ mod tests {
         roundtrip(Message::Query {
             overlay: "fd00::7".parse().unwrap(),
             connect: false,
+            rekey: false,
         });
         roundtrip(Message::Query {
             overlay: "fd00::7".parse().unwrap(),
             connect: true,
+            rekey: false,
         });
         roundtrip(Message::Answer {
             overlay: "fd00::7".parse().unwrap(),
             node: "fd00::7".parse().unwrap(),
             addrs: addrs.clone(),
             relays,
+            contact_key: None,
         });
         roundtrip(Message::Answer {
             overlay: "fd00::7".parse().unwrap(),
             node: "fd00::7".parse().unwrap(),
             addrs: addrs.clone(),
             relays: vec![],
+            contact_key: None,
         });
         // asked for another of the node's addresses, e.g. an IPv4 one
         roundtrip(Message::Answer {
@@ -534,18 +602,50 @@ mod tests {
             node: "fd00::7".parse().unwrap(),
             addrs: addrs.clone(),
             relays: vec![],
+            contact_key: None,
         });
         roundtrip(Message::Punch {
             overlay: "fd00::8".parse().unwrap(),
             addrs: addrs.clone(),
             relays: vec![],
             connect: false,
+            addr: None,
+            contact_key: None,
         });
         roundtrip(Message::Punch {
             overlay: "fd00::8".parse().unwrap(),
             addrs,
             relays: vec!["fd00::5".parse().unwrap()],
             connect: true,
+            addr: None,
+            contact_key: None,
+        });
+        // the hidden handshake's fields
+        roundtrip(Message::Report {
+            addrs: vec![],
+            relays: vec![],
+            interval: 10,
+            contact_key: Some([7; 32]),
+        });
+        roundtrip(Message::Query {
+            overlay: "fd00::7".parse().unwrap(),
+            connect: false,
+            rekey: true,
+        });
+        roundtrip(Message::Answer {
+            overlay: "fd00::7".parse().unwrap(),
+            node: "fd00::7".parse().unwrap(),
+            addrs: vec![],
+            relays: vec![],
+            contact_key: Some([8; 32]),
+        });
+        roundtrip(Message::Punch {
+            overlay: "fd00::8".parse().unwrap(),
+            addrs: vec![],
+            relays: vec![],
+            connect: false,
+            addr: Some("192.0.2.9:4242".parse().unwrap()),
+            contact_key: Some([9; 32]),
         });
         roundtrip(Message::SegmentQuery {
             segment: "friends".into(),
@@ -656,10 +756,34 @@ mod tests {
         let encoded = Message::Query {
             overlay: "fd00::7".parse().unwrap(),
             connect: true,
+            rekey: false,
         }
         .encode();
         let value = Value::decode_padded(&encoded[1..]).unwrap();
         assert_eq!(value.get_uint_key(KEY_CONNECT), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn contact_keys_are_32_bytes_and_not_open() {
+        let answer = |key: Value<'static>| {
+            Value::Map(vec![
+                (Value::from(KEY_TYPE), Value::from(TYPE_ANSWER)),
+                (Value::from(KEY_OVERLAY), Value::from(vec![0xfd; 16])),
+                (Value::from(KEY_ADDRS), Value::Array(vec![])),
+                (Value::from(KEY_CONTACT_KEY), key),
+            ])
+            .encode()
+        };
+        assert!(matches!(
+            Message::decode(&answer(vec![1; 32].into())),
+            Some(Message::Answer {
+                contact_key: Some(_),
+                ..
+            })
+        ));
+        assert_eq!(Message::decode(&answer(vec![1; 31].into())), None);
+        assert_eq!(Message::decode(&answer(vec![0; 32].into())), None);
+        assert_eq!(Message::decode(&answer(1.into())), None);
     }
 
     #[test]
@@ -690,6 +814,7 @@ mod tests {
             node: "fd00::8".parse().unwrap(),
             addrs: vec!["192.0.2.1:4242".parse().unwrap()],
             relays: vec!["fd00::5".parse().unwrap()],
+            contact_key: None,
         };
         assert_eq!(Message::decode(&bytes), None);
         // the same map, sorted
@@ -705,6 +830,7 @@ mod tests {
         let bytes = Message::Query {
             overlay: "fd00::7".parse().unwrap(),
             connect: false,
+            rekey: false,
         }
         .encode();
         // 0x10, map(2), 0: 2, 1: bytes(16)
@@ -761,6 +887,7 @@ mod tests {
             addrs,
             relays,
             interval,
+            ..
         }) = Message::decode(&m)
         else {
             panic!("not decoded");

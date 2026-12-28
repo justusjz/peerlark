@@ -19,3 +19,4 @@ pub mod token;
 pub mod transport;
 #[cfg(weft_valgrind)]
 mod valgrind;
+pub mod xchacha;

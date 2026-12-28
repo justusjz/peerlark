@@ -2490,6 +2490,106 @@ fn nodes_can_ask_without_reporting() {
     assert!(!sim.nodes[0].control.records.contains_key(&a));
 }
 
+/// Whether node `i`'s tunnels to node `j` came from hidden handshakes.
+fn hidden_tunnels(sim: &Sim, i: usize, j: usize) -> Vec<bool> {
+    sim.nodes[i]
+        .control
+        .peers
+        .get(&sim.nodes[j].overlay)
+        .map_or(Vec::new(), |p| p.tunnels.iter().map(|t| t.hidden).collect())
+}
+
+/// Suite 3 everywhere: hidden handshakes use its v3 version, suite 11,
+/// accepted with it.
+fn hiding(s: &mut NodeSpec) {
+    s.suite = Suite::MlKem1024P384;
+    s.accepted_suites = vec![Suite::MlKem1024P384];
+}
+
+/// Peers found through the lighthouse use hidden handshakes, with the
+/// contact key from its Answer; the lighthouse, at a fixed address, plain
+/// ones (until the breaking release: with the open key).
+#[test]
+fn peers_found_through_the_lighthouse_hide() {
+    let mut sim = lighthouse_net(|_, s| hiding(s));
+    sim.advance(Duration::from_secs(1));
+    assert_eq!(hidden_tunnels(&sim, 1, 0), [false]);
+    let b = sim.nodes[2].overlay;
+    // the lighthouse has B's key from its Report
+    let key = sim.nodes[2].control.contact_keys.current();
+    assert_eq!(sim.nodes[0].control.records[&b].contact_key, Some(key));
+    sim.send(1, 2, b"hidden");
+    sim.advance(Duration::from_secs(2));
+    assert_eq!(sim.payloads(2), [b"hidden".to_vec()]);
+    assert_eq!(hidden_tunnels(&sim, 1, 2), [true]);
+    assert_eq!(hidden_tunnels(&sim, 2, 1), [true]);
+    // the lighthouse vouched for A's endpoint with the Punch
+    let a_public = Endpoint::from(addr("198.51.100.2:30002"));
+    assert!(sim.nodes[2].control.vouched.contains(&a_public, sim.now));
+}
+
+/// Without a v3 version of our suite (suite 1), handshakes stay plain.
+#[test]
+fn suite_1_doesnt_hide() {
+    let mut sim = lighthouse_net(|_, _| {});
+    sim.advance(Duration::from_secs(1));
+    sim.send(1, 2, b"plain");
+    sim.advance(Duration::from_secs(2));
+    assert_eq!(sim.payloads(2), [b"plain".to_vec()]);
+    assert_eq!(hidden_tunnels(&sim, 1, 2), [false]);
+}
+
+/// A node that requires its contact key is still reached through the
+/// lighthouse, and rekeys go on, also after it replaced its key (asking
+/// the lighthouse first, with `rekey`, so without Punches).
+#[test]
+fn rekeys_ask_the_lighthouse_for_the_key() {
+    let mut sim = lighthouse_net(|i, s| {
+        hiding(s);
+        short_lifetime(s);
+        if i == 2 {
+            s.lighthouse.require_contact_key = true;
+        }
+    });
+    sim.advance(Duration::from_secs(1));
+    sim.send(1, 2, b"first");
+    sim.advance(Duration::from_secs(2));
+    assert_eq!(sim.payloads(2), [b"first".to_vec()]);
+    let punches = sim.nodes[2].rx.punches;
+    // B replaces its key twice: the one A has is no longer accepted
+    for _ in 0..3 {
+        let next = sim.nodes[2].control.contact_keys.next_rotation();
+        sim.nodes[2].control.contact_keys.rotate(next);
+    }
+    sim.nodes[2].control.next_report = sim.now;
+    // several lifetimes, with traffic so that A rekeys
+    for i in 0..12 {
+        sim.send(1, 2, format!("{i}").as_bytes());
+        sim.advance(Duration::from_secs(10));
+    }
+    let tunnels = hidden_tunnels(&sim, 1, 2);
+    assert!(
+        !tunnels.is_empty() && tunnels.iter().all(|&h| h),
+        "{tunnels:?}"
+    );
+    assert_eq!(sim.payloads(2).len(), 13);
+    // no Punches for the rekeys
+    assert_eq!(sim.nodes[2].rx.punches, punches);
+}
+
+/// Peers at fixed addresses (`[hosts]`) aren't hidden, even with a key
+/// we got for them somehow.
+#[test]
+fn static_peers_dont_hide() {
+    let mut sim = Sim::pair_with(hiding);
+    let b = sim.nodes[1].overlay;
+    sim.nodes[0].control.peers.entry(b).or_default().contact_key = Some(([9; 32], sim.now));
+    sim.send(0, 1, b"plain");
+    sim.advance(Duration::from_secs(2));
+    assert_eq!(sim.payloads(1), [b"plain".to_vec()]);
+    assert_eq!(hidden_tunnels(&sim, 0, 1), [false]);
+}
+
 #[test]
 fn hole_punching_opens_the_nat() {
     let mut sim = lighthouse_net(|_, _| {});
@@ -3179,6 +3279,7 @@ fn lighthouse_survives_nodes_that_relay_for_each_other() {
             Record {
                 addrs: vec![addr(at)],
                 relays: vec![relay],
+                contact_key: None,
                 expires,
             },
         );
@@ -3916,6 +4017,7 @@ fn failed_handshakes_keep_their_places() {
             header: Header {
                 message: 3,
                 handshake_id: id,
+                hidden: false,
                 token: control.tokens.make(now, &src, &id),
             },
             body: Body::Fragment {
@@ -5767,6 +5869,8 @@ fn reverse_connects_are_limited() {
         addrs: vec![],
         relays: vec!["fd00::1".parse().unwrap()],
         connect: true,
+        addr: None,
+        contact_key: None,
     };
     // once per requester in a while
     b.control
