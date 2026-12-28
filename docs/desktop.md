@@ -40,11 +40,28 @@ icon starts with the session, from `/etc/xdg/autostart/dev.peerlark.Peerlark.tra
 the desktop's settings, or for one user with a file of that name in `~/.config/autostart` that contains
 `Hidden=true`.
 
-**macOS:** `desktop/macos/package.sh` builds an installer, which puts the app into `/Applications` and
-`peerlark` into `/Library/Application Support/Peerlark`, and starts the service. **Windows:**
-`desktop/windows/install.ps1` puts `peerlark.exe` and `peerlark-desktop.exe` from its own directory
-into `C:\Program Files\Peerlark` and installs the service. Neither is signed. The
-service must be in a place only administrators can write to, and refuses to be installed elsewhere.
+**Windows (beta):** each release has an installer for x86-64,
+`peerlark-desktop-1.2.3-windows-x86_64.msi`. It puts the app and `peerlark.exe` into
+`C:\Program Files\Peerlark`, installs the service, and opens the app. It isn't signed, so Windows warns
+about it: "More info", then "Run anyway". A newer one upgrades it (and closes the app), and
+uninstalling it in the settings keeps the networks, in `C:\ProgramData\Peerlark`. For many computers:
+`msiexec /i peerlark-desktop-1.2.3-windows-x86_64.msi /qn`, as an administrator.
+
+**macOS (beta):** each release has an installer for macOS 12 and newer, `peerlark-desktop-1.2.3-macos.pkg`.
+It puts the app into `/Applications` and `peerlark` into `/Library/Application Support/Peerlark`, and
+starts the service. It isn't signed or notarized, so macOS doesn't open it when it was downloaded with a
+browser, until this is run:
+
+```sh
+xattr -d com.apple.quarantine peerlark-desktop-1.2.3-macos.pkg
+```
+
+It's for Intel and Apple silicon, but is only tested on Intel so far: tell us if it doesn't work.
+
+To check that an installer is the one the release workflow built, see "Installing" in the
+[README](https://github.com/justusjz/peerlark#installing). They are built by `desktop/windows/package.sh`
+(on Linux) and `desktop/macos/package.sh`. The service must be in a place only administrators can write
+to, and refuses to be installed elsewhere.
 
 **FreeBSD:** build it as on Linux (without `install.sh`), and run `peerlark service run` as root.
 
