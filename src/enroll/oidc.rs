@@ -201,7 +201,10 @@ pub fn client_secret(path: &std::path::Path) -> io::Result<Zeroizing<String>> {
 
 impl Provider {
     /// Fetch the provider's discovery document.
-    pub fn discover(config: &OidcConfig, roots: &[Vec<u8>]) -> io::Result<Provider> {
+    pub fn discover(
+        config: &OidcConfig,
+        roots: &crate::enroll::https::RootCerts,
+    ) -> io::Result<Provider> {
         let invalid = |e: String| io::Error::new(io::ErrorKind::InvalidData, format!("oidc: {e}"));
         if !valid_url(&config.issuer) {
             return Err(invalid(format!(
@@ -498,7 +501,7 @@ mod tests {
             allowed_groups: list(allowed_groups),
             allowed_domains: list(allowed_domains),
             groups: list(groups),
-            agent: crate::enroll::https::agent(&[], None),
+            agent: crate::enroll::https::agent(&crate::enroll::https::no_roots(), None),
         }
     }
 

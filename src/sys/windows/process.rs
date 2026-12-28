@@ -4,7 +4,9 @@
 //! packages) besides the user's, so that the node, although started by
 //! SYSTEM or an administrator, can open practically nothing: no files, no
 //! registry beyond what `registryRead` allows (which Winsock needs for its
-//! configuration), no other processes. It gets the network capabilities to
+//! configuration), no other processes. It may ask Windows' certificate
+//! service (`lpacCryptoServices`) to check the enrollment server's
+//! certificate: rather here than in the parent, which is SYSTEM. It gets the network capabilities to
 //! use sockets, and everything else from the parent. A job object ends it
 //! with the parent, and allows it no processes of its own.
 //!
@@ -69,8 +71,10 @@ const APP_CONTAINER: &str = "Weft.Node";
 /// to and from anywhere (inbound through the parent's sockets).
 const NETWORK_CAPABILITIES: [&str; 3] = ["S-1-15-3-1", "S-1-15-3-2", "S-1-15-3-3"];
 /// Named capabilities: Winsock reads its configuration from the registry,
-/// which an LPAC can't without this.
-const NAMED_CAPABILITIES: [&str; 1] = ["registryRead"];
+/// which an LPAC can't without the first. With the second, Windows checks
+/// servers' certificates (`https::system_roots`), and fetches the root
+/// certificates it doesn't have yet.
+const NAMED_CAPABILITIES: [&str; 2] = ["registryRead", "lpacCryptoServices"];
 /// `PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT`: LPAC.
 const ALL_APPLICATION_PACKAGES_OPT_OUT: u32 = 1;
 /// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`.
@@ -493,7 +497,7 @@ mod tests {
     fn capabilities_and_container() {
         let (container, capabilities) = sids().unwrap();
         assert_eq!(container.0.len(), 1);
-        // the three network capabilities, and registryRead
-        assert!(capabilities.0.len() >= 4);
+        // the three network capabilities, and the named ones
+        assert!(capabilities.0.len() >= 5);
     }
 }

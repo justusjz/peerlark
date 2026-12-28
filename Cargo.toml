@@ -65,9 +65,9 @@ socket2 = { version = "0.6.7", features = ["all"] }
 socket2 = { version = "0.6.7", features = ["all"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Isolation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_GroupPolicy", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Rpc", "Win32_System_Services", "Win32_System_Threading"] }
 
-# HTTPS for the enrollment protocol on iOS: the system checks certificates,
-# as it doesn't say which root certificates it trusts
-[target.'cfg(target_os = "ios")'.dependencies]
+# HTTPS for the enrollment protocol on Windows and iOS: the system checks
+# certificates (see src/enroll/https.rs)
+[target.'cfg(any(windows, target_os = "ios"))'.dependencies]
 ureq = { version = "3.6.0", default-features = false, features = ["platform-verifier"] }
 
 # The command line and the local API: on Linux, macOS, FreeBSD and Windows
@@ -77,8 +77,6 @@ clap = { version = "4.6.10", default-features = false, features = ["std", "deriv
 serde_json = "1.0.157"
 # the service: changes to a configuration that leave its comments alone
 toml_edit = "0.25"
-# the enrollment protocol: the system's root certificates
-rustls-native-certs = "0.8.5"
 # the enrollment server's HTTP (feature server): HTTP/1 only, and without an
 # async runtime (see src/enroll/http.rs)
 hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"], optional = true }
@@ -92,8 +90,10 @@ webauthn-rs = { version = "0.6.3", default-features = false, features = ["danger
 [target.'cfg(target_os = "macos")'.dependencies]
 system-configuration = "0.8.0"
 
-# Signals: on Linux, macOS and FreeBSD
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))'.dependencies]
+# the enrollment protocol: the system's root certificates
+rustls-native-certs = "0.8.5"
+# signals
 signal-hook = "0.4.6"
 
 # The sandbox: on Linux only
