@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "weft"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -3051,7 +3051,7 @@ dependencies = [
 
 [[package]]
 name = "weft-enroll"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "argon2",
  "aws-lc-rs",

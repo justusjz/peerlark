@@ -5,7 +5,7 @@
 # dependencies never end up in Peerlark.
 [package]
 name = "peerlark-desktop"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -19,7 +19,7 @@ jiff = "0.2"
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "wayland"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-weft = { path = "..", version = "0.3.3" }
+weft = { path = "..", version = "0.3.4" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 # the icon in the panel (StatusNotifierItem) and notifications, over D-Bus
