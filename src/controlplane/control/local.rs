@@ -196,11 +196,9 @@ impl Control<'_, '_> {
 
     /// `same_place` for an answer from `lighthouse`.
     pub(super) fn same_place_as(&self, lighthouse: Ipv6Addr, theirs: &[SocketAddr]) -> bool {
-        let seen = self
-            .report_acks
-            .get(&lighthouse)
-            .and_then(|ack| ack.addr)
-            .map(|a| a.ip());
+        let ack = self.report_acks.get(&lighthouse);
+        let seen = ack.and_then(|ack| ack.addr).map(|a| a.ip());
+        let also = ack.and_then(|ack| ack.alt_addr).map(|a| a.ip());
         // it doesn't say (e.g. since we don't report): as we see it
         let private = seen
             .or_else(|| {
@@ -212,7 +210,7 @@ impl Control<'_, '_> {
             })
             .is_some_and(is_private);
         let local = self.local.addrs.iter().map(SocketAddr::ip);
-        let ours: Vec<IpAddr> = seen.into_iter().chain(local).collect();
+        let ours: Vec<IpAddr> = seen.into_iter().chain(also).chain(local).collect();
         same_place(&ours, private, theirs)
     }
 

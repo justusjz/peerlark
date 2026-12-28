@@ -243,7 +243,8 @@ cargo build --release
 unshare -Urn scripts/e2e/nodes.sh target/release/peerlark 4 5   # two nodes, 4 threads, 5 s of TCP
 ```
 
-`lighthouse.sh`, `nat.sh` (hole punching through real NATs), `lan.sh` (nodes in one local network), `relay.sh` (symmetric NATs),
+`lighthouse.sh`, `nat.sh` (hole punching through real NATs), `lan.sh` (nodes in one local network),
+`dual-stack.sh` (an IPv4-only node and one that prefers IPv6), `relay.sh` (symmetric NATs),
 `pmtu.sh` (path MTU discovery), `routes.sh` (external routes), `segments.sh` (multicast and
 broadcast in segments), `hostnames.sh` (a lighthouse's DNS server),
 `machine.sh` (firewall rules and routes from the enrollment server), `reload.sh`, `restart.sh` (clean shutdown) and `names.sh` (host names in

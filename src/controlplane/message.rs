@@ -25,6 +25,8 @@ const KEY_ADDR: u64 = 8;
 const KEY_SEGMENT: u64 = 9;
 const KEY_MEMBERS: u64 = 10;
 const KEY_CONNECT: u64 = 11;
+const KEY_ALT_PATH: u64 = 12;
+const KEY_ALT_ADDR: u64 = 13;
 
 const TYPE_REPORT: u64 = 1;
 const TYPE_QUERY: u64 = 2;
@@ -39,6 +41,7 @@ const TYPE_RELAY_TOO_BIG: u64 = 10;
 const TYPE_REPORT_ACK: u64 = 11;
 const TYPE_SEGMENT_QUERY: u64 = 12;
 const TYPE_SEGMENT_ANSWER: u64 = 13;
+const TYPE_ALT_PATH: u64 = 14;
 
 /// Encoded size of an underlay address: IPv6 (IPv4 as IPv4-mapped) and
 /// the port in big endian.
@@ -69,8 +72,17 @@ pub enum Message {
     },
     /// Lighthouse → node: the answer to a Report, which the lighthouse
     /// kept. `addr`: where it came from, as the lighthouse sees it (`None`
-    /// if the tunnel is relayed).
-    ReportAck { addr: Option<SocketAddr> },
+    /// if the tunnel is relayed). `alt_path`: it supports AltPaths;
+    /// `alt_addr`: where the last one came from.
+    ReportAck {
+        addr: Option<SocketAddr>,
+        alt_path: bool,
+        alt_addr: Option<SocketAddr>,
+    },
+    /// Node → lighthouse, sent to an address of the lighthouse in the other
+    /// address family than the tunnel uses: we're also reachable where this
+    /// comes from. Doesn't move the tunnel, like a Probe.
+    AltPath,
     /// Node → lighthouse: where can `overlay` be reached? With `connect`,
     /// the node can't send UDP: have `overlay` connect to it (see "Reverse
     /// Connects" in docs/wire-format.md).
@@ -156,6 +168,12 @@ pub fn probe_seq(payload: &[u8]) -> Option<Option<u32>> {
         Message::Probe { seq } => Some(seq),
         _ => None,
     }
+}
+
+/// Whether a decrypted payload (including the type byte) is an AltPath.
+pub fn is_alt_path(payload: &[u8]) -> bool {
+    payload.first() == Some(&PAYLOAD_TYPE)
+        && matches!(Message::decode(&payload[1..]), Some(Message::AltPath))
 }
 
 /// Whether a decrypted payload (including the type byte) is a ProbeAck,
@@ -318,12 +336,23 @@ impl Message {
                 field(KEY_TYPE, TYPE_PROBE_ACK.into());
                 field(KEY_SEQ, u64::from(*seq).into());
             }
-            Message::ReportAck { addr } => {
+            Message::ReportAck {
+                addr,
+                alt_path,
+                alt_addr,
+            } => {
                 field(KEY_TYPE, TYPE_REPORT_ACK.into());
                 if let Some(addr) = addr {
                     field(KEY_ADDR, encode_addr(addr));
                 }
+                if *alt_path {
+                    field(KEY_ALT_PATH, true.into());
+                }
+                if let Some(addr) = alt_addr {
+                    field(KEY_ALT_ADDR, encode_addr(addr));
+                }
             }
+            Message::AltPath => field(KEY_TYPE, TYPE_ALT_PATH.into()),
             Message::RelayTooBig { overlay, size } => {
                 field(KEY_TYPE, TYPE_RELAY_TOO_BIG.into());
                 field(KEY_OVERLAY, overlay.octets().to_vec().into());
@@ -368,7 +397,7 @@ impl Message {
             },
             TYPE_QUERY => Message::Query {
                 overlay: decode_overlay(get(KEY_OVERLAY))?,
-                connect: decode_connect(get(KEY_CONNECT))?,
+                connect: decode_flag(get(KEY_CONNECT))?,
             },
             TYPE_ANSWER => {
                 let overlay = decode_overlay(get(KEY_OVERLAY))?;
@@ -387,7 +416,7 @@ impl Message {
                 overlay: decode_overlay(get(KEY_OVERLAY))?,
                 addrs: decode_addrs(get(KEY_ADDRS))?,
                 relays: decode_overlays(get(KEY_RELAYS))?,
-                connect: decode_connect(get(KEY_CONNECT))?,
+                connect: decode_flag(get(KEY_CONNECT))?,
             },
             TYPE_RELAY_REGISTER => Message::RelayRegister,
             TYPE_NOT_A_RELAY => Message::NotARelay,
@@ -405,12 +434,18 @@ impl Message {
                 overlay: decode_overlay(get(KEY_OVERLAY))?,
                 size: get(KEY_SIZE)?.as_uint()?,
             },
-            TYPE_REPORT_ACK => Message::ReportAck {
-                addr: match get(KEY_ADDR) {
-                    Some(addr) => Some(decode_addr(addr)?),
-                    None => None,
-                },
-            },
+            TYPE_REPORT_ACK => {
+                let addr = |key| match get(key) {
+                    Some(addr) => decode_addr(addr).map(Some),
+                    None => Some(None),
+                };
+                Message::ReportAck {
+                    addr: addr(KEY_ADDR)?,
+                    alt_path: decode_flag(get(KEY_ALT_PATH))?,
+                    alt_addr: addr(KEY_ALT_ADDR)?,
+                }
+            }
+            TYPE_ALT_PATH => Message::AltPath,
             TYPE_SEGMENT_QUERY => Message::SegmentQuery {
                 segment: decode_segment(get(KEY_SEGMENT))?,
             },
@@ -428,8 +463,8 @@ impl Message {
     }
 }
 
-/// `connect`: `true`, or absent (no). Anything else is malformed.
-fn decode_connect(value: Option<&Value>) -> Option<bool> {
+/// A flag (`connect`, `alt_path`): `true`, or absent (no). Anything else is malformed.
+fn decode_flag(value: Option<&Value>) -> Option<bool> {
     match value {
         None => Some(false),
         Some(value) => value.as_bool().filter(|&b| b),
@@ -501,13 +536,21 @@ mod tests {
             relays: vec![],
             interval: 0,
         });
-        roundtrip(Message::ReportAck {
-            addr: Some(addrs[0]),
-        });
-        roundtrip(Message::ReportAck {
-            addr: Some(addrs[1]),
-        });
-        roundtrip(Message::ReportAck { addr: None });
+        for (addr, alt_path, alt_addr) in [
+            (Some(addrs[0]), false, None),
+            (Some(addrs[1]), true, None),
+            (Some(addrs[0]), true, Some(addrs[1])),
+            (None, true, None),
+        ] {
+            let ack = Message::ReportAck {
+                addr,
+                alt_path,
+                alt_addr,
+            };
+            assert!(ack.encode().len() <= 46);
+            roundtrip(ack);
+        }
+        roundtrip(Message::AltPath);
         roundtrip(Message::Query {
             overlay: "fd00::7".parse().unwrap(),
             connect: false,

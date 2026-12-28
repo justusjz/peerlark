@@ -73,6 +73,13 @@ pub enum ControlEvent {
         src: Endpoint,
         seq: Option<u32>,
     },
+    /// An AltPath arrived through `tunnel` from `src`, in the packet with
+    /// this counter (see `Message::AltPath`).
+    AltPath {
+        tunnel: u32,
+        src: Endpoint,
+        counter: u64,
+    },
     /// A datagram we sent to `dst` was too big: the path (or our own
     /// interface, if `local`) takes IP packets of at most `mtu` bytes.
     /// `quote` is the start of the datagram, as the ICMP error quoted it
