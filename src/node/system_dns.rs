@@ -36,8 +36,6 @@ pub struct Wanted {
 pub struct SystemDns {
     /// The TUN device's.
     name: String,
-    /// Ours, from the certificate.
-    addresses: Vec<Prefix>,
     /// Whether the node's resolver runs: that's settled at the start.
     runs: bool,
     /// What's set up.
@@ -51,17 +49,16 @@ impl SystemDns {
     /// `config` and `servers`. Sets nothing up yet.
     pub fn new(
         name: String,
-        addresses: Vec<Prefix>,
+        addresses: &[Prefix],
         config: &Config,
         servers: Vec<SocketAddr>,
     ) -> SystemDns {
         let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
         // not if a network or route has its addresses, either
         let runs = config.runs_resolver()
-            && resolver::addresses(&addresses, &routes).is_ok_and(|a| !a.is_empty());
+            && resolver::addresses(addresses, &routes).is_ok_and(|a| !a.is_empty());
         SystemDns {
             name,
-            addresses,
             runs,
             current: None,
             servers,
@@ -98,15 +95,16 @@ impl SystemDns {
         Ok(())
     }
 
-    /// What `config` wants the system to ask the resolver for, if anything.
-    pub fn wanted(&self, config: &Config) -> Option<Wanted> {
+    /// What `config` wants the system to ask the resolver for, if anything,
+    /// with our `addresses`.
+    pub fn wanted(&self, config: &Config, addresses: &[Prefix]) -> Option<Wanted> {
         if !self.runs || !config.dns.resolver {
             return None;
         }
         let zones = config.zones();
         let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
         // the node has checked that already
-        let addresses = resolver::addresses(&self.addresses, &routes).ok()?;
+        let addresses = resolver::addresses(addresses, &routes).ok()?;
         (!zones.is_empty() && !addresses.is_empty()).then_some(Wanted { addresses, zones })
     }
 

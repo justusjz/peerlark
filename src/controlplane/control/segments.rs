@@ -98,9 +98,9 @@ impl Control<'_, '_> {
                 );
                 continue;
             }
-            let addressing = &self.shared.addressing;
+            let own = self.shared.addressing.own();
             let (forward, unicast): (Vec<Forward>, Vec<Forward>) =
-                forward.iter().partition(|f| !addressing.is_unicast(f.addr));
+                forward.iter().partition(|f| !own.is_unicast(f.addr));
             for f in unicast {
                 log::warn!(
                     segment = name.as_str(), forward:% = f;
@@ -132,14 +132,12 @@ impl Control<'_, '_> {
         network.segments.ours = ours;
     }
 
-    /// What the data plane calls the segments `names` of network `n`: with
-    /// several networks, segments of the same name have nothing to do with
+    /// What the data plane calls the segments `names` of network `n`:
+    /// segments of the same name in several networks have nothing to do with
     /// each other.
     pub(super) fn segment_names(&self, n: usize, names: &[String]) -> Vec<String> {
-        match self.networks.len() {
-            1 => names.to_vec(),
-            _ => names.iter().map(|name| format!("{n}/{name}")).collect(),
-        }
+        let id = self.networks[n].id;
+        names.iter().map(|name| format!("{id}/{name}")).collect()
     }
 
     /// Tell the data plane our segments and their members, if they changed.
@@ -214,7 +212,7 @@ impl Control<'_, '_> {
             members.filter(|m| has_segment(m) == Some(listed)).collect()
         };
         let (confirmed, refuted) = (known(true), known(false));
-        let own = &self.shared.addressing.own;
+        let own = self.shared.addressing.own();
         let Some(ours) = self.networks[n].segments.ours.get_mut(&segment) else {
             return;
         };

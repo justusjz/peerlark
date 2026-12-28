@@ -625,8 +625,13 @@ An entry has a `name` (required), `certificate`, `key`, `ca`, `trusted`, `blocke
 `am_lighthouse`, `report_interval`, `relays`, `am_relay`, `advertise`, `segments`, `psk`,
 `accepted_psks`, `require_psk`, `require_contact_key`, `hosts`, `inbound`, `outbound`, `allow_icmp`,
 `inbound_action`, `outbound_action` and `[[networks.dns.forward]]`, with the same meaning and defaults
-as at the top. All other settings are the whole node's. Changes apply on reload, but adding or removing a network needs a
-restart, like changing the node's addresses.
+as at the top. All other settings are the whole node's.
+
+Changes apply on reload, also adding, removing and reordering networks: the others' tunnels stay up.
+A network is still the same one, whatever its name and settings, while the node's addresses in it
+are. When the node leaves a network, it tells its peers there, closes its tunnels to them and
+removes its address from the TUN device. If a network's settings are invalid, the reload fails and
+all networks go on as before.
 
 Each network can have DNS zones, which its own servers answer for (see "Split DNS"). The resolver is
 the whole node's, so it's turned on at the top:
@@ -1479,7 +1484,11 @@ Otherwise:
   send packets of the new size.
 - Changed `[[routes]]` are added to and removed from the TUN device, and apply right away, also to
   what peers may send through existing tunnels.
-- On Android and iOS, `mtu` and `[[routes]]` need a restart: the app's VPN interface has them.
+- A new certificate with other addresses is like another network: the TUN device gets the new
+  addresses and loses the old ones, tunnels in that network are closed, and new ones are set up from
+  the new addresses. Networks in `[[networks]]` can come and go, see "Several Networks".
+- On Android and iOS, `mtu`, `[[routes]]` and the node's addresses (and with them, its networks) need
+  a restart: the app's VPN interface has them.
 - A changed tunnel lifetime applies to new tunnels.
 - Changed pre-shared keys apply to new handshakes; existing tunnels keep their keys until they
   are replaced (within the tunnel lifetime).
@@ -1491,8 +1500,7 @@ Otherwise:
 
 These need a restart, and keep their old values until then (Peerlark logs a warning): `listen`,
 `tun_name`, `threads`, `udp_sockets`, `tun_queues`, `lock_memory`, `sandbox`,
-`windows_firewall_bypass`, `windows_network_category`, `local_api` and `dns_servers`. A new certificate with other addresses is rejected;
-changing them needs a restart, too.
+`windows_firewall_bypass`, `windows_network_category`, `local_api` and `dns_servers`.
 
 ### Local API
 

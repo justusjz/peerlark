@@ -23,7 +23,7 @@ use crossbeam_channel::bounded;
 use zeroize::Zeroizing;
 
 use crate::dataplane::{
-    addressing::{Addressing, Routes},
+    addressing::{Addressing, Own, Routes},
     aead::{AeadAlgorithm, KEY_LEN},
     buffer::{BufferPool, OUTPUT_BUF_SIZE, RECV_BUF_SIZE, has_canary, mentions_canary},
     endpoint::{Endpoint, UdpEndpoint},
@@ -105,7 +105,7 @@ impl Side {
             pending: PendingTable::new(pools().0, 4),
             relay: RelayState::default(),
             addressing: Addressing::new(
-                PrefixSet::new([
+                Own::new(&[
                     Prefix::host(IpAddr::V6(overlay)),
                     Prefix::host(IpAddr::V4(v4)),
                 ]),

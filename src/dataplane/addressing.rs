@@ -164,17 +164,11 @@ impl Sources {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct Addressing {
-    /// Our own addresses.
-    pub own: PrefixSet,
-    /// The networks behind us that peers may send to through us, and that
-    /// we forward packets from: those the firewall rules name in
-    /// `local_cidrs`. Changes when the rules are reloaded.
-    served: ArcSwap<PrefixSet>,
-    /// The networks behind other nodes. Changes when the routes are
-    /// reloaded, and when one goes through another gateway.
-    routes: ArcSwap<Routes>,
+/// Our own addresses: they change when a reload adds or removes a network,
+/// or brings a certificate with others.
+#[derive(Clone, Debug, Default)]
+pub struct Own {
+    pub addresses: PrefixSet,
     /// The broadcast addresses of our own IPv4 networks (e.g. 10.0.0.255
     /// for 10.0.0.3/24), which no peer has.
     broadcasts: Vec<Ipv4Addr>,
@@ -185,41 +179,32 @@ pub struct Addressing {
     /// Our own networks (e.g. fd00::/64 for fd00::2/64): the overlay's
     /// addresses, which no route's gateway may stand in for.
     networks: Vec<Prefix>,
-    /// Our segments and their members. Changes when the lighthouses
-    /// answer, and when the configuration is reloaded.
-    segments: ArcSwap<Segments>,
 }
 
-impl Addressing {
-    pub fn new(own: PrefixSet, served: PrefixSet, routes: Routes) -> Addressing {
-        Addressing {
-            own,
-            served: ArcSwap::from_pointee(served),
-            routes: ArcSwap::from_pointee(routes),
-            broadcasts: Vec::new(),
-            ordered: Vec::new(),
-            segments: ArcSwap::from_pointee(Segments::default()),
-            networks: Vec::new(),
+impl Own {
+    /// `addresses` as our certificates have them, with their prefix
+    /// lengths (/31 and /32 have no broadcast address).
+    pub fn new(addresses: &[Prefix]) -> Own {
+        Own {
+            addresses: PrefixSet::new(addresses.iter().map(|a| Prefix::host(a.addr()))),
+            networks: addresses.iter().map(|a| a.network()).collect(),
+            ordered: addresses.iter().map(Prefix::addr).collect(),
+            broadcasts: addresses
+                .iter()
+                .filter_map(|prefix| match prefix.addr() {
+                    IpAddr::V4(addr) if prefix.len() <= 30 => {
+                        let host_bits = u32::MAX >> prefix.len();
+                        Some(Ipv4Addr::from(u32::from(addr) | host_bits))
+                    }
+                    _ => None,
+                })
+                .collect(),
         }
     }
 
-    /// With the broadcast addresses of our own networks (/31 and /32 have
-    /// none), and which address of ours is the first: `addresses` as our
-    /// certificates have them, with their prefix lengths.
-    pub fn with_networks(mut self, addresses: &[Prefix]) -> Addressing {
-        self.networks = addresses.iter().map(|a| a.network()).collect();
-        self.ordered = addresses.iter().map(Prefix::addr).collect();
-        self.broadcasts = addresses
-            .iter()
-            .filter_map(|prefix| match prefix.addr() {
-                IpAddr::V4(addr) if prefix.len() <= 30 => {
-                    let host_bits = u32::MAX >> prefix.len();
-                    Some(Ipv4Addr::from(u32::from(addr) | host_bits))
-                }
-                _ => None,
-            })
-            .collect();
-        self
+    /// Whether `addr` is one of ours.
+    pub fn contains(&self, addr: IpAddr) -> bool {
+        self.addresses.contains(addr)
     }
 
     /// Whether `dst` can be a single peer's: not multicast, nor a
@@ -233,12 +218,40 @@ impl Addressing {
         }
     }
 
-    /// Only our own addresses: no routes, nothing served.
-    #[cfg(any(test, all(feature = "insecure-test-mode", target_os = "linux")))]
-    pub fn own(own: PrefixSet) -> Addressing {
-        Addressing::new(own, PrefixSet::default(), Routes::default())
+    /// Our first address of the same family as `addr`, in the network of the
+    /// peer that `sources` are of: what multicast and broadcast to `addr`
+    /// counts as for the firewall rules.
+    pub fn first_like(&self, addr: IpAddr, sources: &Sources) -> Option<IpAddr> {
+        let mut ours = self.ordered.iter().copied();
+        ours.find(|a| a.is_ipv4() == addr.is_ipv4() && !sources.is_foreign(*a))
     }
 
+    /// Whether `addr` is in one of our own networks: an overlay address,
+    /// which belongs to whoever's certificate has it, never to a route's
+    /// gateway (see "Routes" in docs/configuration.md).
+    pub fn in_overlay(&self, addr: IpAddr) -> bool {
+        self.networks.iter().any(|n| n.contains(addr))
+    }
+
+    /// The gateway a packet to `dst` goes through: the best route's, unless
+    /// `dst` is in the overlay.
+    pub fn gateway(&self, routes: &Routes, dst: IpAddr) -> Option<Ipv6Addr> {
+        if self.in_overlay(dst) {
+            return None;
+        }
+        routes.via(dst)
+    }
+}
+
+/// Our side of a packet's way: our own addresses, loaded once for several
+/// packets (see `Addressing::own`), and the networks behind us.
+#[derive(Clone, Copy, Debug)]
+pub struct Ours<'a> {
+    pub own: &'a Own,
+    addressing: &'a Addressing,
+}
+
+impl Ours<'_> {
     /// Whether packets to `addr` are for us (or a network we serve) when
     /// they arrive through a tunnel, and may come from us when we send
     /// them into one. Not the broadcast address of a network we serve:
@@ -246,15 +259,58 @@ impl Addressing {
     /// docs/wire-format.md).
     pub fn is_local(&self, addr: IpAddr) -> bool {
         // our own addresses, the common case, without touching `served`
-        self.own.contains(addr) || self.served.load().contains_unicast(addr)
+        self.own.contains(addr) || self.addressing.served.load().contains_unicast(addr)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Addressing {
+    /// Changes when the configuration is reloaded.
+    own: ArcSwap<Own>,
+    /// The networks behind us that peers may send to through us, and that
+    /// we forward packets from: those the firewall rules name in
+    /// `local_cidrs`. Changes when the rules are reloaded.
+    served: ArcSwap<PrefixSet>,
+    /// The networks behind other nodes. Changes when the routes are
+    /// reloaded, and when one goes through another gateway.
+    routes: ArcSwap<Routes>,
+    /// Our segments and their members. Changes when the lighthouses
+    /// answer, and when the configuration is reloaded.
+    segments: ArcSwap<Segments>,
+}
+
+impl Addressing {
+    pub fn new(own: Own, served: PrefixSet, routes: Routes) -> Addressing {
+        Addressing {
+            own: ArcSwap::from_pointee(own),
+            served: ArcSwap::from_pointee(served),
+            routes: ArcSwap::from_pointee(routes),
+            segments: ArcSwap::from_pointee(Segments::default()),
+        }
     }
 
-    /// Our first address of the same family as `addr`, in the network of the
-    /// peer that `sources` are of: what multicast and broadcast to `addr`
-    /// counts as for the firewall rules.
-    pub fn first_like(&self, addr: IpAddr, sources: &Sources) -> Option<IpAddr> {
-        let mut ours = self.ordered.iter().copied();
-        ours.find(|a| a.is_ipv4() == addr.is_ipv4() && !sources.is_foreign(*a))
+    /// Only our own addresses: no routes, nothing served.
+    #[cfg(any(test, all(feature = "insecure-test-mode", target_os = "linux")))]
+    pub fn only(own: &[Prefix]) -> Addressing {
+        Addressing::new(Own::new(own), PrefixSet::default(), Routes::default())
+    }
+
+    /// Our own addresses, as they are now.
+    pub fn own(&self) -> arc_swap::Guard<Arc<Own>> {
+        self.own.load()
+    }
+
+    /// Control thread only: our own addresses from now on.
+    pub fn set_own(&self, own: Own) {
+        self.own.store(own.into());
+    }
+
+    /// Our side, with our addresses as `own` returned them.
+    pub fn ours<'a>(&'a self, own: &'a Own) -> Ours<'a> {
+        Ours {
+            own,
+            addressing: self,
+        }
     }
 
     pub fn segments(&self) -> arc_swap::Guard<std::sync::Arc<Segments>> {
@@ -285,22 +341,6 @@ impl Addressing {
         self.routes.store(routes.into());
     }
 
-    /// Whether `addr` is in one of our own networks: an overlay address,
-    /// which belongs to whoever's certificate has it, never to a route's
-    /// gateway (see "Routes" in docs/configuration.md).
-    pub fn in_overlay(&self, addr: IpAddr) -> bool {
-        self.networks.iter().any(|n| n.contains(addr))
-    }
-
-    /// The gateway a packet to `dst` goes through: the best route's, unless
-    /// `dst` is in the overlay.
-    pub fn gateway(&self, routes: &Routes, dst: IpAddr) -> Option<Ipv6Addr> {
-        if self.in_overlay(dst) {
-            return None;
-        }
-        routes.via(dst)
-    }
-
     /// Control thread only: the networks we serve from now on.
     pub fn set_served(&self, served: PrefixSet) {
         self.served.store(served.into());
@@ -314,7 +354,7 @@ mod tests {
     /// Routes are for what's outside the overlay, even if they cover it.
     #[test]
     fn overlay_addresses_have_no_gateway() {
-        let a = Addressing::own(PrefixSet::default()).with_networks(&[
+        let a = Own::new(&[
             "10.42.0.1/24".parse().unwrap(),
             "fd00::1/64".parse().unwrap(),
         ]);
@@ -333,6 +373,10 @@ mod tests {
         s.parse().unwrap()
     }
 
+    fn is_local(a: &Addressing, addr: IpAddr) -> bool {
+        a.ours(&a.own()).is_local(addr)
+    }
+
     fn gw(s: &str) -> Ipv6Addr {
         s.parse().unwrap()
     }
@@ -343,7 +387,7 @@ mod tests {
             .iter()
             .map(|p| p.parse().unwrap())
             .collect();
-        let a = Addressing::own(PrefixSet::default()).with_networks(&addresses);
+        let a = Own::new(&addresses);
         for dst in [
             "ff02::1",
             "ff05::1:3",
@@ -469,23 +513,23 @@ mod tests {
     #[test]
     fn local_addresses() {
         let a = Addressing::new(
-            PrefixSet::new([Prefix::host(ip("fd00::1"))]),
+            Own::new(&[Prefix::host(ip("fd00::1"))]),
             PrefixSet::new(["192.168.1.0/24".parse().unwrap()]),
             Routes::default(),
         );
-        assert!(a.is_local(ip("fd00::1")));
-        assert!(a.is_local(ip("192.168.1.9")));
-        assert!(!a.is_local(ip("192.168.2.9")));
+        assert!(is_local(&a, ip("fd00::1")));
+        assert!(is_local(&a, ip("192.168.1.9")));
+        assert!(!is_local(&a, ip("192.168.2.9")));
         // a served network's broadcast address isn't any single host's
-        assert!(!a.is_local(ip("192.168.1.255")));
+        assert!(!is_local(&a, ip("192.168.1.255")));
         let a = Addressing::new(
-            PrefixSet::default(),
+            Own::default(),
             PrefixSet::new(["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()]),
             Routes::default(),
         );
         for dst in ["224.0.0.251", "255.255.255.255", "ff02::1"] {
-            assert!(!a.is_local(ip(dst)), "{dst}");
+            assert!(!is_local(&a, ip(dst)), "{dst}");
         }
-        assert!(a.is_local(ip("192.0.2.1")));
+        assert!(is_local(&a, ip("192.0.2.1")));
     }
 }

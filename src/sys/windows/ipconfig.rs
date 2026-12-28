@@ -16,10 +16,10 @@ use windows_sys::Win32::{
     NetworkManagement::{
         IpHelper::{
             CreateIpForwardEntry2, CreateUnicastIpAddressEntry, DeleteIpForwardEntry2,
-            FreeMibTable, GetIpForwardTable2, GetIpInterfaceEntry, InitializeIpForwardEntry,
-            InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry, MIB_IPFORWARD_ROW2,
-            MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW, MIB_UNICASTIPADDRESS_ROW,
-            SetIpInterfaceEntry,
+            DeleteUnicastIpAddressEntry, FreeMibTable, GetIpForwardTable2, GetIpInterfaceEntry,
+            InitializeIpForwardEntry, InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry,
+            MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW,
+            MIB_UNICASTIPADDRESS_ROW, SetIpInterfaceEntry,
         },
         Ndis::NET_LUID_LH,
     },
@@ -71,9 +71,8 @@ fn sockaddr(ip: IpAddr) -> SOCKADDR_INET {
     addr
 }
 
-/// Add one of our addresses, with its on-link prefix (which also routes
-/// that network to the adapter). Already there is fine.
-pub fn add_address(luid: NET_LUID_LH, address: Prefix) -> io::Result<()> {
+/// One of our addresses, with its on-link prefix.
+fn address_row(luid: NET_LUID_LH, address: Prefix) -> MIB_UNICASTIPADDRESS_ROW {
     let mut row: MIB_UNICASTIPADDRESS_ROW = Default::default();
     // SAFETY: a live row
     unsafe { InitializeUnicastIpAddressEntry(&mut row) };
@@ -82,9 +81,27 @@ pub fn add_address(luid: NET_LUID_LH, address: Prefix) -> io::Result<()> {
     row.OnLinkPrefixLength = address.len();
     // ours alone: no duplicate address detection to wait for
     row.DadState = IpDadStatePreferred;
+    row
+}
+
+/// Add one of our addresses, with its on-link prefix (which also routes
+/// that network to the adapter). Already there is fine.
+pub fn add_address(luid: NET_LUID_LH, address: Prefix) -> io::Result<()> {
+    let row = address_row(luid, address);
     // SAFETY: a live, initialized row
     match unsafe { CreateUnicastIpAddressEntry(&row) } {
         ERROR_OBJECT_ALREADY_EXISTS => Ok(()),
+        result => check(result),
+    }
+}
+
+/// Remove one of our addresses, and its network's route with it. Already
+/// gone is fine.
+pub fn delete_address(luid: NET_LUID_LH, address: Prefix) -> io::Result<()> {
+    let row = address_row(luid, address);
+    // SAFETY: a live, initialized row
+    match unsafe { DeleteUnicastIpAddressEntry(&row) } {
+        ERROR_NOT_FOUND => Ok(()),
         result => check(result),
     }
 }

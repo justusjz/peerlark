@@ -431,11 +431,102 @@ fn networks_reload_by_themselves() {
     sim.advance(Duration::from_secs(3));
     assert_eq!(id(&sim, LIGHTHOUSE_A), before[0]);
     assert_ne!(id(&sim, LIGHTHOUSE_B), before[1]);
-    // the number of networks can't change
-    let further = std::mem::take(&mut sim.nodes[BOTH].spec.further);
-    sim.reload(BOTH, false, |_| {});
-    assert_eq!(sim.nodes[BOTH].control.networks.len(), 2);
-    sim.nodes[BOTH].spec.further = further;
+}
+
+/// A reload takes the node out of a network, and back into it, while the
+/// other one goes on.
+#[test]
+fn networks_come_and_go() {
+    let mut sim = two_networks(|_, s| {
+        let friends = vec![("friends", vec!["[ff02::167]:53317"])];
+        s.further
+            .iter_mut()
+            .for_each(|f| f.segments = friends.clone());
+        s.segments = friends;
+    });
+    sim.advance(Duration::from_secs(6));
+    let b = both_in_b();
+    let (peer_a, peer_b) = (sim.nodes[IN_A].overlay, sim.nodes[IN_B].overlay);
+    let exchange = |sim: &mut Sim| {
+        sim.send_to(BOTH, peer_a, b"to A");
+        send_from(sim, BOTH, b, peer_b, b"to B");
+        sim.advance(Duration::from_secs(2));
+        [IN_A, IN_B].map(|i| {
+            let got = sim.payloads(i);
+            sim.nodes[i].delivered.clear();
+            got
+        })
+    };
+    let (to_a, to_b) = (vec![b"to A".to_vec()], vec![b"to B".to_vec()]);
+    assert_eq!(exchange(&mut sim), [to_a.clone(), to_b.clone()]);
+    let id = |sim: &Sim, peer| {
+        let peer = &sim.nodes[BOTH].control.peers[&peer];
+        peer.tunnels.last().unwrap().tunnel.id()
+    };
+    let before = id(&sim, peer_a);
+    // a packet waits for someone in B who isn't there
+    send_from(&mut sim, BOTH, b, "fd0b::9".parse().unwrap(), b"nobody");
+
+    // out of B: its peers are told, and nothing of it is left
+    let further = sim.nodes[BOTH].spec.further.clone();
+    sim.reload(BOTH, false, |s| s.further.clear());
+    sim.advance(Duration::from_secs(1));
+    for i in [LIGHTHOUSE_B, IN_B] {
+        assert!(!sim.nodes[i].control.peers.contains_key(&b));
+    }
+    let control = &sim.nodes[BOTH].control;
+    let in_b = |p: &Ipv6Addr| p.segments()[0] == 0xfd0b;
+    assert!(!control.peers.keys().any(in_b) && !control.lookups.keys().any(in_b));
+    assert!(!control.aliases.keys().any(in_b) && !control.last_direct.keys().any(in_b));
+    assert!(sim.nodes[BOTH].shared.pending.peers().is_empty());
+    let status = control.status(sim.now);
+    assert!(status.networks.is_empty());
+    assert!(status.peers.iter().all(|p| p.network.is_none()));
+    // its address there isn't ours anymore
+    assert_eq!(exchange(&mut sim), [to_a.clone(), vec![]]);
+    assert_eq!(sim.nodes[BOTH].tx.bad_source, 1);
+    // A didn't notice
+    assert_eq!(id(&sim, peer_a), before);
+
+    // back in B, which comes first now
+    sim.reload(BOTH, true, |s| {
+        let mut b = further[0].clone();
+        let hosts = std::mem::take(&mut s.hosts);
+        b.further = vec![s.clone()];
+        *s = NodeSpec { hosts, ..b };
+    });
+    assert_eq!(sim.nodes[BOTH].control.networks[1].id, 0);
+    sim.advance(Duration::from_secs(6));
+    assert_eq!(exchange(&mut sim), [to_a, to_b]);
+    let control = &sim.nodes[BOTH].control;
+    assert_eq!(control.status(sim.now).node.addresses, ["fd0b::2/64"]);
+    sim.send_to(IN_B, b, b"from B");
+    sim.advance(Duration::from_secs(1));
+    assert_eq!(sim.payloads(BOTH), [b"from B".to_vec()]);
+    // the segments are still apart, and have their members
+    sim.advance(Duration::from_secs(16));
+    let segments = sim.nodes[BOTH].shared.addressing.segments();
+    let members: Vec<Vec<Ipv6Addr>> = segments.0.iter().map(|s| s.members.clone()).collect();
+    assert_eq!(members, [vec![peer_b], vec![peer_a]]);
+}
+
+/// A new certificate with another address is like another network: the
+/// peers hear that the old address is gone, and find the new one.
+#[test]
+fn addresses_change_with_a_reload() {
+    let mut sim = Sim::pair();
+    sim.send(0, 1, b"before");
+    sim.advance(Duration::from_secs(1));
+    let old = sim.nodes[1].overlay;
+    sim.reload(1, true, |s| s.overlay = "fd00::7");
+    sim.advance(Duration::from_secs(1));
+    assert!(!sim.nodes[0].control.peers.contains_key(&old));
+    let new: Ipv6Addr = "fd00::7".parse().unwrap();
+    let to = sim.nodes[0].overlay;
+    send_from(&mut sim, 1, new, to, b"after");
+    sim.advance(Duration::from_secs(1));
+    assert_eq!(sim.payloads(0), [b"after".to_vec()]);
+    assert!(sim.nodes[0].control.peers.contains_key(&new));
 }
 
 /// Which networks a node can be in at once.

@@ -84,6 +84,8 @@ pub struct Zones {
     overlay_servers: Vec<IpAddr>,
     /// Zones of a network that aren't used.
     left_out: Vec<LeftOutZone>,
+    /// Ours in each network, the first one's first.
+    addresses: Vec<Vec<Prefix>>,
 }
 
 /// One of our networks, for its zones.
@@ -102,7 +104,10 @@ impl Zones {
     /// zones whose servers are there are left out. An error if a server is
     /// our own address, or we have no address of its family to ask it from.
     pub fn new(networks: &[ZoneNetwork], routes: &[Prefix]) -> Result<Zones, String> {
-        let mut zones = Zones::default();
+        let mut zones = Zones {
+            addresses: networks.iter().map(|n| n.addresses.to_vec()).collect(),
+            ..Zones::default()
+        };
         let several = networks.len() > 1;
         let name = |i: usize| networks[i].name.unwrap_or("at the top").to_string();
         let contains = |i: usize, server| networks[i].addresses.iter().any(|a| a.contains(server));
@@ -384,19 +389,19 @@ pub struct Overlay<'n, 'a> {
 }
 
 impl<'n, 'a> Overlay<'n, 'a> {
-    /// The way into the overlay, from the addresses and ports of
-    /// `sources`, for a device with `mtu`.
+    /// The way into the overlay, from the `reserved` ports on our
+    /// addresses, for a device with `mtu`.
     pub fn new(
         injector: Injector<'n, 'a>,
         replies: Receiver<Vec<u8>>,
-        sources: Vec<overlay::Source>,
+        reserved: overlay::Reserved,
         mtu: u16,
     ) -> Overlay<'n, 'a> {
         let mut seed = [0; 8];
         // only for TCP's initial sequence numbers
         let _ = SystemRandom::new().fill(&mut seed);
         Overlay {
-            client: overlay::Clients::new(sources, mtu, u64::from_ne_bytes(seed)),
+            client: overlay::Clients::new(reserved, mtu, u64::from_ne_bytes(seed)),
             injector,
             replies,
         }
@@ -485,6 +490,9 @@ pub fn run(
     // only for TCP's initial sequence numbers and ports
     let _ = SystemRandom::new().fill(&mut seed);
     let mut stack = Stack::new(addresses, mtu, u64::from_ne_bytes(seed));
+    if let Some(o) = &mut overlay {
+        o.client.set_networks(&zones.addresses);
+    }
     let mut resolver = Resolver::new(upstream, zones);
     resolver.usual = own.servers.take();
     let mut tcp = tcp::Pool::new();
@@ -616,6 +624,9 @@ pub fn run(
             recv(new_zones) -> zones => {
                 // the queries go out with the next round
                 if let Ok(zones) = zones {
+                    if let Some(o) = &mut overlay {
+                        o.client.set_networks(&zones.addresses);
+                    }
                     resolver.update(&mut stack, zones, Instant::now());
                 }
             }
@@ -673,7 +684,9 @@ impl Resolver {
     /// start over under them (those waiting for upstream keep waiting).
     fn update(&mut self, stack: &mut Stack, zones: Zones, now: Instant) {
         let old = std::mem::replace(&mut self.zones, zones);
-        if old.forwards == self.zones.forwards && old.overlay_servers == self.zones.overlay_servers
+        if old.forwards == self.zones.forwards
+            && old.overlay_servers == self.zones.overlay_servers
+            && old.addresses == self.zones.addresses
         {
             return;
         }

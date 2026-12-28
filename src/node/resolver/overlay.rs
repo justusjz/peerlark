@@ -4,13 +4,15 @@
 //! path takes out for it (see `dataplane::resolver`). With several networks,
 //! there's a stack for each.
 //!
-//! The ports it uses are reserved with real sockets bound to our addresses
-//! (never listening, never read), so that the system gives them to no
-//! application, and replies to them are nobody else's.
+//! The ports it uses are reserved with real sockets bound to them (never
+//! listening, never read), so that the system gives them to no application,
+//! and replies to them are nobody else's. On every address, not only ours:
+//! so they're reserved on those a reload adds, too, when the sandbox
+//! doesn't let us bind sockets anymore.
 
 use std::{
     io,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
 use smoltcp::{
@@ -24,13 +26,10 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use super::{stack::Packets, tcp};
 use crate::{dataplane::resolver::Ports, util::prefix::Prefix};
 
-/// TCP ports reserved per address in the first network: queries over TCP at once at most. A
-/// port is free again once its connection is gone, 10 s after we closed it
-/// (TIME-WAIT).
+/// TCP ports reserved: queries over TCP at once at most, per address of
+/// ours. A port is free again once its connection is gone, 10 s after we
+/// closed it (TIME-WAIT).
 const TCP_PORTS: usize = 64;
-/// The same in each further network: fewer, since each takes a file
-/// descriptor, whether the network has zones or not.
-const TCP_PORTS_FURTHER: usize = 16;
 /// Datagrams the UDP buffers hold at most, and their bytes.
 const UDP_PACKETS: usize = 64;
 const UDP_BYTES: usize = 64 * 1024;
@@ -41,30 +40,30 @@ const TCP_TX: usize = 2 * 1024;
 /// Packets waiting for the stack at most.
 const MAX_INPUT: usize = 256;
 
-/// Ports reserved on one of our addresses: one for UDP, the others for
-/// TCP; reserved as long as this lives.
-struct Reserved {
-    address: IpAddr,
+/// The ports to ask from, on each of our addresses: one for UDP, the others
+/// for TCP; reserved as long as this lives.
+pub struct Reserved {
     udp: u16,
     tcp: Vec<u16>,
     _sockets: Vec<Socket>,
 }
 
 impl Reserved {
-    /// Reserve ports on `address` (ours, on the TUN device), `tcp_ports` of
-    /// them for TCP, bound by the system's choice.
-    fn new(address: IpAddr, tcp_ports: usize) -> io::Result<Reserved> {
-        let bind = |kind, protocol| -> io::Result<(Socket, u16)> {
-            let socket = Socket::new(
-                Domain::for_address(SocketAddr::new(address, 0)),
-                kind,
-                Some(protocol),
-            )?;
-            socket.bind(&SockAddr::from(SocketAddr::new(address, 0)))?;
-            let port = socket.local_addr()?.as_socket().map_or(0, |a| a.port());
-            Ok((socket, port))
-        };
+    pub fn new() -> io::Result<Reserved> {
+        Reserved::with(TCP_PORTS).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("can't reserve ports for the DNS resolver: {e}"),
+            )
+        })
+    }
+
+    /// Reserve ports of the system's choice, `tcp_ports` of them for TCP.
+    fn with(tcp_ports: usize) -> io::Result<Reserved> {
         let (udp_socket, udp) = bind(Type::DGRAM, Protocol::UDP)?;
+        // what others send there stays unread: next to no room for it
+        // (the system may insist on a minimum)
+        let _ = udp_socket.set_recv_buffer_size(0);
         let mut sockets = vec![udp_socket];
         let mut tcp = Vec::with_capacity(tcp_ports);
         for _ in 0..tcp_ports {
@@ -73,60 +72,37 @@ impl Reserved {
             tcp.push(port);
         }
         Ok(Reserved {
-            address,
             udp,
             tcp,
             _sockets: sockets,
         })
     }
-}
 
-/// One of our networks, with the ports to ask zones' servers in it from.
-pub struct Source {
-    /// Ours in the network.
-    addresses: Vec<Prefix>,
-    /// On the first of them of each family.
-    reserved: Vec<Reserved>,
-}
-
-impl Source {
-    /// Reserve the ports in each network: `networks` are our addresses in
-    /// them, the first network's first.
-    pub fn reserve(networks: &[Vec<Prefix>]) -> io::Result<Vec<Source>> {
-        let networks = networks.iter().enumerate();
-        networks
-            .map(|(i, addresses)| {
-                let tcp_ports = match i {
-                    0 => TCP_PORTS,
-                    _ => TCP_PORTS_FURTHER,
-                };
-                let reserved = sources(addresses).into_iter().map(|address| {
-                    Reserved::new(address, tcp_ports).map_err(|e| {
-                        io::Error::new(
-                            e.kind(),
-                            format!("can't reserve ports on {address} for the DNS resolver: {e}"),
-                        )
-                    })
-                });
-                Ok(Source {
-                    reserved: reserved.collect::<io::Result<_>>()?,
-                    addresses: addresses.clone(),
-                })
-            })
-            .collect()
-    }
-
-    /// The ports of all `sources`, for the receive path.
-    pub fn ports(sources: &[Source]) -> Ports {
+    /// The ports, for the receive path.
+    pub fn ports(&self) -> Ports {
         let mut ports = Ports::default();
-        for r in sources.iter().flat_map(|s| &s.reserved) {
-            ports.insert(r.address, false, r.udp);
-            for &port in &r.tcp {
-                ports.insert(r.address, true, port);
-            }
+        ports.insert(false, self.udp);
+        for &port in &self.tcp {
+            ports.insert(true, port);
         }
         ports
     }
+}
+
+/// A socket on a port of the system's choice, on all addresses, IPv6 and
+/// IPv4 (without IPv6, only IPv4).
+fn bind(kind: Type, protocol: Protocol) -> io::Result<(Socket, u16)> {
+    let bind = |address: IpAddr| {
+        let address = SocketAddr::new(address, 0);
+        let socket = Socket::new(Domain::for_address(address), kind, Some(protocol))?;
+        if address.is_ipv6() {
+            socket.set_only_v6(false)?;
+        }
+        socket.bind(&SockAddr::from(address))?;
+        let port = socket.local_addr()?.as_socket().map_or(0, |a| a.port());
+        Ok((socket, port))
+    };
+    bind(Ipv6Addr::UNSPECIFIED.into()).or_else(|_: io::Error| bind(Ipv4Addr::UNSPECIFIED.into()))
 }
 
 /// Our addresses that queries to zones' servers in a network come from: the
@@ -144,21 +120,40 @@ fn sources(addresses: &[Prefix]) -> Vec<IpAddr> {
 /// A stack per network, so that each server gets its queries from our
 /// address in its own network: others' are dropped on the way.
 pub struct Clients {
+    /// With our addresses in the network, the first network's first.
     clients: Vec<(Vec<Prefix>, Client)>,
-    /// The ports they use, reserved as long as this lives.
-    _sources: Vec<Source>,
+    /// The ports they use, each on its own addresses.
+    reserved: Reserved,
+    mtu: u16,
+    /// For the next stack.
+    seed: u64,
 }
 
 impl Clients {
-    /// For `sources` (at least one), and a device with `mtu`.
-    pub fn new(sources: Vec<Source>, mtu: u16, seed: u64) -> Clients {
-        let clients = sources.iter().zip(0..).map(|(source, i)| {
-            let client = Client::new(&source.reserved, mtu, seed.wrapping_add(i));
-            (source.addresses.clone(), client)
-        });
+    /// For no network yet (see `set_networks`), and a device with `mtu`.
+    pub fn new(reserved: Reserved, mtu: u16, seed: u64) -> Clients {
         Clients {
-            clients: clients.collect(),
-            _sources: sources,
+            clients: Vec::new(),
+            reserved,
+            mtu,
+            seed,
+        }
+    }
+
+    /// Our addresses in each network from now on, the first network's first.
+    /// Queries in a network that's gone get no answer.
+    pub fn set_networks(&mut self, networks: &[Vec<Prefix>]) {
+        let mut old = std::mem::take(&mut self.clients);
+        for addresses in networks {
+            let kept = old.iter().position(|(a, _)| a == addresses);
+            let client = match kept {
+                Some(i) => old.swap_remove(i).1,
+                None => {
+                    self.seed = self.seed.wrapping_add(1);
+                    Client::new(&sources(addresses), &self.reserved, self.mtu, self.seed)
+                }
+            };
+            self.clients.push((addresses.clone(), client));
         }
     }
 
@@ -269,30 +264,30 @@ struct Client {
 }
 
 impl Client {
-    /// A stack on the addresses of `reserved` (at most one per family),
-    /// with their ports, for a device with `mtu`.
-    fn new(reserved: &[Reserved], mtu: u16, seed: u64) -> Client {
+    /// A stack on `addresses` (at most one per family), with the
+    /// `reserved` ports on each, for a device with `mtu`.
+    fn new(addresses: &[IpAddr], reserved: &Reserved, mtu: u16, seed: u64) -> Client {
         let mut device = Packets::new(mtu, true);
         let mut config = Config::new(HardwareAddress::Ip);
         config.random_seed = seed;
         let mut iface = Interface::new(config, &mut device, Instant::now());
         iface.update_ip_addrs(|addrs| {
-            for r in reserved {
-                let len = if r.address.is_ipv6() { 128 } else { 32 };
-                let _ = addrs.push(IpCidr::new(r.address.into(), len));
+            for &address in addresses {
+                let len = if address.is_ipv6() { 128 } else { 32 };
+                let _ = addrs.push(IpCidr::new(address.into(), len));
             }
         });
         // everything goes into the send path, which routes it: the gateway
         // is only a formality
-        for r in reserved {
-            let _ = match IpAddress::from(r.address) {
+        for &address in addresses {
+            let _ = match IpAddress::from(address) {
                 IpAddress::Ipv4(v4) => iface.routes_mut().add_default_ipv4_route(v4),
                 IpAddress::Ipv6(v6) => iface.routes_mut().add_default_ipv6_route(v6),
             };
         }
         let mut sockets = SocketSet::new(Vec::new());
         let mut udp = Vec::new();
-        for r in reserved {
+        for &address in addresses {
             let buffer = || {
                 udp::PacketBuffer::new(
                     vec![udp::PacketMetadata::EMPTY; UDP_PACKETS],
@@ -301,15 +296,15 @@ impl Client {
             };
             let mut socket = udp::Socket::new(buffer(), buffer());
             let endpoint = IpListenEndpoint {
-                addr: Some(r.address.into()),
-                port: r.udp,
+                addr: Some(address.into()),
+                port: reserved.udp,
             };
             socket.bind(endpoint).expect("a fresh socket binds");
-            udp.push((r.address, sockets.add(socket)));
+            udp.push((address, sockets.add(socket)));
         }
-        let tcp_ports = reserved
+        let tcp_ports = addresses
             .iter()
-            .flat_map(|r| r.tcp.iter().map(|&port| (r.address, port)))
+            .flat_map(|&address| reserved.tcp.iter().map(move |&port| (address, port)))
             .collect();
         Client {
             iface,
@@ -513,14 +508,13 @@ mod tests {
     /// stack, which answers on port 53).
     fn setup(tcp_ports: usize) -> (Client, Stack) {
         let reserved = Reserved {
-            address: US.parse().unwrap(),
             udp: 40000,
             tcp: (0..tcp_ports).map(|i| 41000 + i as u16).collect(),
             _sockets: Vec::new(),
         };
         let server: SocketAddr = SERVER.parse().unwrap();
         (
-            Client::new(&[reserved], 1280, 1),
+            Client::new(&[US.parse().unwrap()], &reserved, 1280, 1),
             Stack::new(&[server.ip()], 1280, 2),
         )
     }
@@ -558,7 +552,7 @@ mod tests {
 
     #[test]
     fn reserves_ports() {
-        let reserved = Reserved::new("127.0.0.1".parse().unwrap(), TCP_PORTS).unwrap();
+        let reserved = Reserved::new().unwrap();
         assert_eq!(reserved.tcp.len(), TCP_PORTS);
         let mut tcp = reserved.tcp.clone();
         tcp.sort();
@@ -583,25 +577,24 @@ mod tests {
     /// find the way back.
     #[test]
     fn asks_from_the_servers_network() {
-        let source = |address: &str, udp| {
-            let address: Prefix = address.parse().unwrap();
-            Source {
-                addresses: vec![address],
-                reserved: vec![Reserved {
-                    address: address.addr(),
-                    udp,
-                    tcp: vec![41000],
-                    _sockets: Vec::new(),
-                }],
-            }
+        let reserved = Reserved {
+            udp: 40000,
+            tcp: vec![41000],
+            _sockets: Vec::new(),
         };
-        let sources = vec![source("fd0a::2/64", 40000), source("fd0b::2/64", 40001)];
-        let mut c = Clients::new(sources, 1280, 1);
+        let mut c = Clients::new(reserved, 1280, 1);
+        let network = |address: &str| vec![address.parse::<Prefix>().unwrap()];
+        // the second one comes later, and takes nothing from the first
+        c.set_networks(&[network("fd0a::2/64")]);
+        assert!(c.send_udp("[fd0a::53]:53".parse().unwrap(), b"first"));
+        c.set_networks(&[network("fd0a::2/64"), network("fd0b::2/64")]);
+        c.poll(Instant::now());
+        assert_eq!(c.output().len(), 1);
         let now = Instant::now();
-        for (server, us, port) in [
-            ("fd0a::53", "fd0a::2", 40000),
-            ("fd0b::53", "fd0b::2", 40001),
-            ("fd77::53", "fd0a::2", 40000),
+        for (server, us) in [
+            ("fd0a::53", "fd0a::2"),
+            ("fd0b::53", "fd0b::2"),
+            ("fd77::53", "fd0a::2"),
         ] {
             let ip: IpAddr = server.parse().unwrap();
             let server = SocketAddr::new(ip, 53);
@@ -619,7 +612,7 @@ mod tests {
             let [Incoming { from, .. }] = &queries[..] else {
                 panic!("{}", queries.len())
             };
-            assert!(matches!(from, From::Udp(meta) if meta.endpoint.port == port));
+            assert!(matches!(from, From::Udp(meta) if meta.endpoint.port == 40000));
             s.reply(b"answer", *from);
             s.poll(now);
             for p in s.output() {
@@ -652,6 +645,12 @@ mod tests {
         // for nobody
         assert!(!c.input(vec![0x60; 48]));
         assert!(!c.input(vec![]));
+        // the first network goes: the second is the first one now
+        c.set_networks(&[network("fd0b::2/64")]);
+        assert!(c.send_udp("[fd77::53]:53".parse().unwrap(), b"query"));
+        c.poll(now);
+        let us = Ipv6Addr::from(<[u8; 16]>::try_from(&c.output()[0][8..24]).unwrap());
+        assert_eq!(us, "fd0b::2".parse::<Ipv6Addr>().unwrap());
     }
 
     #[test]

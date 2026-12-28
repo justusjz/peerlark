@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::{
-    dataplane::multicast::Configured,
+    dataplane::{addressing::Own, multicast::Configured},
     util::prefix::{Prefix, PrefixSet},
 };
 
@@ -89,6 +89,9 @@ pub fn networks_error<'i>(
 
 /// One of the networks the node is in.
 pub(super) struct Network {
+    /// Tells it apart from the others for as long as the node runs, whatever
+    /// comes and goes (see `segment_names`).
+    pub(super) id: u64,
     pub(super) name: Option<String>,
     pub(super) identity: Identity,
     /// Its addresses (see the module docs); only with several networks.
@@ -124,7 +127,11 @@ pub(super) struct Network {
 
 impl Network {
     /// The network, and its configured segments, which `Control` applies.
-    pub(super) fn new(settings: NetworkSettings, now: Instant) -> (Network, Vec<Configured>) {
+    pub(super) fn new(
+        settings: NetworkSettings,
+        id: u64,
+        now: Instant,
+    ) -> (Network, Vec<Configured>) {
         let NetworkSettings {
             name,
             identity,
@@ -134,6 +141,7 @@ impl Network {
             segments,
         } = settings;
         let network = Network {
+            id,
             name,
             scope: Vec::new(),
             foreign: Arc::default(),
@@ -152,6 +160,44 @@ impl Network {
             next_registration: now,
         };
         (network, segments)
+    }
+
+    /// The same network with other settings, and its configured segments;
+    /// and whether we have a new certificate in it.
+    fn update(&mut self, settings: NetworkSettings, now: Instant) -> (Vec<Configured>, bool) {
+        let NetworkSettings {
+            name,
+            identity,
+            lighthouse,
+            relay,
+            rules,
+            segments,
+        } = settings;
+        self.name = name;
+        let recertified = identity.certificate.as_bytes() != self.identity.certificate.as_bytes();
+        if recertified {
+            self.certificate_generation += 1;
+        }
+        self.identity = identity;
+        // counted from scratch: the rules may be others now
+        let generation = self.rule_counters.generation.wrapping_add(1);
+        self.rule_counters = Arc::new(RuleCounters::new(&rules, generation));
+        self.rules = rules;
+        let lighthouses_changed = lighthouse.lighthouses != self.lighthouse.lighthouses
+            || lighthouse.am_lighthouse != self.lighthouse.am_lighthouse
+            || lighthouse.advertise != self.lighthouse.advertise
+            || lighthouse.report_interval != self.lighthouse.report_interval;
+        if lighthouses_changed {
+            // report to the (new) lighthouses right away
+            self.next_report = now;
+        }
+        self.lighthouse = lighthouse;
+        if relay != self.relay {
+            // register with the (new) relays right away
+            self.next_registration = now;
+        }
+        self.relay = relay;
+        (segments, recertified)
     }
 
     /// Whether all addresses of a certificate are this network's.
@@ -176,6 +222,10 @@ impl Network {
 /// Give each network its scope, and what's foreign to it.
 pub(super) fn separate(networks: &mut [Network]) {
     if networks.len() < 2 {
+        for network in networks {
+            network.scope.clear();
+            network.foreign = Arc::default();
+        }
         return;
     }
     // `networks_error` made sure there is one; without, nothing is in it
@@ -190,7 +240,147 @@ pub(super) fn separate(networks: &mut [Network]) {
     }
 }
 
+/// Addresses, for logs.
+fn join(addresses: &[Prefix]) -> String {
+    let addresses: Vec<String> = addresses.iter().map(Prefix::to_string).collect();
+    addresses.join(",")
+}
+
 impl Control<'_, '_> {
+    /// Be in `networks` from now on: those we're in already stay, with their
+    /// new settings (see `Reload::networks`). Returns the configured
+    /// segments of each, and which ones we have a new certificate in.
+    pub(super) fn change_networks(
+        &mut self,
+        networks: Vec<NetworkSettings>,
+        now: Instant,
+    ) -> (Vec<Vec<Configured>>, Vec<usize>) {
+        let ours = |identity: &Identity| identity.certificate.tbs().addresses.clone();
+        let same = |new: &NetworkSettings| {
+            let new = ours(&new.identity);
+            self.networks.iter().position(|n| ours(&n.identity) == new)
+        };
+        let kept: Vec<Option<usize>> = networks.iter().map(same).collect();
+        let left: Vec<bool> = (0..self.networks.len())
+            .map(|n| !kept.contains(&Some(n)))
+            .collect();
+        if left.contains(&true) {
+            self.leave(&left, now);
+        }
+        // the handshakes that are left are for networks that stay
+        for session in self.sessions.values_mut() {
+            let new = kept.iter().position(|&k| k == Some(session.network));
+            session.network = new.unwrap_or(0);
+        }
+        let mut old: Vec<Option<Network>> = std::mem::take(&mut self.networks)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let (mut segments, mut recertified) = (Vec::new(), Vec::new());
+        for (n, (settings, kept)) in networks.into_iter().zip(&kept).enumerate() {
+            let (network, configured) = match kept.and_then(|k| old[k].take()) {
+                Some(mut network) => {
+                    let (configured, new_certificate) = network.update(settings, now);
+                    if new_certificate {
+                        recertified.push(n);
+                    }
+                    (network, configured)
+                }
+                None => {
+                    let id = self.next_network;
+                    self.next_network += 1;
+                    let (network, configured) = Network::new(settings, id, now);
+                    let addresses = &network.identity.certificate.tbs().addresses;
+                    log::info!(
+                        network = network.name.as_deref().unwrap_or_default(),
+                        addresses = join(addresses).as_str();
+                        "in this network now"
+                    );
+                    (network, configured)
+                }
+            };
+            self.networks.push(network);
+            segments.push(configured);
+        }
+        separate(&mut self.networks);
+        if left.contains(&true) || kept.contains(&None) || !kept.iter().flatten().is_sorted() {
+            let networks = self.networks.iter();
+            let ours: Vec<Prefix> = networks.flat_map(|n| ours(&n.identity)).collect();
+            self.shared.addressing.set_own(Own::new(&ours));
+            if let Some(tap) = &self.shared.serve_tap {
+                tap.set_own(self.networks[0].own.clone());
+            }
+        }
+        (segments, recertified)
+    }
+
+    /// We're not in the networks anymore that are `left` (by their index):
+    /// tell their peers, and forget everything about them.
+    fn leave(&mut self, left: &[bool], now: Instant) {
+        for (network, _) in self.networks.iter().zip(left).filter(|(_, left)| **left) {
+            log::info!(
+                network = network.name.as_deref().unwrap_or_default(),
+                addresses = join(&network.identity.certificate.tbs().addresses).as_str();
+                "not in this network anymore"
+            );
+        }
+        // see `network_of`: the only network has everyone
+        let scopes = self.networks.iter().zip(left).filter(|(_, left)| **left);
+        let scopes: Vec<Prefix> = scopes.flat_map(|(n, _)| n.scope.clone()).collect();
+        let all = self.networks.len() == 1;
+        let gone = |peer: &Ipv6Addr| all || scopes.iter().any(|s| s.contains(peer.to_canonical()));
+        let handshakes: Vec<HandshakeId> = self
+            .sessions
+            .iter()
+            // until its message 1 is there, one isn't for any network
+            .filter(|(_, s)| match s.role {
+                Role::Responding => s.tunnel_id.is_some() && left[s.network],
+                Role::Initiating { .. } => left[s.network],
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in handshakes {
+            self.fail(&id, None, now);
+        }
+        let peers: Vec<Ipv6Addr> = self.peers.keys().copied().collect();
+        for peer in peers {
+            if !gone(&peer) {
+                continue;
+            }
+            while let Some(tunnel) = self.peers.get(&peer).and_then(|p| p.tunnels.first()) {
+                let id = tunnel.tunnel.id();
+                self.send_close(id, now);
+                self.remove_tunnel(peer, 0, "not in its network anymore");
+            }
+        }
+        for peer in self.shared.pending.peers() {
+            if gone(&peer) {
+                self.shared.pending.abandon(&peer);
+            }
+        }
+        // what's kept by a peer's address
+        self.peers.retain(|p, _| !gone(p));
+        self.records.retain(|p, _| !gone(p));
+        self.lookups.retain(|p, _| !gone(p));
+        self.punches_from.retain(|p, _| !gone(p));
+        self.punches_to.retain(|p, _| !gone(p));
+        self.reverse_connects.retain(|p, _| !gone(p));
+        self.last_direct.retain(|p, _| !gone(p));
+        self.aliases.retain(|p, _| !gone(p));
+        self.report_acks.retain(|p, _| !gone(p));
+        self.alt_paths.retain(|p, _| !gone(p));
+        self.unreachable.retain(|p| !gone(p));
+        self.not_relays.retain(|p| !gone(p));
+        self.unconfirmed.retain(|p| !gone(p));
+        let targets = self.shared.relay.targets.pin();
+        self.registrations.retain(|p, _| {
+            if gone(p) {
+                targets.remove(p);
+            }
+            !gone(p)
+        });
+    }
+
     /// Which of our networks `addr` belongs to, by its index: the only one
     /// if we're in one, and none if it's in none of several.
     pub(super) fn network_of(&self, addr: Ipv6Addr) -> Option<usize> {
@@ -233,7 +423,7 @@ impl Control<'_, '_> {
 
     /// Whether `addr` is one of ours.
     pub(super) fn is_ours(&self, addr: Ipv6Addr) -> bool {
-        self.shared.addressing.own.contains(addr.to_canonical())
+        self.shared.addressing.own().contains(addr.to_canonical())
     }
 
     /// `message`, which came from a peer in `network`, without what it says

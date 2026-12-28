@@ -28,7 +28,7 @@ use std::{
 
 use arrayvec::ArrayVec;
 
-use crate::dataplane::addressing::{Addressing, Sources};
+use crate::dataplane::addressing::{Ours, Sources};
 use crate::util::prefix::{Prefix, PrefixSet};
 
 const NEXT_HOP_BY_HOP: u8 = 0;
@@ -609,7 +609,7 @@ fn quoted_v4(packet: &[u8], icmp: &[u8]) -> Flow {
 /// and what the peer may send from (its addresses and the networks we
 /// route through it).
 pub struct Sides<'a> {
-    pub ours: &'a Addressing,
+    pub ours: Ours<'a>,
     pub theirs: &'a Sources,
     /// The peer's own addresses.
     pub peer: &'a [IpAddr],
@@ -620,7 +620,7 @@ impl Sides<'_> {
     /// they're its own: networks routed through it may cover other peers'
     /// (e.g. a default route), which it doesn't speak for.
     fn is_theirs(&self, addr: IpAddr) -> bool {
-        self.theirs.contains(addr) && (!self.ours.in_overlay(addr) || self.peer.contains(&addr))
+        self.theirs.contains(addr) && (!self.ours.own.in_overlay(addr) || self.peer.contains(&addr))
     }
 
     /// Fill in `reverse` of an ICMP error with what we know about the
@@ -1540,7 +1540,7 @@ pub fn multicast_hit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dataplane::addressing::Routed;
+    use crate::dataplane::addressing::{Addressing, Own, Routed};
 
     const PEER: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 2);
     const US: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
@@ -1553,14 +1553,18 @@ mod tests {
         }
     }
 
+    /// Our side, with our addresses and what we serve.
+    fn ours(own: &[Prefix], served: PrefixSet) -> Ours<'static> {
+        let own: &'static Own = Box::leak(Box::new(Own::new(own)));
+        let addressing = Addressing::new(own.clone(), served, Default::default());
+        Box::leak(Box::new(addressing)).ours(own)
+    }
+
     /// The two sides of the tunnel to PEER: our addresses, the peer's.
     fn sides() -> Sides<'static> {
         let host = |s: &str| Prefix::host(s.parse::<IpAddr>().unwrap());
         Sides {
-            ours: Box::leak(Box::new(Addressing::own(PrefixSet::new([
-                Prefix::host(US),
-                host("10.42.0.1"),
-            ])))),
+            ours: ours(&[Prefix::host(US), host("10.42.0.1")], PrefixSet::default()),
             theirs: Box::leak(Box::new(Sources::new(
                 &[PEER.into(), "10.42.0.2".parse().unwrap()],
                 &[],
@@ -1805,11 +1809,10 @@ mod tests {
         // we (10.42.0.1) route 192.168.1.0/24 through the peer, and serve
         // 10.1.0.0/16
         let sides = Sides {
-            ours: Box::leak(Box::new(Addressing::new(
-                PrefixSet::new([Prefix::host(IpAddr::from(V4_US))]),
+            ours: ours(
+                &[Prefix::host(IpAddr::from(V4_US))],
                 PrefixSet::new(["10.1.0.0/16".parse().unwrap()]),
-                Default::default(),
-            ))),
+            ),
             theirs: Box::leak(Box::new(Sources::new(
                 &[IpAddr::from(V4_PEER)],
                 &[routed("192.168.1.0/24")],
@@ -1874,10 +1877,8 @@ mod tests {
     #[test]
     fn icmp_errors_about_other_peers() {
         let own: Prefix = "10.42.0.1/24".parse().unwrap();
-        let ours =
-            Addressing::own(PrefixSet::new([Prefix::host(own.addr())])).with_networks(&[own]);
         let sides = Sides {
-            ours: &ours,
+            ours: ours(&[own], PrefixSet::default()),
             theirs: &Sources::new(&[], &[routed("0.0.0.0/0")]),
             peer: &[IpAddr::from(V4_PEER)],
         };

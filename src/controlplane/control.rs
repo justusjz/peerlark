@@ -280,8 +280,9 @@ pub struct Settings {
 
 /// A new configuration for `Control::reload`.
 pub struct Reload {
-    /// As many as before, in the same order, with the same addresses of
-    /// ours (which only a restart changes).
+    /// At least one, without a `networks_error`. Those where we have the
+    /// same addresses as before are the same networks, and keep their
+    /// tunnels; we join the others, and leave those that aren't among them.
     pub networks: Vec<NetworkSettings>,
     pub settings: Settings,
 }
@@ -930,8 +931,10 @@ impl<'a> ControlIo<'a> for NetIo<'a> {
 }
 
 pub struct Control<'n, 'a> {
-    /// The networks we're in: at least one, always the same ones.
+    /// The networks we're in: at least one.
     networks: Vec<Network>,
+    /// The next one's `Network::id`.
+    next_network: u64,
     shared: &'n Shared<'a>,
     io: Box<dyn ControlIo<'a> + 'a>,
     /// Where the Unix time comes from.
@@ -1068,10 +1071,14 @@ impl<'n, 'a> Control<'n, 'a> {
         names.set_others(websocket_names(&hosts.websockets, &websocket), now);
 
         assert!(!networks.is_empty(), "a node is in a network");
-        let (mut networks, segments): (Vec<Network>, Vec<Vec<Configured>>) =
-            networks.into_iter().map(|n| Network::new(n, now)).unzip();
+        let (mut networks, segments): (Vec<Network>, Vec<Vec<Configured>>) = networks
+            .into_iter()
+            .zip(0..)
+            .map(|(n, id)| Network::new(n, id, now))
+            .unzip();
         networks::separate(&mut networks);
         let mut control = Control {
+            next_network: networks.len() as u64,
             networks,
             shared,
             io,
@@ -1441,8 +1448,8 @@ impl<'n, 'a> Control<'n, 'a> {
     pub fn reload(&mut self, reload: Reload, now: Instant) {
         let Reload { networks, settings } = reload;
         // whoever reloads checks that (see `Reload`)
-        if networks.len() != self.networks.len() {
-            log::error!("not reloaded: another number of networks needs a restart");
+        if networks.is_empty() {
+            log::error!("not reloaded: a node is in a network");
             return;
         }
         let Settings {
@@ -1465,9 +1472,12 @@ impl<'n, 'a> Control<'n, 'a> {
             .set_others(websocket_names(&hosts.websockets, &websocket), now);
         self.websockets = hosts.websockets;
         self.websocket = websocket;
+        // first: afterwards, nothing of what we know is about a peer in a
+        // network we left
+        let served = served(&networks);
+        let (segments, recertified) = self.change_networks(networks, now);
         self.shared.addressing.set_routes(routes);
         self.configure_gateways();
-        let served = served(&networks);
         if **self.shared.addressing.served() != served {
             log::info!(networks:% = served; "serving other networks now");
             self.shared.addressing.set_served(served);
@@ -1475,46 +1485,6 @@ impl<'n, 'a> Control<'n, 'a> {
         // existing tunnels keep their lifetime
         self.timers = timers;
         self.rules_since = now;
-        let mut segments = Vec::new();
-        // the networks we got a new certificate in
-        let mut recertified = Vec::new();
-        for (n, network) in networks.into_iter().enumerate() {
-            let NetworkSettings {
-                name,
-                identity,
-                lighthouse,
-                relay,
-                rules,
-                segments: configured,
-            } = network;
-            segments.push(configured);
-            let current = &mut self.networks[n];
-            current.name = name;
-            if identity.certificate.as_bytes() != current.identity.certificate.as_bytes() {
-                current.certificate_generation += 1;
-                recertified.push(n);
-            }
-            current.identity = identity;
-            // counted from scratch: the rules may be others now
-            let generation = current.rule_counters.generation.wrapping_add(1);
-            current.rule_counters = Arc::new(RuleCounters::new(&rules, generation));
-            current.rules = rules;
-            let lighthouses_changed = lighthouse.lighthouses != current.lighthouse.lighthouses
-                || lighthouse.am_lighthouse != current.lighthouse.am_lighthouse
-                || lighthouse.advertise != current.lighthouse.advertise
-                || lighthouse.report_interval != current.lighthouse.report_interval;
-            if lighthouses_changed {
-                // report to the (new) lighthouses right away
-                current.next_report = now;
-            }
-            current.lighthouse = lighthouse;
-            if relay != current.relay {
-                // register with the (new) relays right away
-                current.next_registration = now;
-            }
-            current.relay = relay;
-        }
-        networks::separate(&mut self.networks);
         self.forget_roles();
         self.not_relays.clear();
         self.update_accepted_relays();

@@ -17,7 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use crate::controlplane::message::{is_alt_path, is_probe_ack, probe_seq, relay_too_big};
 use crate::controlplane::packet::MAX_PACKET_LEN;
 
-use crate::dataplane::addressing::{Addressing, Sources};
+use crate::dataplane::addressing::{Addressing, Ours, Own, Sources};
 use crate::dataplane::firewall::PeerRules;
 use crate::dataplane::segment::set_ipv4_header_checksum;
 use crate::dataplane::{
@@ -164,7 +164,7 @@ pub struct RxContext<'a, 'p> {
     pub gateway_tap: Option<&'a GatewayTap>,
 }
 
-/// A tunnel's sources and firewall rules, loaded once per work item and
+/// A tunnel's sources and firewall rules, and our own addresses, loaded once per work item and
 /// tunnel rather than once per packet: each load of an `ArcSwap` writes to
 /// a debt slot and clears it again. A reload that changes them takes effect
 /// from the next work item on, microseconds later.
@@ -180,12 +180,13 @@ struct Peer {
     key: (TunnelId, usize),
     sources: arc_swap::Guard<std::sync::Arc<Sources>>,
     rules: arc_swap::Guard<std::sync::Arc<PeerRules>>,
+    own: arc_swap::Guard<std::sync::Arc<Own>>,
 }
 
 impl PeerCache {
     /// The tunnel's sources and rules: kept ones if they're the tunnel's,
     /// else loaded. Give them back with `put`.
-    fn take(&mut self, tunnel: &DataTunnel) -> Peer {
+    fn take(&mut self, tunnel: &DataTunnel, addressing: &Addressing) -> Peer {
         let key = (tunnel.id(), std::ptr::from_ref(tunnel).addr());
         match self.0.take() {
             Some(peer) if peer.key == key => peer,
@@ -193,6 +194,7 @@ impl PeerCache {
                 key,
                 sources: tunnel.sources(),
                 rules: tunnel.rules(),
+                own: addressing.own(),
             },
         }
     }
@@ -579,7 +581,7 @@ fn deliver_ip(
     gro: &mut Coalescer,
     ctx: &mut RxContext,
 ) {
-    let peer = ctx.peer.take(tunnel);
+    let peer = ctx.peer.take(tunnel, ctx.addressing);
     deliver_checked(tunnel, &peer, payload, ce, output, gro, ctx);
     ctx.peer.put(peer);
 }
@@ -593,7 +595,8 @@ fn deliver_checked(
     gro: &mut Coalescer,
     ctx: &mut RxContext,
 ) {
-    let checked = check_ip(payload, tunnel, &peer.sources, ctx.addressing);
+    let ours = ctx.addressing.ours(&peer.own);
+    let checked = check_ip(payload, tunnel, &peer.sources, ours, ctx.addressing);
     let (packet, multicast) = match checked {
         Ok(checked) => checked,
         Err(IpError::Malformed) => {
@@ -621,7 +624,7 @@ fn deliver_checked(
         ctx.stats.ce_marked += 1;
     }
     let sides = Sides {
-        ours: ctx.addressing,
+        ours,
         theirs: &peer.sources,
         peer: tunnel.addresses(),
     };
@@ -660,7 +663,7 @@ fn deliver_checked(
     }
     // replies to Weft's own resolver (never multicast)
     if let Some(tap) = ctx.zone_tap
-        && let Some(taken) = tap.take(packet)
+        && let Some(taken) = tap.take(packet, &peer.own)
     {
         match taken {
             true => ctx.stats.zone_replies += 1,
@@ -682,7 +685,7 @@ fn deliver_checked(
     // to networks we serve, through Weft's own proxy
     if let Some(tap) = ctx.gateway_tap
         && multicast.is_none()
-        && let Some(taken) = tap.take(packet, tunnel.peer_overlay(), ctx.addressing)
+        && let Some(taken) = tap.take(packet, tunnel.peer_overlay(), &peer.own)
     {
         match taken {
             true => ctx.stats.gateway += 1,
@@ -746,6 +749,7 @@ fn check_ip<'a>(
     payload: &'a mut [u8],
     tunnel: &DataTunnel,
     sources: &Sources,
+    ours: Ours,
     addressing: &Addressing,
 ) -> Result<(&'a mut [u8], Option<Multicast>), IpError> {
     let (len, src, dst): (usize, IpAddr, IpAddr) = if payload[0] >> 4 == 4 {
@@ -784,20 +788,20 @@ fn check_ip<'a>(
     }
     // a gateway's routed networks may cover overlay addresses: those are
     // only the peers' own (see `Addressing::gateway`)
-    if addressing.in_overlay(src) && !tunnel.addresses().contains(&src) {
+    if ours.own.in_overlay(src) && !tunnel.addresses().contains(&src) {
         return Err(IpError::Spoofed);
     }
     // nothing passes from one of our networks into another one
     if sources.is_foreign(dst) {
         return Err(IpError::WrongDestination);
     }
-    if addressing.is_local(dst) {
+    if ours.is_local(dst) {
         return Ok((packet, None));
     }
-    if !addressing.is_unicast(dst)
+    if !ours.own.is_unicast(dst)
         && let Some(port) = udp_port(packet)
         && let Some(access) = addressing.segments().accepts(tunnel.segments(), dst, port)
-        && let Some(local) = addressing.first_like(dst, sources)
+        && let Some(local) = ours.own.first_like(dst, sources)
     {
         return Ok((packet, Some((local, access))));
     }
@@ -1067,13 +1071,10 @@ mod tests {
             handshakes_tx,
             handshakes_rx,
             stats: RxStats::default(),
-            addressing: Box::leak(Box::new(
-                Addressing::own(PrefixSet::new([Prefix::host(US), Prefix::host(US_V4)]))
-                    .with_networks(&[
-                        Prefix::new(US.into(), 64).unwrap(),
-                        Prefix::new(US_V4.into(), 24).unwrap(),
-                    ]),
-            )),
+            addressing: Box::leak(Box::new(Addressing::only(&[
+                Prefix::new(US.into(), 64).unwrap(),
+                Prefix::new(US_V4.into(), 24).unwrap(),
+            ]))),
             zone_tap: None,
             serve_tap: None,
             gateway_tap: None,
@@ -1199,7 +1200,7 @@ mod tests {
         let mut s = setup();
         let (tx, rx) = bounded(4);
         let mut ports = Ports::default();
-        ports.insert(US.into(), false, 40000);
+        ports.insert(false, 40000);
         s.zone_tap = Some(Box::leak(Box::new(ZoneTap::new(ports, tx))));
         let udp = |src_port: u16| {
             let mut body = src_port.to_be_bytes().to_vec();
@@ -1228,7 +1229,7 @@ mod tests {
         let (tx, rx) = bounded(1);
         s.serve_tap = Some(Box::leak(Box::new(ServeTap::new(
             tx,
-            s.addressing.own.clone(),
+            s.addressing.own().addresses.clone(),
         ))));
         let packet = |protocol: u8, port: u16| {
             let mut body = 40000u16.to_be_bytes().to_vec();

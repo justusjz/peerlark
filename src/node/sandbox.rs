@@ -154,7 +154,7 @@ fn drop_capabilities(keep_ipc_lock: bool, mark: Option<Capability>) -> io::Resul
 
 /// Limit the privileged parent (see `privsep`) to the capabilities it
 /// still needs once the node runs: `CAP_NET_ADMIN`, to change the TUN
-/// device's MTU and routes on reload, and with `keep_ipc_lock`
+/// device's MTU, addresses and routes on reload, and with `keep_ipc_lock`
 /// `CAP_IPC_LOCK` (see `enter`). Only those it has: it may have been
 /// started with fewer.
 pub fn limit_parent(keep_ipc_lock: bool) -> io::Result<()> {

@@ -18,11 +18,13 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 
+use arc_swap::ArcSwap;
 use arrayvec::ArrayVec;
 use crossbeam_channel::{Sender, TrySendError};
 
 use crate::{
     dataplane::{
+        addressing::Own,
         buffer::BufferPool,
         pipeline::{Message, MessageMeta, Pipeline, PipelineProducer, Work},
         tun::partial_checksum,
@@ -83,24 +85,23 @@ impl ResolverTap {
     }
 }
 
-/// The ports the resolver reserved on our addresses for its queries to
-/// zones' servers in the overlay: by address, since applications may have
-/// the same port on another one.
+/// The ports the resolver reserved for its queries to zones' servers in the
+/// overlay, on all of our addresses.
 #[derive(Default)]
 pub struct Ports {
     /// With whether it's TCP's (or UDP's).
-    ports: HashSet<(IpAddr, bool, u16)>,
+    ports: HashSet<(bool, u16)>,
 }
 
 impl Ports {
-    /// Add `port` for TCP (or UDP) on our `address`.
-    pub fn insert(&mut self, address: IpAddr, tcp: bool, port: u16) {
-        self.ports.insert((address, tcp, port));
+    /// Add `port` for TCP (or UDP).
+    pub fn insert(&mut self, tcp: bool, port: u16) {
+        self.ports.insert((tcp, port));
     }
 
-    fn contains(&self, address: IpAddr, protocol: u8, port: u16) -> bool {
+    fn contains(&self, protocol: u8, port: u16) -> bool {
         matches!(protocol, PROTO_UDP | PROTO_TCP)
-            && self.ports.contains(&(address, protocol == PROTO_TCP, port))
+            && self.ports.contains(&(protocol == PROTO_TCP, port))
     }
 }
 
@@ -128,15 +129,15 @@ impl ZoneTap {
     }
 
     /// If `packet` (a plain IP packet, checked) is a reply for the
-    /// resolver: hand it over, and whether it went (`false`: the queue is
+    /// resolver, at one of our `own` addresses: hand it over, and whether it went (`false`: the queue is
     /// full, it's dropped). `None` if it's not one. IPv4 fragments and IPv6
     /// packets with extension headers aren't: they go on to TUN, where the
     /// reserved sockets take and ignore them.
-    pub fn take(&self, packet: &[u8]) -> Option<bool> {
+    pub fn take(&self, packet: &[u8], own: &Own) -> Option<bool> {
         let (dst, protocol, transport) = transport(packet)?;
         let src_port = u16::from_be_bytes([*transport.first()?, *transport.get(1)?]);
         let dst_port = u16::from_be_bytes([*transport.get(2)?, *transport.get(3)?]);
-        if src_port != DNS_PORT || !self.ports.contains(dst, protocol, dst_port) {
+        if src_port != DNS_PORT || !self.ports.contains(protocol, dst_port) || !own.contains(dst) {
             return None;
         }
         Some(self.packets.try_send(packet.to_vec()).is_ok())
@@ -152,12 +153,20 @@ pub struct ServeTap {
     packets: Sender<Vec<u8>>,
     /// Our addresses in the network whose names it knows: peers of our other
     /// networks don't get to these.
-    own: PrefixSet,
+    own: ArcSwap<PrefixSet>,
 }
 
 impl ServeTap {
     pub fn new(packets: Sender<Vec<u8>>, own: PrefixSet) -> ServeTap {
-        ServeTap { packets, own }
+        ServeTap {
+            packets,
+            own: ArcSwap::from_pointee(own),
+        }
+    }
+
+    /// Control thread only: our addresses in the network from now on.
+    pub fn set_own(&self, own: PrefixSet) {
+        self.own.store(own.into());
     }
 
     /// If `packet` (a plain IP packet the firewall let in) is for the DNS
@@ -167,7 +176,9 @@ impl ServeTap {
     pub fn take(&self, packet: &[u8]) -> Option<bool> {
         let (dst, protocol, transport) = transport(packet)?;
         let port = u16::from_be_bytes([*transport.get(2)?, *transport.get(3)?]);
-        if port != DNS_PORT || !matches!(protocol, PROTO_UDP | PROTO_TCP) || !self.own.contains(dst)
+        if port != DNS_PORT
+            || !matches!(protocol, PROTO_UDP | PROTO_TCP)
+            || !self.own.load().contains(dst)
         {
             return None;
         }
@@ -285,6 +296,7 @@ impl<'n, 'a> Injector<'n, 'a> {
 mod tests {
     use super::*;
     use crate::dataplane::vnet::VIRTIO_NET_HDR_GSO_TCPV6;
+    use crate::util::prefix::Prefix;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     /// A packet from `src`, port 53, to `dst` and `port`, with `protocol`.
@@ -320,18 +332,19 @@ mod tests {
         let server4: IpAddr = "10.0.0.53".parse().unwrap();
         let work: IpAddr = "fd0b::1".parse().unwrap();
         let mut ports = Ports::default();
-        ports.insert(us6, false, 40000);
-        ports.insert(us6, true, 65535);
-        ports.insert(us4, true, 40001);
-        ports.insert(work, false, 40002);
+        ports.insert(false, 40000);
+        ports.insert(true, 65535);
+        ports.insert(true, 40001);
+        let own = Own::new(&[us6, us4, work].map(Prefix::host));
         let tap = ZoneTap::new(ports, tx);
         for p in [
             reply(server6, us6, PROTO_UDP, 40000),
             reply(server6, us6, PROTO_TCP, 65535),
             reply(server4, us4, PROTO_TCP, 40001),
-            reply(server6, work, PROTO_UDP, 40002),
+            // another of our addresses
+            reply(server6, work, PROTO_UDP, 40000),
         ] {
-            assert_eq!(tap.take(&p), Some(true));
+            assert_eq!(tap.take(&p, &own), Some(true));
             assert_eq!(rx.try_recv().unwrap(), p);
         }
         let other: IpAddr = "fd00::2".parse().unwrap();
@@ -343,26 +356,22 @@ mod tests {
             // another port, protocol or address
             reply(server6, us6, PROTO_UDP, 40001),
             reply(server6, us6, PROTO_TCP, 40000),
-            reply(server6, us6, PROTO_TCP, 40001),
-            reply(server4, us4, PROTO_UDP, 40000),
+            reply(server4, us4, PROTO_UDP, 40001),
             reply(server6, other, PROTO_UDP, 40000),
-            // reserved on another of our addresses: an application's
-            reply(server6, work, PROTO_UDP, 40000),
-            reply(server6, us6, PROTO_UDP, 40002),
             from_elsewhere,
             fragment,
             vec![0x60, 0, 0],
             vec![],
         ] {
-            assert_eq!(tap.take(&p), None);
+            assert_eq!(tap.take(&p, &own), None);
         }
         assert!(rx.try_recv().is_err());
         // the queue full: dropped
         let p = reply(server6, us6, PROTO_UDP, 40000);
         for _ in 0..8 {
-            assert_eq!(tap.take(&p), Some(true));
+            assert_eq!(tap.take(&p, &own), Some(true));
         }
-        assert_eq!(tap.take(&p), Some(false));
+        assert_eq!(tap.take(&p, &own), Some(false));
     }
 
     #[test]

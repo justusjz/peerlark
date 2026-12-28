@@ -22,7 +22,7 @@ use crate::{
     enroll::{message::SignedBundle, state},
     node::{
         all_addresses,
-        daemon::{DeviceSettings, open_firewall, protect_memory, warn_if_readable},
+        daemon::{DeviceSettings, Wanted, open_firewall, protect_memory, warn_if_readable},
         files,
         full_tunnel::FullTunnel,
         load_networks, logging, now,
@@ -127,12 +127,12 @@ pub fn run(config_path: &Path) -> io::Result<()> {
     )?;
     let sockets = bind_sockets(config.listen, config.udp_sockets)?;
     let websocket = config.websocket_listen.map(websocket::bind).transpose()?;
-    let device = DeviceSettings::new(tun.name.clone(), addresses.clone(), &config);
+    let device = DeviceSettings::new(tun.name.clone(), Wanted::with(&config, addresses.clone()));
     // as long as we run
     let _firewall = open_firewall(&config, sockets[0].local_addr()?.port(), &tun.name)?;
     let mut system_dns = SystemDns::new(
         tun.name.clone(),
-        addresses,
+        &addresses,
         &config,
         loaded.system.usual_servers.clone(),
     );
@@ -247,7 +247,7 @@ pub fn run(config_path: &Path) -> io::Result<()> {
                         if let Err(e) = full_tunnel.apply(FullTunnel::wanted(running), &tell) {
                             log::error!("{e}");
                         }
-                        if let Err(e) = system_dns.apply(system_dns.wanted(running)) {
+                        if let Err(e) = system_dns.apply(system_dns.wanted(running, &addresses)) {
                             log::error!("{e}");
                         }
                         loop {
@@ -583,7 +583,7 @@ fn serve_waiting(link: &Link, enrollment: Option<&Path>) -> io::Result<Waited> {
 }
 
 /// Read the configuration again, have the node apply it, and then the TUN
-/// device's MTU and routes where they changed (see `DeviceSettings`).
+/// device's MTU, addresses and routes where they changed (see `DeviceSettings`).
 fn reload(
     config_path: &Path,
     link: &Link,
@@ -595,6 +595,7 @@ fn reload(
 ) -> Result<(), String> {
     let (loaded, config) = Loaded::read(config_path, |_| Ok(())).map_err(|e| e.to_string())?;
     warn_if_readable(config_path, &config);
+    let wanted = Wanted::of(&config).map_err(|e| e.to_string())?;
     // an answer that came too late for an earlier reload
     while replies.try_recv().is_ok() {}
     link.send(&ToNode::Reload(Box::new(loaded)), &[])
@@ -603,15 +604,14 @@ fn reload(
         .recv_timeout(RELOAD_TIMEOUT)
         .map_err(|_| "the node didn't apply the configuration".to_string())??;
     discovery.set(&config);
-    device
-        .apply(device.of(&config))
-        .map_err(|e| e.to_string())?;
+    let zones = system_dns.wanted(&config, &wanted.addresses);
+    device.apply(wanted).map_err(|e| e.to_string())?;
     logging::set_level(config.log_level);
     // the zones, too, if there can't be a default route
     let tunnel = full_tunnel.apply(FullTunnel::wanted(&config), &|underlay| {
         link.send(&ToNode::Underlay(underlay), &[])
     });
-    let dns = system_dns.apply(system_dns.wanted(&config));
+    let dns = system_dns.apply(zones);
     tunnel.and(dns).map_err(|e| e.to_string())
 }
 

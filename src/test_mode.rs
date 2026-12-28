@@ -198,7 +198,7 @@ pub fn run(args: Args) -> io::Result<()> {
         output_pool,
         control: control_tx,
         handshakes: handshakes_tx,
-        addressing: Addressing::own(PrefixSet::new([Prefix::host(args.overlay)])),
+        addressing: Addressing::only(&[Prefix::host(args.overlay)]),
         tun_offload: devices[0].offload,
         epoch: Instant::now(),
         counters: crate::dataplane::worker::counters(args.threads),

@@ -71,6 +71,20 @@ pub fn set_mtu(name: &str, mtu: u16) -> io::Result<()> {
     super::imp::tun::set_mtu(name, mtu)
 }
 
+/// Give the device named `name`, one we created, another of our addresses,
+/// with its network's route, on reload. Already there is fine.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn add_address(name: &str, address: Prefix) -> io::Result<()> {
+    super::imp::tun::add_address(name, address)
+}
+
+/// Take `address` from the device named `name`, with its network's route, on
+/// reload. Already gone is fine.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn delete_address(name: &str, address: Prefix) -> io::Result<()> {
+    super::imp::tun::delete_address(name, address)
+}
+
 /// Set `route` to the device named `name`, one we created, on reload.
 /// Already there is fine.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

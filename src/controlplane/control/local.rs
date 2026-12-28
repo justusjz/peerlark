@@ -186,12 +186,13 @@ impl Control<'_, '_> {
     /// round in circles.
     pub(super) fn reachable(&self, addr: SocketAddr) -> bool {
         let addressing = &self.shared.addressing;
+        let own = addressing.own();
         let ip = addr.ip();
         !self.local.addrs.contains(&addr)
-            && !addressing.in_overlay(ip)
+            && !own.in_overlay(ip)
             && (!is_private(ip)
                 || self.on_link(ip)
-                || addressing.gateway(&addressing.routes(), ip).is_none())
+                || own.gateway(&addressing.routes(), ip).is_none())
     }
 
     /// `same_place` for an answer from `lighthouse`.

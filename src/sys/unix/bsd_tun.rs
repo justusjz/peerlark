@@ -371,6 +371,57 @@ pub fn set_mtu(name: &str, mtu: u16) -> io::Result<()> {
     run(IFCONFIG, &[name, "mtu", &mtu.to_string()])
 }
 
+/// The route to `address`'s network, if it's more than the address itself.
+fn network_route(address: Prefix) -> Option<Route> {
+    let host = if address.addr().is_ipv4() { 32 } else { 128 };
+    (address.len() < host).then_some(Route {
+        prefix: address,
+        yields: false,
+        source: None,
+    })
+}
+
+/// Give the interface one of our addresses, with its network's route.
+/// Already there is fine.
+pub fn add_address(interface: &str, address: Prefix) -> io::Result<()> {
+    let addr = address.addr().to_string();
+    let len = address.len().to_string();
+    match address.addr() {
+        IpAddr::V6(_) => run(
+            IFCONFIG,
+            &[interface, "inet6", &addr, "prefixlen", &len, "alias"],
+        )?,
+        // the device is point-to-point: the peer address is ours as
+        // well
+        IpAddr::V4(_) => run(
+            IFCONFIG,
+            &[interface, "inet", &format!("{addr}/{len}"), &addr, "alias"],
+        )?,
+    }
+    match network_route(address) {
+        Some(route) => add_route(interface, route),
+        None => Ok(()),
+    }
+}
+
+/// Take one of our addresses from the interface, with its network's route.
+/// Already gone is fine.
+pub fn delete_address(interface: &str, address: Prefix) -> io::Result<()> {
+    if let Some(route) = network_route(address) {
+        delete_route(interface, route)?;
+    }
+    let family = match address.addr() {
+        IpAddr::V4(_) => "inet",
+        IpAddr::V6(_) => "inet6",
+    };
+    let addr = address.addr().to_string();
+    match run(IFCONFIG, &[interface, family, &addr, "-alias"]) {
+        // both systems say so
+        Err(e) if e.to_string().contains("Can't assign requested address") => Ok(()),
+        result => result,
+    }
+}
+
 /// Set up the interface: its MTU, addresses (and their networks' routes),
 /// `routes`, and up.
 pub(in crate::sys) fn configure(
@@ -382,33 +433,7 @@ pub(in crate::sys) fn configure(
     let mtu = mtu.to_string();
     run(IFCONFIG, &[interface, "mtu", &mtu])?;
     for &address in addresses {
-        let addr = address.addr().to_string();
-        let len = address.len().to_string();
-        match address.addr() {
-            IpAddr::V6(_) => run(
-                IFCONFIG,
-                &[interface, "inet6", &addr, "prefixlen", &len, "alias"],
-            )?,
-            // the device is point-to-point: the peer address is ours as
-            // well
-            IpAddr::V4(_) => run(
-                IFCONFIG,
-                &[interface, "inet", &format!("{addr}/{len}"), &addr, "alias"],
-            )?,
-        }
-        // the address's network goes to the device (a single address has
-        // none)
-        let host = if address.addr().is_ipv4() { 32 } else { 128 };
-        if address.len() < host {
-            add_route(
-                interface,
-                Route {
-                    prefix: address,
-                    yields: false,
-                    source: None,
-                },
-            )?;
-        }
+        add_address(interface, address)?;
     }
     for &route in routes {
         add_route(interface, route).map_err(|e| {

@@ -24,9 +24,9 @@ use crate::controlplane::hosts::Resolved;
 use crate::controlplane::psk::{PSK_LEN, Psk, PskConfig};
 #[cfg(test)]
 use crate::controlplane::status::RuleCounts;
-use crate::dataplane::addressing::Addressing;
+use crate::dataplane::addressing::{Addressing, Own};
 use crate::dataplane::gro::TunOffload;
-use crate::util::prefix::{Prefix, PrefixSet};
+use crate::util::prefix::Prefix;
 use crate::{
     controlplane::{
         cert::{Blocklist, Certificate, Tbs, TrustAnchor, TrustAnchors},
@@ -524,11 +524,10 @@ fn make_node_at(cas: &[SigningKey], spec: NodeSpec, start: Instant, now: Instant
         control: control_tx,
         handshakes: handshakes_tx,
         addressing: Addressing::new(
-            PrefixSet::new(spec.all_addresses().iter().map(|n| Prefix::host(n.addr()))),
+            Own::new(&spec.all_addresses()),
             spec.rules.served(),
             spec_routes(&spec),
-        )
-        .with_networks(&spec.all_addresses()),
+        ),
         tun_offload: TunOffload::TcpUdp,
         epoch: start,
         counters: crate::dataplane::worker::counters(1),

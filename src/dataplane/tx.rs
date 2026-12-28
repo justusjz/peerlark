@@ -501,7 +501,9 @@ pub fn process_tun_message_to(
             return;
         }
     };
-    if !ctx.addressing.is_local(src) {
+    let own = ctx.addressing.own();
+    let ours = ctx.addressing.ours(&own);
+    if !ours.is_local(src) {
         ctx.stats.bad_source += 1;
         return;
     }
@@ -513,7 +515,7 @@ pub fn process_tun_message_to(
     if let Some(resolver) = ctx.resolver
         && resolver.is_for(dst)
     {
-        if ctx.addressing.own.contains(src) && resolver.take(&hdr, packet) {
+        if own.contains(src) && resolver.take(&hdr, packet) {
             ctx.stats.resolver += 1;
         } else {
             ctx.stats.resolver_dropped += 1;
@@ -525,7 +527,7 @@ pub fn process_tun_message_to(
     // ff02::1 on every new adapter, and services to the broadcast address
     // of an IPv4 network as it comes up: none of that leaves the node)
     let segments = ctx.addressing.segments();
-    let multicast = !ctx.addressing.is_unicast(dst);
+    let multicast = !own.is_unicast(dst);
     let mut names = ArrayVec::<&str, MAX_OWN_SEGMENTS>::new();
     let mut members = ArrayVec::<Ipv6Addr, { MAX_OWN_SEGMENTS * MAX_MEMBERS }>::new();
     if multicast {
@@ -554,8 +556,7 @@ pub fn process_tun_message_to(
     let scratch = &mut *ctx.scratch;
     let rule_hits = &mut ctx.rule_hits;
     let packet = &mut message[VIRTIO_NET_HDR_LEN..];
-    let addressing = ctx.addressing;
-    let routes = addressing.routes();
+    let routes = ctx.addressing.routes();
     let mut send = |tunnel: &DataTunnel| {
         let sources = tunnel.sources();
         // from our address in another network than the peer's, or to such
@@ -567,7 +568,7 @@ pub fn process_tun_message_to(
         // a superpacket is a single flow, so its first header is enough
         let rules = tunnel.rules();
         let sides = Sides {
-            ours: addressing,
+            ours,
             theirs: &sources,
             peer: tunnel.addresses(),
         };
@@ -681,7 +682,7 @@ pub fn process_tun_message_to(
     // to one of a peer's own addresses, or else to a network behind a
     // gateway, through the gateway (never an overlay address: those are
     // the certificates')
-    let gateway = addressing.gateway(&routes, dst);
+    let gateway = own.gateway(&routes, dst);
     let routed = table
         .with_address(dst, &mut send)
         .or_else(|| gateway.and_then(|via| table.with_overlay(&via, &mut send)));
@@ -1213,10 +1214,10 @@ mod tests {
             control_tx,
             control_rx,
             stats: TxStats::default(),
-            addressing: Box::leak(Box::new(
-                Addressing::own(PrefixSet::new([Prefix::host(US), Prefix::host(US_V4)]))
-                    .with_networks(&[Prefix::new(US_V4.into(), 24).unwrap()]),
-            )),
+            addressing: Box::leak(Box::new(Addressing::only(&[
+                Prefix::host(US),
+                Prefix::new(US_V4.into(), 24).unwrap(),
+            ]))),
             resolver: None,
         }
     }

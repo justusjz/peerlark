@@ -27,7 +27,7 @@ use crate::{
         status::{ConntrackStatus, DnsStatus, Hostmap, RelayStatus, Status},
     },
     dataplane::{
-        addressing::Addressing,
+        addressing::{Addressing, Own},
         buffer::{BufferPool, OUTPUT_BUF_SIZE, RECV_BUF_SIZE},
         firewall::Conntrack,
         pending::PendingTable,
@@ -241,16 +241,16 @@ pub struct Prepared {
     /// For the zones' servers (`[[dns.forward]]`), made here, where the
     /// sandbox would still allow it.
     zone_sockets: resolver::ZoneSockets,
-    /// The zones' servers in the overlay, and the ports on our addresses
-    /// that the resolver asks them from.
+    /// With `[dns] resolver`: its zones, and the ports it asks those of
+    /// their servers from that are in the overlay.
     resolver_zones: resolver::Zones,
-    overlay_sources: Vec<resolver::overlay::Source>,
+    overlay_ports: Option<resolver::overlay::Reserved>,
     stop: Stop,
     /// For the "started" line: getting these may need system calls the
     /// sandbox doesn't allow.
     port: u16,
     tun_name: String,
-    /// Whether someone else owns the device's MTU and routes (Android's
+    /// Whether someone else owns the device's MTU, addresses and routes (Android's
     /// `VpnService`), so that changing them needs a restart.
     fixed_device: bool,
     /// For WebSocket connections (see `Config::uses_websocket`): the
@@ -401,13 +401,12 @@ impl Prepared {
             true => resolver::ZoneSockets { v4: None, v6: None },
             false => resolver::ZoneSockets::new(),
         };
-        // on the TUN device's addresses: only now that it has them
         let per_network = addresses_by_network(&networks);
-        let (resolver_zones, overlay_sources) = match resolver.is_empty() {
+        let (resolver_zones, overlay_ports) = match resolver.is_empty() {
             true => Default::default(),
             false => (
                 resolver_zones(&config, &per_network)?,
-                resolver::overlay::Source::reserve(&per_network)?,
+                Some(resolver::overlay::Reserved::new()?),
             ),
         };
         resolver_zones.log();
@@ -433,7 +432,7 @@ impl Prepared {
             dns_status: bounded(1),
             zone_sockets,
             resolver_zones,
-            overlay_sources,
+            overlay_ports,
             resolver,
             stop: Stop::new()?,
             port,
@@ -471,7 +470,6 @@ impl Prepared {
     /// which owns what they share; errors after this point are returned
     /// by `Node::wait`.
     pub fn start(self) -> io::Result<Node> {
-        let addresses = self.addresses.clone();
         let per_network = addresses_by_network(&self.networks);
         for network in &self.networks[1..] {
             let tbs = network.identity.certificate.tbs();
@@ -506,8 +504,6 @@ impl Prepared {
             dns_status: self.upstream.is_some().then(|| self.dns_status.0.clone()),
             config: self.config.clone(),
             fixed_device: self.fixed_device,
-            addresses,
-            per_network,
             has_dns: self.dns.is_some(),
             listen: SocketAddr::new(self.config.listen.ip(), self.port),
             commands: commands_tx.clone(),
@@ -515,6 +511,7 @@ impl Prepared {
                 interfaces: None,
                 settings: self.config.local_discovery.clone(),
                 selected: Selected::default(),
+                per_network,
             }),
             events: events_tx.clone(),
             thread: Mutex::new(None),
@@ -558,7 +555,7 @@ impl Prepared {
             dns_status: (_, dns_status),
             zone_sockets,
             resolver_zones,
-            overlay_sources,
+            overlay_ports,
             stop,
             websocket_listener,
             websocket_max_connections,
@@ -571,7 +568,7 @@ impl Prepared {
         let gateway: Option<()> = None;
         // with WebSocket connections, their thread is one more input
         // and with zones' servers in the overlay, the resolver
-        let overlay = !overlay_sources.is_empty();
+        let overlay = overlay_ports.is_some();
         // and so is a lighthouse's DNS server
         let serve = config.dns.serve.is_some();
         let inputs = config.udp_sockets
@@ -629,10 +626,9 @@ impl Prepared {
         let tap = (!resolver.is_empty()).then(|| ResolverTap::new(&resolver, resolver_tx));
         // the replies of zones' servers in the overlay, from the workers
         let (zone_tap_tx, zone_tap_rx) = bounded(crate::dataplane::resolver::QUEUE);
-        let zone_tap = overlay.then(|| {
-            let ports = resolver::overlay::Source::ports(&overlay_sources);
-            ZoneTap::new(ports, zone_tap_tx)
-        });
+        let zone_tap = overlay_ports
+            .as_ref()
+            .map(|ports| ZoneTap::new(ports.ports(), zone_tap_tx));
         // peers' DNS queries, from the workers to our server
         let (serve_tx, serve_rx) = bounded(crate::dataplane::resolver::QUEUE);
         let first = networks[0].identity.certificate.tbs();
@@ -659,12 +655,7 @@ impl Prepared {
             output_pool: &output_pool,
             control: control_tx,
             handshakes: handshakes_tx,
-            addressing: Addressing::new(
-                PrefixSet::new(addresses.iter().map(|n| Prefix::host(n.addr()))),
-                config.served(),
-                config.routes(),
-            )
-            .with_networks(&addresses),
+            addressing: Addressing::new(Own::new(&addresses), config.served(), config.routes()),
             tun_offload: devices[0].offload,
             epoch: Instant::now(),
             counters: worker::counters(config.threads),
@@ -956,11 +947,12 @@ impl Prepared {
                         .as_ref()
                         .zip(resolver_producer)
                         .zip(resolver_work)
-                        .map(|((pipeline, producer), work)| {
+                        .zip(overlay_ports)
+                        .map(|(((pipeline, producer), work), ports)| {
                             resolver::Overlay::new(
                                 Injector::new(&recv_pool, pipeline, producer, work),
                                 zone_tap_rx,
-                                overlay_sources,
+                                ports,
                                 mtu,
                             )
                         });
@@ -1069,24 +1061,23 @@ enum Event {
 /// How long `Node::status` waits for the control thread.
 const STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// What we know of the system's interfaces.
+/// What we know of the system's interfaces, and of ours.
 struct Local {
     /// `None` until we're told.
     interfaces: Option<Vec<SystemInterface>>,
     settings: LocalDiscovery,
     /// What the control thread has of them.
     selected: Selected,
+    /// Our addresses in each network.
+    per_network: Vec<Vec<Prefix>>,
 }
 
 pub struct Node {
     /// What it was started with, to compare reloads with.
     config: Arc<Config>,
     /// See `Prepared::fixed_device`: otherwise, whoever reloads sets the
-    /// device's MTU and routes, and the node follows.
+    /// device's MTU, addresses and routes, and the node follows.
     fixed_device: bool,
-    /// Ours in all networks, and in each.
-    addresses: Vec<Prefix>,
-    per_network: Vec<Vec<Prefix>>,
     /// Whether there's a DNS client, for host names.
     has_dns: bool,
     /// Where the UDP sockets are bound (with the port, if `listen` left it
@@ -1106,6 +1097,12 @@ pub struct Node {
 }
 
 impl Node {
+    /// Ours in all networks.
+    fn addresses(&self) -> Vec<Prefix> {
+        let local = self.local.lock().unwrap_or_else(|e| e.into_inner());
+        local.per_network.concat()
+    }
+
     /// The system's networks have other DNS servers now: the resolver asks
     /// those for what the zones' servers don't know, unless `dns_servers`
     /// says which.
@@ -1133,7 +1130,8 @@ impl Node {
         let Some(interfaces) = &local.interfaces else {
             return;
         };
-        let selected = Selected::new(interfaces, &local.settings, self.listen, &self.addresses);
+        let addresses = local.per_network.concat();
+        let selected = Selected::new(interfaces, &local.settings, self.listen, &addresses);
         if selected == local.selected {
             return;
         }
@@ -1163,7 +1161,9 @@ impl Node {
     /// Apply a new configuration: identity, peers, rules and timers.
     /// Settings that only take effect on a restart are logged, and keep
     /// their old values. Fails if the configuration doesn't fit the
-    /// running node, or the node has stopped.
+    /// running node, or the node has stopped. Unless the device is someone
+    /// else's (`Tun::Fd`), it may be in other networks, or have other
+    /// addresses: whoever created the device sets them there.
     pub fn reload(&self, config: Config) -> io::Result<()> {
         let running = &self.config;
         if config.has_host_names() && !self.has_dns {
@@ -1173,11 +1173,6 @@ impl Node {
             ));
         }
         let networks = load_networks(&config)?;
-        if networks.len() != self.per_network.len() {
-            return Err(invalid(
-                "[[networks]] has more or fewer networks; that needs a restart",
-            ));
-        }
         let addresses = all_addresses(&networks);
         let per_network = addresses_by_network(&networks);
         warn_overlapping_routes(&config, &addresses);
@@ -1190,9 +1185,11 @@ impl Node {
             }
             _ => None,
         };
-        if per_network != self.per_network {
+        // whoever set up the device gave it our addresses
+        if self.fixed_device && per_network.concat() != self.addresses() {
             return Err(invalid(
-                "the new certificate has other addresses; changing them needs a restart",
+                "our addresses are others now (another network, or a new certificate); \
+                 changing them needs a restart",
             ));
         }
         let restart = [
@@ -1264,6 +1261,7 @@ impl Node {
         {
             let mut local = self.local.lock().unwrap_or_else(|e| e.into_inner());
             local.settings = config.local_discovery.clone();
+            local.per_network = per_network;
             self.select_local(&mut local, false);
         }
         if let Some((tx, zones)) = zones {

@@ -53,6 +53,20 @@ fn message(kind: u16, flags: i32, seq: u32, body: &[u8]) -> Vec<u8> {
 /// The request for `RTM_NEWADDR`: add `addr`/`prefix_len` to the interface
 /// `if_index`.
 fn new_address_request(if_index: u32, addr: IpAddr, prefix_len: u8, seq: u32) -> Vec<u8> {
+    let body = address_body(if_index, addr, prefix_len);
+    create_request(libc::RTM_NEWADDR, seq, &body)
+}
+
+/// The request for `RTM_DELADDR`: remove what `new_address_request` adds.
+fn delete_address_request(if_index: u32, addr: IpAddr, prefix_len: u8, seq: u32) -> Vec<u8> {
+    let flags = libc::NLM_F_REQUEST | libc::NLM_F_ACK;
+    let body = address_body(if_index, addr, prefix_len);
+    message(libc::RTM_DELADDR, flags, seq, &body)
+}
+
+/// `addr`/`prefix_len` on the interface `if_index`: an `ifaddrmsg` and its
+/// attributes.
+fn address_body(if_index: u32, addr: IpAddr, prefix_len: u8) -> Vec<u8> {
     let (family, octets) = match addr {
         IpAddr::V4(a) => (libc::AF_INET, a.octets().to_vec()),
         IpAddr::V6(a) => (libc::AF_INET6, a.octets().to_vec()),
@@ -70,7 +84,7 @@ fn new_address_request(if_index: u32, addr: IpAddr, prefix_len: u8, seq: u32) ->
     // TUN isn't one here, so both are ours, as `ip addr add` sends them
     body.extend(attr(libc::IFA_LOCAL, &octets));
     body.extend(attr(libc::IFA_ADDRESS, &octets));
-    create_request(libc::RTM_NEWADDR, seq, &body)
+    body
 }
 
 /// The metric of routes that yield to others (see `Route::yields`): higher
@@ -266,6 +280,11 @@ fn request(message: &[u8], seq: u32) -> io::Result<()> {
 /// Add an address to the interface with index `if_index`.
 pub fn add_address(if_index: u32, addr: IpAddr, prefix_len: u8) -> io::Result<()> {
     request(&new_address_request(if_index, addr, prefix_len, 1), 1)
+}
+
+/// Remove an address from the interface with index `if_index`.
+pub fn delete_address(if_index: u32, addr: IpAddr, prefix_len: u8) -> io::Result<()> {
+    request(&delete_address_request(if_index, addr, prefix_len, 1), 1)
 }
 
 /// Set `route` to the interface with index `if_index`.

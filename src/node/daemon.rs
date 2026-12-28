@@ -124,71 +124,165 @@ pub(super) fn protect_memory(lock: bool, quiet: bool) -> io::Result<()> {
     })
 }
 
-/// What a reload may change about the TUN device we created: its MTU and
-/// routes. Set by whoever reloads (the node may not be able to, see
+/// What a reload may change about the TUN device we created: its MTU,
+/// addresses and routes. Set by whoever reloads (the node may not be able to, see
 /// `privsep`), once the node took the new configuration.
 pub(super) struct DeviceSettings {
     name: String,
-    /// Our addresses, which only a restart changes.
-    addresses: Vec<Prefix>,
-    current: Mutex<(u16, Vec<Route>)>,
+    current: Mutex<Wanted>,
 }
 
-impl DeviceSettings {
-    /// The device `name`, as `config` set it up.
-    pub(super) fn new(name: String, addresses: Vec<Prefix>, config: &Config) -> DeviceSettings {
-        DeviceSettings {
-            name,
-            current: Mutex::new((config.mtu, config.device_routes(&addresses))),
+/// What a configuration wants of the device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Wanted {
+    mtu: u16,
+    /// Ours in all networks, as the certificates have them.
+    pub(super) addresses: Vec<Prefix>,
+    /// The networks routed to the device, but the addresses'.
+    routes: Vec<Route>,
+}
+
+impl Wanted {
+    /// Loads the networks' certificates for the addresses.
+    pub(super) fn of(config: &Config) -> io::Result<Wanted> {
+        let addresses = super::all_addresses(&super::load_networks(config)?);
+        Ok(Wanted::with(config, addresses))
+    }
+
+    pub(super) fn with(config: &Config, addresses: Vec<Prefix>) -> Wanted {
+        Wanted {
+            mtu: config.mtu,
+            routes: config.device_routes(&addresses),
             addresses,
         }
     }
+}
 
-    /// What `config` wants: the MTU, and the networks routed to the device.
-    pub(super) fn of(&self, config: &Config) -> (u16, Vec<Route>) {
-        (config.mtu, config.device_routes(&self.addresses))
+impl DeviceSettings {
+    /// The device `name`, set up as it was `wanted`.
+    pub(super) fn new(name: String, wanted: Wanted) -> DeviceSettings {
+        DeviceSettings {
+            name,
+            current: Mutex::new(wanted),
+        }
     }
 
     /// Once the node took a reloaded configuration (with the MTU for its
-    /// tunnels, and its routes), set the device's MTU and routes as it
-    /// wants them (`of`), where they changed: new routes first, then the
-    /// old ones go.
-    pub(super) fn apply(&self, (mtu, routes): (u16, Vec<Route>)) -> io::Result<()> {
+    /// tunnels, its networks and its routes), set the device's MTU,
+    /// addresses and routes as it wants them, where they changed: new ones
+    /// first, then the old ones go.
+    pub(super) fn apply(&self, wanted: Wanted) -> io::Result<()> {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        let failed = |what: &str, e: io::Error| {
-            io::Error::new(
-                e.kind(),
-                format!(
-                    "the node took the new configuration, but the TUN device's {what} couldn't \
-                     be set: {e}"
-                ),
-            )
-        };
-        if current.0 != mtu {
-            sys::tun::set_mtu(&self.name, mtu).map_err(|e| failed("MTU", e))?;
-            current.0 = mtu;
-        }
-        let add = |current: &mut Vec<Route>| {
-            for &route in &routes {
-                if !current.iter().any(|r| r.prefix == route.prefix) {
-                    sys::tun::add_route(&self.name, route).map_err(|e| failed("routes", e))?;
-                    current.push(route);
-                }
-            }
-            Ok::<_, io::Error>(())
-        };
-        add(&mut current.1)?;
-        for route in current.1.clone() {
-            if !routes.contains(&route) {
-                sys::tun::delete_route(&self.name, route).map_err(|e| failed("routes", e))?;
-                current.1.retain(|&r| r != route);
-            }
-        }
-        // the same prefix, but it yields now (or no longer): not every
-        // system can have both
-        add(&mut current.1)?;
-        Ok(())
+        change_device(&mut current, wanted, &System(&self.name))
     }
+}
+
+/// The device's settings, as the system changes them (tests have others).
+trait Device {
+    fn set_mtu(&self, mtu: u16) -> io::Result<()>;
+    /// Already there is fine, here and for `add_route`; already gone for
+    /// the others.
+    fn add_address(&self, address: Prefix) -> io::Result<()>;
+    fn delete_address(&self, address: Prefix) -> io::Result<()>;
+    fn add_route(&self, route: Route) -> io::Result<()>;
+    fn delete_route(&self, route: Route) -> io::Result<()>;
+}
+
+/// The device of this name.
+struct System<'a>(&'a str);
+
+impl Device for System<'_> {
+    fn set_mtu(&self, mtu: u16) -> io::Result<()> {
+        sys::tun::set_mtu(self.0, mtu)
+    }
+
+    fn add_address(&self, address: Prefix) -> io::Result<()> {
+        sys::tun::add_address(self.0, address)
+    }
+
+    fn delete_address(&self, address: Prefix) -> io::Result<()> {
+        sys::tun::delete_address(self.0, address)
+    }
+
+    fn add_route(&self, route: Route) -> io::Result<()> {
+        sys::tun::add_route(self.0, route)
+    }
+
+    fn delete_route(&self, route: Route) -> io::Result<()> {
+        sys::tun::delete_route(self.0, route)
+    }
+}
+
+/// Change the device from `current` to `wanted`; `current` is always what
+/// it has, also after an error.
+fn change_device(current: &mut Wanted, wanted: Wanted, device: &impl Device) -> io::Result<()> {
+    let failed = |what: &str, e: io::Error| {
+        io::Error::new(
+            e.kind(),
+            format!(
+                "the node took the new configuration, but the TUN device's {what} couldn't be \
+                 set: {e}"
+            ),
+        )
+    };
+    if current.mtu != wanted.mtu {
+        device.set_mtu(wanted.mtu).map_err(|e| failed("MTU", e))?;
+        current.mtu = wanted.mtu;
+    }
+    for &address in &wanted.addresses {
+        if !current.addresses.contains(&address) {
+            device
+                .add_address(address)
+                .map_err(|e| failed("addresses", e))?;
+            current.addresses.push(address);
+        }
+    }
+    let add = |current: &mut Vec<Route>| {
+        for &route in &wanted.routes {
+            if !current.iter().any(|r| r.prefix == route.prefix) {
+                device.add_route(route).map_err(|e| failed("routes", e))?;
+                current.push(route);
+            }
+        }
+        Ok::<_, io::Error>(())
+    };
+    add(&mut current.routes)?;
+    for route in current.routes.clone() {
+        if !wanted.routes.contains(&route) {
+            device
+                .delete_route(route)
+                .map_err(|e| failed("routes", e))?;
+            current.routes.retain(|&r| r != route);
+        }
+    }
+    // the same prefix, but it yields now (or no longer), or packets there
+    // come from another address: not every system can have both
+    add(&mut current.routes)?;
+    let old: Vec<Prefix> = current.addresses.clone();
+    let mut deleted = false;
+    for address in old {
+        if !wanted.addresses.contains(&address) {
+            device
+                .delete_address(address)
+                .map_err(|e| failed("addresses", e))?;
+            current.addresses.retain(|&a| a != address);
+            deleted = true;
+        }
+    }
+    if deleted {
+        // Linux takes others along with an address: those in the same IPv4
+        // network that came later, and the routes from them
+        for &address in &wanted.addresses {
+            device
+                .add_address(address)
+                .map_err(|e| failed("addresses", e))?;
+        }
+        for &route in &wanted.routes {
+            device.add_route(route).map_err(|e| failed("routes", e))?;
+        }
+    }
+    *current = wanted;
+    Ok(())
 }
 
 /// Let peers through the system's firewall, and set it up around the
@@ -268,19 +362,16 @@ fn run_node(config_path: &Path) -> io::Result<()> {
     let system = SystemInfo::read(&config)?;
     let lookup = super::enrollment_lookup(&config, &system);
     let prepared = Prepared::new(config, &system, Tun::Create)?;
-    let device = DeviceSettings::new(
-        prepared.tun_name().into(),
-        prepared.addresses().to_vec(),
-        prepared.config(),
-    );
+    let set_up = Wanted::with(prepared.config(), prepared.addresses().to_vec());
+    let device = DeviceSettings::new(prepared.tun_name().into(), set_up);
     let _firewall = open_firewall(prepared.config(), prepared.port(), prepared.tun_name())?;
     let mut system_dns = SystemDns::new(
         prepared.tun_name().into(),
-        prepared.addresses().to_vec(),
+        prepared.addresses(),
         prepared.config(),
         system.usual_servers,
     );
-    if let Err(e) = system_dns.apply(system_dns.wanted(prepared.config())) {
+    if let Err(e) = system_dns.apply(system_dns.wanted(prepared.config(), prepared.addresses())) {
         log::error!("{e}");
     }
     // in this process, its sockets know already
@@ -299,8 +390,9 @@ fn run_node(config_path: &Path) -> io::Result<()> {
         let mut reloading = reloading.lock().unwrap_or_else(|e| e.into_inner());
         let (full_tunnel, system_dns) = &mut *reloading;
         let reloaded = reload(config_path).and_then(|config| {
-            let (level, wanted) = (config.log_level, device.of(&config));
-            let (zones, defaults) = (system_dns.wanted(&config), FullTunnel::wanted(&config));
+            let (level, wanted) = (config.log_level, Wanted::of(&config)?);
+            let zones = system_dns.wanted(&config, &wanted.addresses);
+            let defaults = FullTunnel::wanted(&config);
             discovery.set(&config);
             node.reload(config)?;
             device.apply(wanted)?;
@@ -526,4 +618,111 @@ fn reload(path: &Path) -> io::Result<Config> {
     config.warn_exposed_secrets();
     config.read_files(files::read_secret)?;
     Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, net::IpAddr};
+
+    use super::*;
+
+    /// A device that does what Linux does.
+    #[derive(Default)]
+    struct Linux(RefCell<(Vec<Prefix>, Vec<Route>)>);
+
+    impl Device for Linux {
+        fn set_mtu(&self, _: u16) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn add_address(&self, address: Prefix) -> io::Result<()> {
+            let (addresses, _) = &mut *self.0.borrow_mut();
+            if !addresses.contains(&address) {
+                addresses.push(address);
+            }
+            Ok(())
+        }
+
+        /// Also those in the same IPv4 network that came later, and the
+        /// routes from any of them.
+        fn delete_address(&self, address: Prefix) -> io::Result<()> {
+            let (addresses, routes) = &mut *self.0.borrow_mut();
+            let Some(at) = addresses.iter().position(|&a| a == address) else {
+                return Ok(());
+            };
+            let after = addresses.split_off(at);
+            let same = |a: &Prefix| {
+                *a == address || a.addr().is_ipv4() && a.network() == address.network()
+            };
+            addresses.extend(after.into_iter().filter(|a| !same(a)));
+            routes.retain(|r| {
+                r.source
+                    .is_none_or(|s| addresses.iter().any(|a| a.addr() == s))
+            });
+            Ok(())
+        }
+
+        fn add_route(&self, route: Route) -> io::Result<()> {
+            let (addresses, routes) = &mut *self.0.borrow_mut();
+            let ours = |s: IpAddr| addresses.iter().any(|a| a.addr() == s);
+            assert!(route.source.is_none_or(ours), "{route:?}");
+            if !routes.iter().any(|r| r.prefix == route.prefix) {
+                routes.push(route);
+            }
+            Ok(())
+        }
+
+        fn delete_route(&self, route: Route) -> io::Result<()> {
+            self.0.borrow_mut().1.retain(|r| *r != route);
+            Ok(())
+        }
+    }
+
+    fn wanted(addresses: &[&str], routes: &[(&str, Option<&str>)]) -> Wanted {
+        Wanted {
+            mtu: 1280,
+            addresses: addresses.iter().map(|a| a.parse().unwrap()).collect(),
+            routes: routes
+                .iter()
+                .map(|(prefix, source)| Route {
+                    prefix: prefix.parse().unwrap(),
+                    yields: false,
+                    source: source.map(|s| s.parse().unwrap()),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn device_follows_the_networks() {
+        let device = Linux::default();
+        let mut current = wanted(&[], &[]);
+        for next in [
+            wanted(&["fd0a::2/64", "10.1.0.2/24"], &[("192.168.1.0/24", None)]),
+            // another network, whose routes say where packets come from
+            wanted(
+                &["fd0a::2/64", "10.1.0.2/24", "10.2.0.2/24"],
+                &[("192.168.1.0/24", Some("10.1.0.2"))],
+            ),
+            // another address in the same IPv4 network
+            wanted(
+                &["fd0a::2/64", "10.1.0.3/24", "10.2.0.2/24"],
+                &[
+                    ("192.168.1.0/24", Some("10.1.0.3")),
+                    ("192.168.2.0/24", Some("10.1.0.3")),
+                ],
+            ),
+            // the first network goes
+            wanted(&["10.2.0.2/24"], &[("192.168.2.0/24", None)]),
+        ] {
+            change_device(&mut current, next.clone(), &device).unwrap();
+            assert_eq!(current, next);
+            let (addresses, routes) = &*device.0.borrow();
+            let has = |a: &Prefix| addresses.contains(a);
+            assert!(next.addresses.iter().all(has), "{addresses:?}");
+            assert_eq!(addresses.len(), next.addresses.len());
+            assert!(next.routes.iter().all(|r| routes.contains(r)), "{routes:?}");
+            assert_eq!(routes.len(), next.routes.len());
+        }
+    }
 }

@@ -175,6 +175,28 @@ pub fn set_mtu(name: &str, mtu: u16) -> io::Result<()> {
     super::netlink::set_mtu(index, mtu)
 }
 
+/// Give the device named `name` another address, on reload (its network's
+/// route comes with it). Already there is fine.
+#[cfg(target_os = "linux")]
+pub fn add_address(name: &str, address: Prefix) -> io::Result<()> {
+    let index = nix::net::if_::if_nametoindex(name)?;
+    match super::netlink::add_address(index, address.addr(), address.len()) {
+        Err(e) if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),
+        result => result,
+    }
+}
+
+/// Take `address` from the device named `name`, on reload. Already gone is
+/// fine.
+#[cfg(target_os = "linux")]
+pub fn delete_address(name: &str, address: Prefix) -> io::Result<()> {
+    let index = nix::net::if_::if_nametoindex(name)?;
+    match super::netlink::delete_address(index, address.addr(), address.len()) {
+        Err(e) if e.raw_os_error() == Some(libc::EADDRNOTAVAIL) => Ok(()),
+        result => result,
+    }
+}
+
 /// Set `route` to the device named `name`, on reload. Already there is
 /// fine.
 #[cfg(target_os = "linux")]

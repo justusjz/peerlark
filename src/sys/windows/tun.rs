@@ -317,6 +317,16 @@ pub fn set_mtu(name: &str, mtu: u16) -> io::Result<()> {
     ipconfig::set_mtu(luid(name)?, mtu)
 }
 
+/// Give the adapter named `name` another address, on reload.
+pub fn add_address(name: &str, address: Prefix) -> io::Result<()> {
+    ipconfig::add_address(luid(name)?, address)
+}
+
+/// Take `address` from the adapter named `name`, on reload.
+pub fn delete_address(name: &str, address: Prefix) -> io::Result<()> {
+    ipconfig::delete_address(luid(name)?, address)
+}
+
 /// Set `route` to the adapter named `name`, on reload.
 pub fn add_route(name: &str, route: Route) -> io::Result<()> {
     ipconfig::add_route(luid(name)?, route)
