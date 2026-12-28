@@ -89,6 +89,8 @@ if [ -n "$NETWORKS" ]; then
   STATE=/var/lib/peerlark
   [ "$NETWORKS" != weft ] || { STATE=/var/lib/weft; mkdir $STATE; }
   mount -t tmpfs tmpfs /run
+  # without systemd-resolved, which was found there
+  RESOLVED=
   # networks configured by hand, as the host's own
   BY_HAND=
   for d in /etc/peerlark /etc/weft; do
@@ -598,11 +600,11 @@ case $SCENARIO in
     inb python3 -I "$DIR/echo.py" tcp 10.77.0.1 7 2>/dev/null | grep -q "ok" &&
       fail "TCP through the route to the lighthouse's machine itself"
     # rejected: gone from the device; accepted again: back
-    "$BIN" reject 10.77.0.0/16 $DEVAPI
+    "$BIN" reject 10.77.0.0/16 $DEVCONF
     inb ip route show | grep -q 10.77.0.0/16 && fail "the rejected route is still on the device"
     "$BIN" status $DEVAPI | grep -q "10.77.0.0/16 via fd00::1: rejected" ||
       fail "the route isn't rejected: $("$BIN" status $DEVAPI)"
-    "$BIN" accept 10.77.0.0/16 $DEVAPI
+    "$BIN" accept 10.77.0.0/16 $DEVCONF
     inb ip route show | grep -q 10.77.0.0/16 || fail "the accepted route isn't on the device"
     inb python3 -I "$DIR/echo.py" tcp 10.77.0.5 7 | grep -q "ok" ||
       fail "no TCP through the route accepted again"
@@ -611,7 +613,7 @@ case $SCENARIO in
     if [ -z "$RESOLVED" ]; then
       "$BIN" status $DEVAPI | grep -q "internal via fd00::1: left out" ||
         fail "the zone isn't listed: $("$BIN" status $DEVAPI)"
-      "$BIN" accept internal $DEVAPI | grep -q "accepted internal, but it's left out" ||
+      "$BIN" accept internal $DEVCONF | grep -q "accepted internal, but it's left out" ||
         fail "accepting the zone"
     else
       "$BIN" status $DEVAPI | grep -q "internal via fd00::1: not used until accepted" ||
@@ -619,7 +621,7 @@ case $SCENARIO in
       [ ! -e resolvectl.log ] || fail "zones before one was accepted: $(cat resolvectl.log)"
       for i in 1 2; do
         rm -f resolvectl.log
-        "$BIN" accept internal $DEVAPI >/dev/null || fail "accepting the zone"
+        "$BIN" accept internal $DEVCONF >/dev/null || fail "accepting the zone"
         "$BIN" status $DEVAPI | grep -q "internal via fd00::1: used" ||
           fail "the zone isn't used: $("$BIN" status $DEVAPI)"
         grep -q "^domain .* ~internal$" resolvectl.log && grep -q "^dns .*fd98:fb49:5e44::53" resolvectl.log ||
@@ -630,14 +632,14 @@ case $SCENARIO in
           [ "$GOT" = fd00::3 ] || fail "laptop.internal from Weft's resolver ($how) is \"$GOT\""
         done
         [ $i = 2 ] && break
-        "$BIN" reject internal $DEVAPI >/dev/null
+        "$BIN" reject internal $DEVCONF >/dev/null
         grep -q "^revert " resolvectl.log || fail "the rejected zone stays: $(cat resolvectl.log)"
         inb ip route show table all | grep -q 100.100.100.53 && fail "the resolver's route stays"
       done
     fi
     grep -q '^accepted_zones = \["internal"\]' "$DEVSTATE/accepted.toml" ||
       fail "the zone's decision isn't stored: $(cat "$DEVSTATE/accepted.toml")"
-    "$BIN" accept corp.example $DEVAPI 2>/dev/null && fail "accepted a zone that isn't offered"
+    "$BIN" accept corp.example $DEVCONF 2>/dev/null && fail "accepted a zone that isn't offered"
     kill $ECHO $LPID
     # another route, from the web interface: the lighthouse serves it at once
     CSRF=$(curl -s --cacert tls-ca.pem -H "Cookie: $COOKIE" "$ORIGIN/admin/api/session" |
@@ -784,9 +786,10 @@ PY
     # refreshed, they're asked to renew at once, and get the segment with
     # the certificate that lists it, but don't take part in it by themselves
     LAPAPI="--local-api $WORK/dev2.sock"
+    LAPCONF="--config dev2.toml"
     "$BIN" refresh $DEVAPI > /dev/null || fail "weft refresh"
     "$BIN" refresh $LAPAPI > /dev/null || fail "weft refresh for laptop"
-    waits="friends, 224.0.0.167:53317: not used until accepted: weft accept friends=224.0.0.167:53317"
+    waits="friends, 224.0.0.167:53317: not used until accepted: peerlark accept friends=224.0.0.167:53317"
     for api in "$DEVAPI" "$LAPAPI"; do
       for i in $(seq 1 90); do "$BIN" status $api | grep -q "$waits" && break; sleep 1; done
       "$BIN" status $api | grep -q "$waits" || fail "the segment doesn't wait: $("$BIN" status $api)"
@@ -796,11 +799,11 @@ PY
     sleep 3
     GOT=$(multicast)
     [ "$GOT" = 0 ] || fail "$GOT packets before anyone accepted"
-    "$BIN" accept friends=224.0.0.167:53317 $DEVAPI
+    "$BIN" accept friends=224.0.0.167:53317 $DEVCONF
     sleep 3
     GOT=$(multicast)
     [ "$GOT" = 0 ] || fail "$GOT packets before laptop accepted"
-    "$BIN" accept friends $LAPAPI
+    "$BIN" accept friends $LAPCONF
     # laptop's members, and phone's, come with their next reports
     sleep 5
     GOT=$(multicast)
@@ -808,7 +811,7 @@ PY
     "$BIN" status $DEVAPI | grep -q "friends, 224.0.0.167:53317: used" || fail "not used on phone"
     "$BIN" status $DEVAPI | grep -q "friends, 224.0.0.251:5353: not used until" ||
       fail "phone accepted more than it was told"
-    "$BIN" reject friends $LAPAPI
+    "$BIN" reject friends $LAPCONF
     GOT=$(multicast)
     [ "$GOT" = 0 ] || fail "$GOT packets after laptop rejected"
     if grep -q "isn't in our certificate" dev.log dev2.log; then
