@@ -273,8 +273,9 @@ starting the next one: otherwise, some nodes can't set up tunnels with each othe
 Handshakes can be hidden: encrypted, so that those watching the network don't see the nodes'
 certificates (names, addresses, groups). Each node has a contact key, which it changes every hour
 (and on every start) and reports to the lighthouses; a node that wants to reach it asks them for
-that key before every handshake, and uses the open (all-zero) key if they don't know it, and with
-the lighthouses themselves. There is nothing to set up: nodes use hidden handshakes with every peer that
+that key before every handshake. Peers at fixed addresses (`[hosts]`, including the lighthouses)
+get the open (all-zero) key instead: their handshakes are encrypted, but their certificates are
+visible to those watching, as without hidden handshakes. There is nothing to set up: nodes use hidden handshakes with every peer that
 supports them (see "Hidden Handshake" in [wire-format.md](wire-format.md)).
 
 A node's own certificate reaches no one but the peer it connects to. The certificate of the node
@@ -287,7 +288,7 @@ require_contact_key = true
 ```
 
 A node with it answers only handshakes under its contact key: everyone outside the network, and
-everyone without a lighthouse, gets no answer at all. So peers reach it only through the
+everyone who has it in `[hosts]`, gets no answer at all. So peers reach it only through the
 lighthouses, and it must report to them (`report_interval` above 0).
 Lighthouses can't have it, since that is how nodes reach them; Peerlark refuses to start with
 both `am_lighthouse` and `require_contact_key`.

@@ -1117,19 +1117,20 @@ one. A contact key isn't secret within the network: the node reports it to its l
 every Report, and they give it to everyone who queries for the node (see Lighthouses). It only
 keeps those outside the network from reading handshakes.
 
-The open key is 32 zero bytes. Initiators use it for peers they have no contact key for: peers
-the lighthouses don't know (e.g. nodes that don't report), and the lighthouses themselves, which
-nodes reach at fixed addresses. A lighthouse's certificate is thus visible on the path, which
-hides little anyway, since every node connects to it. Every node accepts the open key, unless it
+The open key is 32 zero bytes. Initiators use it for peers at fixed addresses (configured in
+`[hosts]`, which includes the lighthouses), and for peers the lighthouses don't know. A peer is
+configured at a fixed address because it isn't found through the lighthouses, so asking them
+for its key would only delay the handshake. Such a peer's certificate is visible on the path; for
+a lighthouse, that hides little anyway, since every node connects to it. Every node accepts the open key, unless it
 requires its contact key (`require_contact_key`): then only peers that got its key from a
 lighthouse reach it. Lighthouses must accept the open key, since that is how nodes reach them.
 
-Since a peer's key can change at any time (with a restart), an initiator that has lighthouses
-sends them a Query for the peer before every handshake with it, except with a lighthouse: on
-first contact, as it does anyway, and before every rekey and reconnect too, with `rekey` if it
-has a tunnel to the peer (the lighthouse then sends no Punch, see Hole Punching). It waits for
-the first Answer with the peer's key, or until all lighthouses answered (recommended: at most
-1 s for peers at fixed addresses, at most 5 s on a rekey, which has time to spare), and uses:
+Since a peer's key can change at any time (with a restart), an initiator sends the lighthouses a
+Query before every handshake with a peer it found through them: on first contact, as it does
+anyway, and before every rekey and reconnect too, with `rekey` if it has a tunnel to the peer
+(the lighthouse then sends no Punch, see Hole Punching). It waits for the first Answer with the
+peer's key, or until all lighthouses answered (recommended: at most 5 s on a rekey, which has
+time to spare; on first contact, as long as it waits for addresses anyway), and uses:
 
 - the key from the first Answer that has one;
 - otherwise, if no lighthouse answered in time, the key from the last Answer before, if it is
