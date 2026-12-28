@@ -11,8 +11,8 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-# drawn with OpenGL, with an accessibility tree for screen readers
-eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+# with an accessibility tree for screen readers; what draws it is below
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wayland", "x11"] }
 interprocess = "2.4.11"
 jiff = "0.2"
 # file dialogs, on Linux through the desktop portal
@@ -20,6 +20,10 @@ rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", 
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 weft = { path = "..", version = "0.3.4" }
+
+# drawn with OpenGL
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 # the icon in the panel (StatusNotifierItem) and notifications, over D-Bus
@@ -32,6 +36,10 @@ tray-icon = { version = "0.28.0", default-features = false }
 winit = "0.30"
 
 [target.'cfg(windows)'.dependencies]
+# drawn with Direct3D 12, which Windows can do without a graphics driver, too
+# (in virtual machines, for example), unlike OpenGL; and nothing else of wgpu
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30.0", default-features = false, features = ["dx12"] }
 # for interprocess, which takes a pipe's security descriptor as such a string
 widestring = "1.2.1"
 windows-registry = "0.6"

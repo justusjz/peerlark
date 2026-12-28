@@ -2857,6 +2857,7 @@ dependencies = [
  "serde_json",
  "tray-icon",
  "weft",
+ "wgpu",
  "widestring",
  "windows-registry",
  "winit",

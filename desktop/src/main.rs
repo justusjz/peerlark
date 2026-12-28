@@ -105,6 +105,8 @@ fn run() -> Result<(), String> {
         });
     let options = eframe::NativeOptions {
         viewport: window,
+        #[cfg(windows)]
+        wgpu_options: direct3d(),
         ..eframe::NativeOptions::default()
     };
     let ran = eframe::run_native(
@@ -123,4 +125,23 @@ fn run() -> Result<(), String> {
     );
     instance::release(Role::Window);
     ran.map_err(|e| e.to_string())
+}
+
+/// Direct3D 12, on the graphics card that needs less power, if there's one,
+/// and with the shader compiler that is part of Windows.
+#[cfg(windows)]
+fn direct3d() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = wgpu::Backends::DX12;
+    setup
+        .instance_descriptor
+        .backend_options
+        .dx12
+        .shader_compiler = wgpu::Dx12Compiler::Fxc;
+    setup.power_preference = wgpu::PowerPreference::LowPower;
+    WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(setup),
+        ..WgpuConfiguration::default()
+    }
 }
