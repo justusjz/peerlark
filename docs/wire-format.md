@@ -1112,27 +1112,34 @@ the responder.
 
 Every node has a contact key: 32 random bytes, replaced by a new one every hour (recommended). It
 accepts the previous ones for a while longer (recommended: the last two, so a key works for two
-hours after it was replaced). A contact key isn't secret within the network: the node reports it
-to its lighthouses, which give it to everyone who queries for the node (see Lighthouses), and it
-sends it to every peer it has a tunnel with, in a ContactKey message, when the tunnel is
-established and whenever it replaces its key (see Control Messages). It only keeps those outside
-the network from reading handshakes. Nodes should keep their contact keys across restarts, where
-they have somewhere to store them: a node with new keys is out of reach, until their keys expire,
-for peers that have its old ones but no lighthouse to ask.
+hours after it was replaced). Contact keys are never stored: a node that restarts has a new
+one. A contact key isn't secret within the network: the node reports it to its lighthouses with
+every Report, and they give it to everyone who queries for the node (see Lighthouses). It only
+keeps those outside the network from reading handshakes.
 
-The open key is 32 zero bytes. Initiators use it for peers they have no contact key for, e.g. on
-first contact with a peer at a static address, such as a lighthouse. Every node accepts it, unless
-it requires its contact key (`require_contact_key`): then only peers that got its key from a
-lighthouse or a tunnel reach it. Lighthouses must accept the open key, since that is how nodes
-reach them first.
+The open key is 32 zero bytes. Initiators use it for peers they have no contact key for: peers
+the lighthouses don't know (e.g. nodes that don't report), and the lighthouses themselves, which
+nodes reach at fixed addresses. A lighthouse's certificate is thus visible on the path, which
+hides little anyway, since every node connects to it. Every node accepts the open key, unless it
+requires its contact key (`require_contact_key`): then only peers that got its key from a
+lighthouse reach it. Lighthouses must accept the open key, since that is how nodes reach them.
 
-An initiator uses the contact key it received last for the peer, from an Answer, a Punch or a
-ContactKey message, for at most an hour after receiving it (recommended: less than the time the
-peer accepts replaced keys), and the open key otherwise. It never turns to the open key because a
-handshake under a contact key failed, which would let an attacker who drops hidden handshakes see
-the responder's certificate: if a handshake gets no answer, the initiator asks the lighthouses
-again, as it does for a peer that seems unreachable (see Lighthouses), and uses the key in the
-Answer.
+Since a peer's key can change at any time (with a restart), an initiator that has lighthouses
+sends them a Query for the peer before every handshake with it, except with a lighthouse: on
+first contact, as it does anyway, and before every rekey and reconnect too, with `rekey` if it
+has a tunnel to the peer (the lighthouse then sends no Punch, see Hole Punching). It waits for
+the first Answer with the peer's key, or until all lighthouses answered (recommended: at most
+1 s for peers at fixed addresses, at most 5 s on a rekey, which has time to spare), and uses:
+
+- the key from the first Answer that has one;
+- otherwise, if no lighthouse answered in time, the key from the last Answer before, if it is
+  less than an hour old (recommended: less than the time the peer accepts replaced keys), so that
+  rekeys go on while the lighthouses are unreachable;
+- otherwise, the open key.
+
+It never turns to the open key because a handshake under a contact key failed, which would let an
+attacker who drops hidden handshakes see the responder's certificate: it queries again before
+the next attempt, as before every handshake.
 
 #### Encrypted Messages
 
@@ -1547,11 +1554,12 @@ of unknown types are dropped.
 | 12  | `alt_path` | `true`; optional, absent means no (see Second Address Family)           |
 | 13  | `alt_addr` | bstr, an underlay address like `addr` (18 bytes); optional              |
 | 14  | `contact_key` | bstr, a contact key (32 bytes, see Hidden Handshake); optional, absent means the node has none (versions up to 0.3) |
+| 15  | `rekey`   | `true`; optional, absent means no (see Hidden Handshake)                 |
 
 | Type | Message  | Fields             | Direction           |
 |------|----------|--------------------|---------------------|
 | 1    | Report   | `addrs`, `relays`, `interval`, `contact_key` | node → lighthouse |
-| 2    | Query    | `overlay`, `connect` | node → lighthouse |
+| 2    | Query    | `overlay`, `connect`, `rekey` | node → lighthouse |
 | 3    | Answer   | `overlay`, `node`, `addrs`, `relays`, `contact_key` | lighthouse → node |
 | 4    | Punch    | `overlay`, `addrs`, `relays`, `connect`, `addr`, `contact_key` | lighthouse → node |
 | 5    | RelayRegister | (none)        | node → relay        |
@@ -1564,7 +1572,6 @@ of unknown types are dropped.
 | 12   | SegmentQuery | `segment`      | node → lighthouse   |
 | 13   | SegmentAnswer | `segment`, `members` | lighthouse → node |
 | 14   | AltPath  | (none)             | node → lighthouse   |
-| 15   | ContactKey | `contact_key`    | either              |
 
 A Probe asks the other peer to answer right away: it sends an answer back through the same
 tunnel, along the path the Probe arrived on (to its source address, or through the relay that
@@ -1580,10 +1587,7 @@ RelayTooBig tells a node that the relay's tunnel to the node `overlay` takes les
 less than a datagram the node sent through it; `size` is the largest inner datagram the relay can
 deliver to it (see Path MTU).
 
-ReportAck is a lighthouse's answer to a Report it kept (see Lighthouses). ContactKey tells the
-peer of a tunnel the sender's current contact key (see Hidden Handshake): a node sends it when a
-tunnel is established, and through all its tunnels when it replaces its key. A lost one needs no
-repetition: the peer's key stays good for a while, and the next rekey sends it again.
+ReportAck is a lighthouse's answer to a Report it kept (see Lighthouses).
 
 AltPath shows a lighthouse the node's address in the other address family (see Second Address
 Family). Like a Probe, it never moves the endpoint, whoever receives it, and doesn't count as data;
@@ -1629,7 +1633,7 @@ itself can close its tunnels, which it could also do by going silent.
 ### Lighthouses
 
 Lighthouses tell nodes where to reach other nodes. A node that wants to be found keeps a tunnel
-to each lighthouse and sends it a Report as soon as the tunnel is up, then periodically
+to each lighthouse and sends it a Report as soon as the tunnel is up (and right away when it replaces its contact key), then periodically
 (recommended: every 10 s; this also keeps the tunnel in use, so it is rekeyed, and the node's NAT
 open towards the lighthouse). The Report lists the node's relays (see Relays), underlay addresses
 the node can be reached at in addition to the one the lighthouse sees (port forwardings, and its
@@ -1756,7 +1760,9 @@ WebSocket path). The node then sends a few PUNCH packets to each address (recomm
 its NAT for the requester's handshake, which the requester retransmits in the meantime; the
 requester's own NAT is already open, since it sent message 1 to the node first.
 
-If the node already has a tunnel to the requester, it doesn't send PUNCH packets. If the tunnel is
+A Query with `rekey` gets no Punch: the requester has a tunnel to the node and only wants its
+contact key before rekeying (see Hidden Handshake), and Punches before every rekey would only use
+up the limit below. If the node already has a tunnel to the requester, it doesn't send PUNCH packets. If the tunnel is
 direct, but its endpoint isn't among the addresses in the Punch, the requester has moved, and the
 node looks for it at all of them (see Path Migration, After a move). If that tunnel is relayed, or
 direct but not local, the requester is looking for a better path (see Path Migration), and the node
