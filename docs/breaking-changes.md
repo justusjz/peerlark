@@ -63,6 +63,17 @@ An entry leaves this list when a release makes the change; the release notes say
   version 2 that only accepts suites 6 to 9: the suite in message 1 already decides the key
   schedule, so it decides what the signatures cover as well, and no new version is needed.
 
+- **Handshakes are hidden (two steps).** Nodes accept hidden handshakes since the release that
+  added them, and start them with peers whose contact key they have (see "Hidden Handshake" in
+  [the wire format](wire-format.md)), which shows that the peer supports them; with others, they
+  still start plain ones. Once versions that support them have been out long enough for a rolling
+  upgrade, a breaking release makes nodes start hidden handshakes with every peer, under the open
+  key where they have no contact key, so that nodes of earlier versions can't be reached anymore
+  (they drop hidden handshakes without an answer). Hidden handshakes only use suites 10 to 13, so
+  this goes with, or after, the v3 suites becoming the default. A later breaking release stops
+  accepting plain handshakes, and with them rejections and suites 1 to 9: the handshake packet's
+  form byte must then be `HIDDEN`.
+
 ## Rename to Peerlark
 
 - **The commands `weft` and `weft-server` go.** Weft is being renamed to Peerlark: the binaries

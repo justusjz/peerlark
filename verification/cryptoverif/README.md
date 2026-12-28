@@ -43,6 +43,21 @@ implementation. HKDF-Expand keyed by `K` is a PRF (for outputs up to the hash
 length, it is a single truncated HMAC call), with distinct labels for `k3`
 and the data keys.
 
+This is the hidden form of the handshake in `docs/wire-format.md` ("Hidden
+Handshake"), with suites 10 to 13. There:
+
+- the AEAD is XChaCha20-Poly1305 with a random 24-byte nonce, whose HChaCha20
+  step is `KDF(ck, salt)` (the salt being the nonce's first 16 bytes, keyed by
+  the contact key) and whose ChaCha20-Poly1305 step is the AEAD under that
+  subkey, so `KDF` is a PRF if HChaCha20 is; message 3 uses the same
+  construction keyed by `k3`;
+- `cert_I` is `Body3`, a CBOR map holding the certificate, and `p1`, `p2`
+  are the CBOR items without their padding;
+- the AEAD's associated data is the label `"peerlark handshake message N"`;
+- `responder` and `initiator` are the contexts `"peerlark handshake v4
+  responder"` and `"... initiator"`, `"message 3"` is `"peerlark v4 message
+  3"`.
+
 ## Assumptions
 
 For each choice of the one component assumed secure (the m4 macro `GOOD`),
@@ -198,14 +213,14 @@ The proofs depend on these, which the implementation must meet:
   that the encrypted messages reveal nothing about a certificate beyond its
   length: its contents (names, addresses, groups) stay hidden, but an
   adversary that already knows the candidate certificates may tell them
-  apart by length. Padding (e.g. to a multiple of 128 bytes) only puts
-  certificates into larger groups of equal length; padding message 2 also
-  raises the responder's amplification.
+  apart by length. The wire format pads every plaintext to a multiple of 64
+  bytes, which only puts certificates into larger groups of equal length.
 - **Message types.** Each message's AEAD authenticates its type (the message
   header) as associated data. Otherwise a message 2 could be replayed as a
   message 1 to another session under the same contact key.
 - **Fresh salts.** Each message 1 and 2 under the contact key has a fresh
-  random salt, so each key `KDF(ck, salt)` encrypts one message.
+  random salt, so each key `KDF(ck, salt)` encrypts one message: the
+  XChaCha20 nonce is drawn at random for every encryption.
 - **Strict mode.** A responder in open mode, which also answers messages
   under the zero key, hands its certificate to anyone who asks (mutant
   `MUT_OPEN`).
