@@ -2843,7 +2843,7 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "peerlark-desktop"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -4480,7 +4480,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "weft"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -4520,7 +4520,7 @@ dependencies = [
 
 [[package]]
 name = "weft-enroll"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "argon2",
  "aws-lc-rs",
