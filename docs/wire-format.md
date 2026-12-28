@@ -1155,7 +1155,8 @@ with a nonce drawn at random for every encryption, `ad` the ASCII label
 `"peerlark handshake message 1"` (`2`, `3`), and the key:
 
 - for messages 1 and 2, the contact key message 1 was encrypted with (or the open key);
-- for message 3, `k3` (see below).
+- for message 3, `k3`, from the KEM shared secrets (and the PSK), not the contact key (see Key
+  Schedule below): those who have the contact key can't read message 3.
 
 XChaCha20-Poly1305 is as specified in draft-irtf-cfrg-xchacha-03: HChaCha20 derives a subkey from
 the key and the nonce's first 16 bytes, which encrypts with ChaCha20-Poly1305 (RFC 8439) under the

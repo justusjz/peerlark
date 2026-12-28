@@ -2281,7 +2281,7 @@ impl<'n, 'a> Control<'n, 'a> {
         let Some(tunnel_id) = self.sessions.get(id).and_then(|s| s.tunnel_id) else {
             return;
         };
-        let Some(state) = self.responders.get_mut(&tunnel_id) else {
+        let Some(state) = self.responders.get(&tunnel_id) else {
             return;
         };
         // the configuration may have changed since message 1 (see
@@ -2289,18 +2289,18 @@ impl<'n, 'a> Control<'n, 'a> {
         // hidden handshake's certificate only comes now, and through a
         // relay, must be the sender's the relay names
         let hidden = state.is_hidden();
-        let (identity, claims) = (&self.identity, &self.claims);
-        let result = state.check_message_3(data).and_then(|()| {
-            let peer = state.peer().expect("checked");
+        let result = state.check_message_3(data).and_then(|checked| {
+            let peer = &checked.peer;
             if hidden && !relay_allows(&endpoint, peer.tbs().address()) {
                 return Err(HandshakeError::PeerNotAllowed);
             }
-            peer.verify(&identity.anchors, unix)
+            peer.verify(&self.identity.anchors, unix)
                 .map_err(HandshakeError::Certificate)?;
-            trust_check(claims, identity, peer)
+            trust_check(&self.claims, &self.identity, peer)?;
+            Ok(checked)
         });
         match result {
-            Ok(()) => {
+            Ok(checked) => {
                 self.end_others(tunnel_id, id);
                 let state = self.responders.remove(&tunnel_id).expect("checked");
                 let session = self.sessions.get_mut(id).expect("checked");
@@ -2310,7 +2310,7 @@ impl<'n, 'a> Control<'n, 'a> {
                 session.tunnel_id = None;
                 session.finished_at = Some(now);
                 self.flush(id, now);
-                self.install(state.accept(), tunnel_id, endpoint, *id, false, now);
+                self.install(state.accept(checked), tunnel_id, endpoint, *id, false, now);
                 self.deliver_early(tunnel_id, now);
             }
             Err(e) => {
