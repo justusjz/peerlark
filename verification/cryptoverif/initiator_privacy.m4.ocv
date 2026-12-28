@@ -23,11 +23,12 @@ changequote(<<<,>>>)dnl
    I0 and I1 aren't corrupted and sign only in challenge sessions (their
    signatures on transcripts that the responder didn't see, with a
    malleated sig_R, must not verify; that needs their keys' UF-CMA).
-   Message 3 must have the same length for both identities
-   (Zero(msg3(c, s)) = Z3): the implementation pads it, as certificates
-   differ in length. Message 1 is the same for all identities; with a
-   PSK, its psk_id (which the adversary sees with the contact key) is not
-   covered here. *)
+   Message 3 has the same length for both identities (Zero(msg3(c, s)) =
+   Z3): the result is that message 3 reveals nothing about the certificate
+   beyond its length, which isn't hidden (certificates differ in length,
+   and padding only puts them into larger groups). Message 1 is the same
+   for all identities; with a PSK, its psk_id (which the adversary sees
+   with the contact key) is not covered here. *)
 
 (* ------------------------------------------------------------ Signatures *)
 
