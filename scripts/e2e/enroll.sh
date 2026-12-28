@@ -198,8 +198,8 @@ local_api = "$WORK/lh.sock"
 proto = "icmp"
 CONF
 
+# on any free port
 cat > dev.toml <<CONF
-listen = "[::]:4242"
 enrollment = "$WORK/dev"
 lock_memory = false
 sandbox = ${DEV_SANDBOX:-true}
