@@ -4444,9 +4444,20 @@ impl<'n, 'a> Control<'n, 'a> {
                 relays,
                 contact_key,
             } if self.is_lighthouse(from) => {
-                // a wrong key only makes our handshake with the node fail
-                self.learn_contact_key(node, contact_key, now);
-                self.answered_for_rekey(node, contact_key, now);
+                // the first Answer decides, as for the addresses: with its
+                // key, or with none (a wrong key only makes our handshake
+                // with the node fail)
+                let first = self
+                    .peers
+                    .get(&node)
+                    .is_some_and(|p| p.pending_rekey.is_some())
+                    || [overlay, node]
+                        .iter()
+                        .any(|a| self.lookups.get(a).is_some_and(|l| !l.waiting));
+                if first {
+                    self.learn_contact_key(node, contact_key, now);
+                }
+                self.answered_for_rekey(node, now);
                 self.handle_answer(from, overlay, node, addrs, relays, now);
             }
             Message::RelayRegister if self.relay.am_relay => {

@@ -1128,14 +1128,15 @@ lighthouse reach it. Lighthouses must accept the open key, since that is how nod
 Since a peer's key can change at any time (with a restart), an initiator sends the lighthouses a
 Query before every handshake with a peer it found through them: on first contact, as it does
 anyway, and before every rekey and reconnect too, with `rekey` if it has a tunnel to the peer
-(the lighthouse then sends no Punch, see Hole Punching). It waits for the first Answer with the
-peer's key, or until all lighthouses answered (recommended: at most 5 s on a rekey, which has
-time to spare; on first contact, as long as it waits for addresses anyway), and uses:
+(the lighthouse then sends no Punch, see Hole Punching). As for addresses, the first Answer
+decides (recommended: waiting at most 5 s on a rekey, which has time to spare; on first contact,
+as long as it waits for addresses anyway). The initiator uses:
 
-- the key from the first Answer that has one;
-- otherwise, if no lighthouse answered in time, the key from the last Answer before, if it is
-  less than an hour old (recommended: less than the time the peer accepts replaced keys), so that
-  rekeys go on while the lighthouses are unreachable;
+- the key from the first Answer; if it has none (the peer doesn't report one, e.g. because it
+  runs an older version, or the lighthouse doesn't pass keys on), no key: the open key;
+- if no lighthouse answered in time, the key from the last Answer before, if it is less than an
+  hour old (recommended: less than the time the peer accepts replaced keys), so that rekeys go
+  on while the lighthouses are unreachable;
 - otherwise, the open key.
 
 It never turns to the open key because a handshake under a contact key failed, which would let an
