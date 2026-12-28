@@ -2603,12 +2603,9 @@ fn rekeys_ask_the_lighthouse_for_the_key() {
 /// the key we had for it, which it no longer accepts.
 #[test]
 fn rekeys_follow_the_first_answer() {
-    let mut sim = lighthouse_net(|i, s| {
+    let mut sim = lighthouse_net(|_, s| {
         hiding(s);
         short_lifetime(s);
-        if i == 2 {
-            s.lighthouse.require_contact_key = true;
-        }
     });
     sim.advance(Duration::from_secs(1));
     sim.send(1, 2, b"first");
@@ -2636,6 +2633,20 @@ fn rekeys_follow_the_first_answer() {
     assert_eq!(sim.payloads(2).len(), 10);
     assert!(hidden_tunnels(&sim, 1, 2).iter().all(|&h| !h));
     assert!(sim.nodes[1].control.peers[&b].contact_key.is_none());
+}
+
+/// A node that requires its contact key answers no plain handshake, e.g.
+/// from a peer that has it in `[hosts]`.
+#[test]
+fn required_contact_key_answers_no_plain_handshakes() {
+    let mut sim = Sim::pair_with(|s| {
+        hiding(s);
+        s.lighthouse.require_contact_key = true;
+    });
+    sim.send(0, 1, b"nobody home");
+    sim.advance(Duration::from_secs(10));
+    assert!(sim.payloads(1).is_empty());
+    assert_eq!(sim.tunnels(0, 1), 0);
 }
 
 /// Peers at fixed addresses (`[hosts]`) aren't hidden, even with a key

@@ -1007,6 +1007,13 @@ impl Config {
         if self.require_contact_key && self.am_lighthouse {
             return Err("a lighthouse can't have require_contact_key".into());
         }
+        // only the lighthouses hand out our key
+        if self.require_contact_key && (self.lighthouses.is_empty() || self.report_interval == 0) {
+            return Err(
+                "require_contact_key needs lighthouses to report to (report_interval above 0)"
+                    .into(),
+            );
+        }
         validate_aeads(&self.aeads, AeadAlgorithm::hardware_supported)?;
         if self.threads == 0 || self.udp_sockets == 0 || self.tun_queues == 0 {
             return Err("threads, udp_sockets and tun_queues must be at least 1".into());
@@ -2730,12 +2737,17 @@ ca = ["ca.crt"]
         // with a PSK, it's used where the peer has it, but required only on request
         assert!(!parse("psk = \"n.psk\"").unwrap().require_psk());
         assert!(!parse("").unwrap().require_contact_key);
-        assert!(
-            parse("require_contact_key = true")
-                .unwrap()
-                .require_contact_key
-        );
-        assert!(parse("require_contact_key = true\nam_lighthouse = true").is_err());
+        // with lighthouses to report to, not as one, nor without reporting
+        let required = |extra: &str| {
+            parse(&format!(
+                "require_contact_key = true\nlighthouses = [\"fd00::1\"]\n{extra}\n\
+                 [hosts]\n\"fd00::1\" = [\"203.0.113.10:4242\"]\n"
+            ))
+        };
+        assert!(required("").unwrap().require_contact_key);
+        assert!(required("am_lighthouse = true").is_err());
+        assert!(required("report_interval = 0").is_err());
+        assert!(parse("require_contact_key = true").is_err());
         assert!(
             parse("psk = \"n.psk\"\nrequire_psk = true")
                 .unwrap()

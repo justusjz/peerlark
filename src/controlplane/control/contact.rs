@@ -197,6 +197,7 @@ impl Control<'_, '_> {
             .peers
             .get_mut(&peer)
             .and_then(|p| p.pending_rekey.take())
+            && !self.connecting(peer)
         {
             self.rekey(peer, current, now);
         }

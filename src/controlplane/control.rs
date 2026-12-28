@@ -1918,6 +1918,11 @@ impl<'n, 'a> Control<'n, 'a> {
         // under load, only a valid token (proving the source address)
         // starts a handshake; tokens prove nothing through relays, see above.
         // A wrong token, e.g. an expired one, gets a new one either way.
+        // requiring our contact key, we answer no plain handshake either:
+        // its message 2 would show our certificate to anyone
+        if self.lighthouse.require_contact_key && !packet.header.hidden {
+            return false;
+        }
         let under_load = responding >= self.timers.max_responders;
         let token = packet.header.token;
         let valid = token != NO_TOKEN && self.tokens.check(now, &src, &id, &token);
