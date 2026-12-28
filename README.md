@@ -14,7 +14,7 @@ images, directories, systemd units, the website); they follow step by step, and 
 `weft` and `weft-server` keep working until a breaking release.
 
 More about what Peerlark is for, how it compares to Nebula, WireGuard and Tailscale, and the
-documentation: [weft.nefario.dev](https://weft.nefario.dev).
+documentation: [peerlark.dev](https://peerlark.dev).
 
 > [!NOTE]
 > Peerlark is young: it's before 1.0, and it hasn't had an independent security review yet. It's
@@ -31,7 +31,7 @@ runs its lighthouse, and has a web interface where you invite devices. Each devi
 an invite and renews its certificate by itself. On a machine with a domain name:
 
 ```
-curl -O https://weft.nefario.dev/compose/compose.yaml
+curl -O https://peerlark.dev/compose/compose.yaml
 sed -i 's/weft.example.com/weft.your-domain.org/' compose.yaml
 (umask 077; head -c 32 /dev/urandom | base64 > server.secret)
 docker compose up -d
@@ -39,7 +39,7 @@ docker compose logs peerlark  # a link to the web interface, to set the network 
 ```
 
 Then invite devices in the web interface, and enroll them with `peerlark enroll` (Linux, macOS,
-Windows, FreeBSD) or the Android app. The [quick start](https://weft.nefario.dev/quick-start.html)
+Windows, FreeBSD) or the Android app. The [quick start](https://peerlark.dev/quick-start.html)
 has the details; [docs/enrollment-server.md](docs/enrollment-server.md) describes the server.
 
 ## Features
@@ -199,7 +199,7 @@ packets may leave from a different port than the one peers send to.
 
 The enrollment server has an image of its own, `ghcr.io/justusjz/peerlark-server` (the only form
 releases publish it in, for x86-64 and arm64; the AUR has a package): the
-[quick start](https://weft.nefario.dev/quick-start.html) has a compose file with it and Caddy
+[quick start](https://peerlark.dev/quick-start.html) has a compose file with it and Caddy
 ([docs/compose/compose.yaml](docs/compose/compose.yaml)), which `scripts/compose-test.sh` tests
 with Podman.
 

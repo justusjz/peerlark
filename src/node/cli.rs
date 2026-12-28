@@ -997,7 +997,7 @@ fn version(style: Style) -> String {
         "A post-quantum overlay network".to_string(),
         String::new(),
         format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-        "https://weft.nefario.dev".to_string(),
+        "https://peerlark.dev".to_string(),
     ];
     if style == Style::Plain {
         return text

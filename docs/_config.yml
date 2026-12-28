@@ -5,7 +5,7 @@ title: Peerlark
 description: A post-quantum overlay network
 repository: justusjz/peerlark
 # for the absolute URLs that link previews need (the same host as in CNAME)
-url: https://weft.nefario.dev
+url: https://peerlark.dev
 
 markdown: kramdown
 kramdown:

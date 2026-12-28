@@ -1,6 +1,6 @@
 # Peerlark's enrollment server, with the network's lighthouse, behind Caddy
 # (which gets a TLS certificate from Let's Encrypt). See
-# https://weft.nefario.dev/quick-start.html for the steps:
+# https://peerlark.dev/quick-start.html for the steps:
 #
 #   1. Replace weft.example.com (three times) with your domain, whose DNS record
 #      points at this machine. Open TCP ports 80 and 443 and UDP ports 443
@@ -13,7 +13,7 @@
 #      docker compose exec peerlark /peerlark-server login --name <you>).
 #
 # The options are in the environment; see
-# https://weft.nefario.dev/enrollment-server.html for all of them.
+# https://peerlark.dev/enrollment-server.html for all of them.
 
 services:
   peerlark:

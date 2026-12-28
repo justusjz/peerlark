@@ -20,7 +20,7 @@ server's URL, and where devices reach the lighthouse):
 
 ```
 mkdir weft && cd weft
-curl -O https://weft.nefario.dev/compose/compose.yaml
+curl -O https://peerlark.dev/compose/compose.yaml
 sed -i 's/weft.example.com/weft.your-domain.org/' compose.yaml
 ```
 

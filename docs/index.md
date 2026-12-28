@@ -27,7 +27,7 @@ runs its lighthouse, and has a web interface where you invite devices. Each devi
 an invite and renews its certificate by itself. On a machine with a domain name:
 
 ```
-curl -O https://weft.nefario.dev/compose/compose.yaml
+curl -O https://peerlark.dev/compose/compose.yaml
 sed -i 's/weft.example.com/weft.your-domain.org/' compose.yaml
 (umask 077; head -c 32 /dev/urandom | base64 > server.secret)
 docker compose up -d
