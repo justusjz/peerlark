@@ -1,5 +1,6 @@
 import { For, Show, createResource, createSignal } from "solid-js";
 import { get, post } from "./api";
+import { suggestedZone } from "./hostnames";
 
 interface Suggestion {
   networks: string[];
@@ -8,11 +9,14 @@ interface Suggestion {
 }
 
 // Setting the network up: its CA (made on the server, whose key never
-// leaves it), the server's URL as devices reach it, and the networks
-// devices get their addresses from.
+// leaves it), the server's URL as devices reach it, the networks devices
+// get their addresses from, and the zone of their names.
 export default function Setup(props: { done: () => void }) {
   const [suggestion] = createResource(() => get<Suggestion>("setup"));
   const [name, setName] = createSignal("");
+  // the zone, once edited; until then it follows the name
+  const [editedZone, setEditedZone] = createSignal<string | null>(null);
+  const zone = () => editedZone() ?? suggestedZone(name());
   const [url, setUrl] = createSignal(location.origin);
   const [skipped, setSkipped] = createSignal<Record<number, boolean>>({});
   const [edited, setEdited] = createSignal<Record<number, string>>({});
@@ -30,7 +34,12 @@ export default function Setup(props: { done: () => void }) {
     setBusy(true);
     try {
       const fixed = suggestion()?.url;
-      await post("setup", { name: name(), url: fixed ?? url(), networks: networks() });
+      await post("setup", {
+        name: name(),
+        url: fixed ?? url(),
+        networks: networks(),
+        zone: zone(),
+      });
       props.done();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -106,6 +115,21 @@ export default function Setup(props: { done: () => void }) {
             can't be changed later.
           </small>
         </fieldset>
+        <label>
+          <span>Zone</span>
+          <input
+            required
+            class="mono"
+            value={zone()}
+            onInput={(e) => setEditedZone(e.currentTarget.value)}
+          />
+          <small>
+            What the devices' names end in: the device laptop is{" "}
+            <span class="mono">laptop.{zone() || "…"}</span>. Give each network another one: a
+            device can only use a zone in one of its networks. <code>.internal</code> is reserved
+            for private networks.
+          </small>
+        </label>
         <Show when={error()}>
           <p class="error">{error()}</p>
         </Show>

@@ -210,7 +210,10 @@ impl Default for ServerDns {
     }
 }
 
-fn default_zone() -> String {
+/// Without a zone in the settings or the setup. The web interface suggests
+/// one with the network's name instead, so that a device in several
+/// networks can tell their names apart.
+pub fn default_zone() -> String {
     "internal".into()
 }
 fn is_default_zone(zone: &str) -> bool {
@@ -440,11 +443,13 @@ pub fn suggested_networks() -> Vec<String> {
 }
 
 /// A new network: a new CA called `name` (its key made here), and settings
-/// with `url` and `networks` and the defaults otherwise, checked.
+/// with `url`, `networks`, the devices' names in `zone` (empty: none), and
+/// the defaults otherwise, checked.
 pub fn new_network(
     name: &str,
     url: &str,
     networks: Vec<String>,
+    zone: String,
 ) -> io::Result<(NetworkSettings, TrustAnchor, SigningKey)> {
     let name = name.trim();
     if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
@@ -466,7 +471,10 @@ pub fn new_network(
         relays: Vec::new(),
         extra_cas: Vec::new(),
         oidc: None,
-        dns: ServerDns::default(),
+        dns: ServerDns {
+            zone,
+            forward: Vec::new(),
+        },
         hosts: BTreeMap::new(),
         blocked: Vec::new(),
     };

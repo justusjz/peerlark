@@ -47,8 +47,9 @@ peerlark-server login --name alice
 ```
 
 Until the network is set up, the server answers only its web interface, where the first page
-asks for the network's name (the CA's), the server's URL (as devices reach it) and the address
-ranges (random private ones suggested: a unique local IPv6 /64 and an IPv4 /24 in 10.0.0.0/8).
+asks for the network's name (the CA's), the server's URL (as devices reach it), the address
+ranges (random private ones suggested: a unique local IPv6 /64 and an IPv4 /24 in 10.0.0.0/8) and
+the zone of the devices' names (one with the network's name suggested, see "Names").
 The server makes the CA then (`mldsa65-p384`, as `peerlark ca` by default), and starts serving the
 network; other replicas waiting on the same database follow within seconds. The other settings
 get their defaults.
@@ -145,7 +146,7 @@ upgrades so, with no change on the devices.
 | `[[routes]]` | none | Networks behind the server's own lighthouse or a machine, for the devices: `prefix` (e.g. `"192.168.100.0/24"`), `groups` (the groups whose devices get it; none: every device) and `gateway` (the machine's device ID, or a list of up to 8, the preferred ones first; none: the lighthouse), at most 32, see "Routes" below |
 | `[[segments]]` | none | Segments devices can be put into: `name` and `forward`, the multicast and broadcast destinations it carries, as in a node's `[segments.<name>]`; at most 16 per segment, see "Segments" below |
 | `[[dns.forward]]` | none | Split DNS for the devices: zones with servers of their own, as in a node's `[[dns.forward]]` (`zones`, `servers`, `fallback`), with its limits; devices turn their resolver on for those their users accept (see "Split DNS" in [enrollment.md](enrollment.md)) |
-| `zone` in `[dns]` | `"internal"` | The DNS zone of the devices' names, see "Names" below; `""` turns names off |
+| `zone` in `[dns]` | `"internal"` | The DNS zone of the devices' names, better one with the network's name (`"home.internal"`), see "Names" below; `""` turns names off |
 | `[oidc]` | none | Signing in with an identity provider, see below |
 
 Durations are numbers with `s`, `m`, `h` or `d`, e.g. `90d` or `1h30m`.
@@ -463,10 +464,13 @@ rule (see "Machines").
 
 ## Names
 
-Devices can reach each other by name: with `--lighthouse`, the device `laptop` is
-`laptop.internal`. This is on by default, also for networks from before it existed. The web
-interface's Names page sets another zone, or turns names off (`zone` in `[dns]` of an imported
-configuration is the first one).
+Devices can reach each other by name: with `--lighthouse`, the device `laptop` of the network
+"Home" is `laptop.home.internal`. The zone, `home.internal`, is chosen when the network is set up;
+the web interface suggests one with the network's name, so that a device in several networks can
+tell their names apart. Networks set up before it did, and imported configurations without a
+`zone` in `[dns]`, have the zone `internal`. The web interface's Names page sets another zone, or
+turns names off. A new zone replaces the old one: the names in the old one stop working as devices
+get the new one, and each device's user has to accept it.
 
 The names are in the certificates (`hostnames`, see "Names for Nodes" in
 [configuration.md](configuration.md)), and the server's own lighthouses answer for the devices

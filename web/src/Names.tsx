@@ -89,9 +89,10 @@ export default function NamesPage() {
                 />
                 <small>
                   What the names end in: the device laptop is{" "}
-                  <span class="mono">laptop.{zone() || "…"}</span>. The default,{" "}
-                  <code>internal</code>, is reserved for private networks. Avoid{" "}
-                  <code>local</code>, which phones look up in their local network instead.
+                  <span class="mono">laptop.{zone() || "…"}</span>. Names in{" "}
+                  <code>internal</code> are reserved for private networks. Put the network's name
+                  in the zone, like <code>home.internal</code>, so that a device in several networks
+                  can tell their names apart. Avoid <code>local</code>, which phones look up in their local network instead.
                 </small>
               </label>
               <Show when={error()}>

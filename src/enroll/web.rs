@@ -746,12 +746,18 @@ fn api(db: &mut impl Db, site: &Site, request: &Request, path: &str, now: u64) -
                 #[serde(default)]
                 url: String,
                 networks: Vec<String>,
+                /// Of the devices' names; empty: none.
+                zone: Option<String>,
             }
             let Ok(setup) = serde_json::from_slice::<Setup>(&request.body) else {
                 return Ok(api_error(400, "malformed request"));
             };
             let url = site.url.unwrap_or(&setup.url);
-            let (network, ca, key) = match settings::new_network(&setup.name, url, setup.networks) {
+            let zone = setup
+                .zone
+                .map_or_else(settings::default_zone, |z| typed_zone(&z));
+            let new = settings::new_network(&setup.name, url, setup.networks, zone);
+            let (network, ca, key) = match new {
                 Ok(new) => new,
                 Err(e) => return Ok(api_error(400, &e.to_string())),
             };
@@ -773,12 +779,14 @@ fn api(db: &mut impl Db, site: &Site, request: &Request, path: &str, now: u64) -
             db.note(
                 now,
                 format!(
-                    "{} set the network up: CA {:?} (fingerprint {}), URL {}, networks {}",
+                    "{} set the network up: CA {:?} (fingerprint {}), URL {}, networks {}, \
+                     names in {:?}",
                     session.name,
                     ca.name.as_deref().unwrap_or_default(),
                     crate::enroll::message::hex(&ca.public_key.fingerprint()),
                     network.url,
-                    network.networks.join(", ")
+                    network.networks.join(", "),
+                    network.dns.zone
                 ),
             )?;
             json(200, &serde_json::json!({}))
@@ -1222,6 +1230,11 @@ fn names(db: &mut impl Db) -> Result<Response> {
     Ok(json(200, &serde_json::json!({ "zone": zone })))
 }
 
+/// A zone as someone typed it, as the settings have it.
+fn typed_zone(text: &str) -> String {
+    text.trim().trim_matches('.').to_ascii_lowercase()
+}
+
 /// Set the zone of the devices' names; null turns names off.
 fn set_names(
     db: &mut impl Db,
@@ -1240,7 +1253,7 @@ fn set_names(
     let zone = match new.zone {
         None => String::new(),
         Some(zone) => {
-            let zone = zone.trim().trim_matches('.').to_ascii_lowercase();
+            let zone = typed_zone(&zone);
             if zone.is_empty() {
                 return Ok(api_error(400, "the zone is missing"));
             }
@@ -1738,9 +1751,15 @@ mod tests {
         // nothing to manage yet
         assert_eq!(get(&mut store, "devices").status, 409);
         let setup = |name: &str, url: &str| {
-            serde_json::json!({ "name": name, "url": url, "networks": networks }).to_string()
+            let zone = " Net.Internal. ";
+            serde_json::json!({ "name": name, "url": url, "networks": networks, "zone": zone })
+                .to_string()
         };
-        // checked: an http URL that isn't loopback
+        // checked: a zone that isn't one
+        let bad = setup("net", URL).replace("Net.Internal", "my net");
+        let bad = api_post("setup", &bad, &cookie, &csrf);
+        assert_eq!(handle(&mut store, &site, &bad, 1001).status, 400);
+        // and an http URL that isn't loopback
         let bad = handle(
             &mut store,
             &site,
@@ -1773,6 +1792,7 @@ mod tests {
         let (settings, ca, _) = settings::load(&tx).unwrap().unwrap();
         assert_eq!(settings.url, URL);
         assert_eq!(ca.name.as_deref(), Some("net"));
+        assert_eq!(settings.dns.zone, "net.internal");
     }
 
     #[test]
