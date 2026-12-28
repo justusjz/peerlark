@@ -783,7 +783,7 @@ pub fn main() -> io::Result<()> {
             stop_with_stdin,
         } => {
             let config = match (config, network) {
-                (Some(path), _) => path,
+                (Some(path), _) => crate::node::networks::named(path),
                 (None, Some(name)) => crate::node::networks::config(&name)?,
                 (None, None) => unreachable!("clap requires one"),
             };

@@ -17,7 +17,7 @@ revision, and expect changes when you move the pin:
 
 ```toml
 [dependencies]
-weft-enroll = { git = "https://github.com/justusjz/weft", rev = "<commit>" }
+weft-enroll = { git = "https://github.com/justusjz/peerlark", rev = "<commit>" }
 ```
 
 ## A server

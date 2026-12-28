@@ -82,8 +82,8 @@
     <string name="copy_link">Copy the link</string>
     <string name="copy">Copy</string>
     <string name="crash_title">Peerlark crashed</string>
-    <string name="crash_app">A bug in Peerlark ended the app. Please report it at github.com/justusjz/weft/issues, with this message (it may contain addresses or names from your network):</string>
-    <string name="crash_vpn">A bug in Peerlark ended the VPN. Please report it at github.com/justusjz/weft/issues, with this message (it may contain addresses or names from your network):</string>
+    <string name="crash_app">A bug in Peerlark ended the app. Please report it at github.com/justusjz/peerlark/issues, with this message (it may contain addresses or names from your network):</string>
+    <string name="crash_vpn">A bug in Peerlark ended the VPN. Please report it at github.com/justusjz/peerlark/issues, with this message (it may contain addresses or names from your network):</string>
     <string name="offers">Routes, names and segments</string>
     <string name="offers_intro">Networks to reach through Peerlark, e.g. a home network, and names the network has DNS servers of its own for, e.g. of its devices; and segments, in which apps like LocalSend find each other. Peerlark only uses those you accept.</string>
     <string name="offers_none">This network offers no routes, names or segments.</string>

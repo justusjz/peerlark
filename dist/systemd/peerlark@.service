@@ -29,7 +29,7 @@
 # when the two drift apart.
 [Unit]
 Description=Peerlark overlay network (%i)
-Documentation=https://github.com/justusjz/weft
+Documentation=https://github.com/justusjz/peerlark
 After=network-online.target nss-lookup.target
 Wants=network-online.target
 # one of them (`peerlark run` refuses a network that has two)

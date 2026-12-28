@@ -17,7 +17,7 @@ description: |-
   Desktop app for the Peerlark overlay network
   A window and an icon in the panel to join networks, connect and
   disconnect them.
-homepage: https://github.com/justusjz/weft
+homepage: https://github.com/justusjz/peerlark
 license: Apache-2.0
 
 contents:

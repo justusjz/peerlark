@@ -12,7 +12,7 @@ images, directories, systemd units and this website. The old commands keep worki
 
 **Peerlark is young.** It's before 1.0, and it hasn't had an independent security review yet. It's
 robust in most areas already, though: the handshake is proven secure in a symbolic
-[Tamarin model](https://github.com/justusjz/weft/blob/main/verification/weft.spthy) (secrecy of
+[Tamarin model](https://github.com/justusjz/peerlark/blob/main/verification/weft.spthy) (secrecy of
 the keys, agreement between both sides, no downgrades), the code that handles what peers send is
 fuzzed, it has been through several security reviews of our own, and it runs in production in a
 few places. The protocol is [documented in full](wire-format.md), so you can judge for yourself
@@ -31,7 +31,7 @@ curl -O https://weft.nefario.dev/compose/compose.yaml
 sed -i 's/weft.example.com/weft.your-domain.org/' compose.yaml
 (umask 077; head -c 32 /dev/urandom | base64 > server.secret)
 docker compose up -d
-docker compose logs weft     # a link to the web interface, to set the network up
+docker compose logs peerlark  # a link to the web interface, to set the network up
 ```
 
 The [quick start](quick-start.md) has the details, and how devices join.
@@ -150,7 +150,7 @@ themselves before deciding.
 - [Quick start](quick-start.md): a network with the enrollment server, in Docker.
 - [Enrollment server](enrollment-server.md): its options, the web interface, OIDC, and running
   more than one replica.
-- The [README](https://github.com/justusjz/weft#readme): downloading or building Peerlark, and
+- The [README](https://github.com/justusjz/peerlark#readme): downloading or building Peerlark, and
   setting a network up by hand, without the enrollment server: create a CA, generate keys, sign
   certificates and run nodes.
 - [Configuration](configuration.md): every setting, the firewall, lighthouses, relays,

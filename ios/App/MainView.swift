@@ -194,7 +194,7 @@ private struct CrashAlert: ViewModifier {
         } message: { crash in
             Text("""
                 A bug in Peerlark ended the \(crash.tunnel ? "VPN" : "app"). Please report it at \
-                github.com/justusjz/weft/issues, with this message (it may contain addresses or names from \
+                github.com/justusjz/peerlark/issues, with this message (it may contain addresses or names from \
                 your network):
 
                 \(crash.text)

@@ -3,7 +3,7 @@
 # (see release.yml), into one multi-architecture index, push that by digest
 # too, and print its digest:
 #
-#   image-index.sh IMAGE DIGEST...    e.g. ghcr.io/justusjz/weft sha256:...
+#   image-index.sh IMAGE DIGEST...    e.g. ghcr.io/justusjz/peerlark sha256:...
 #
 # Each build is an index itself (buildx pushes the image together with its
 # attestation manifest that way), so the new index lists all of their

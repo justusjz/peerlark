@@ -6,12 +6,12 @@
 # .SRCINFO). 0.3.3 and older need the package() of their own tag's file.
 
 pkgname=peerlark
-_name=weft
+_name=peerlark
 pkgver=0.3.3
 pkgrel=1
 pkgdesc='Post-quantum overlay network: a mesh VPN with certificates, relays and a firewall (formerly Weft)'
 arch=('x86_64' 'aarch64')
-url='https://github.com/justusjz/weft'
+url='https://github.com/justusjz/peerlark'
 license=('Apache-2.0')
 depends=('glibc' 'libgcc')
 makedepends=('cargo')

@@ -34,10 +34,10 @@ docker compose up -d
 Keep `server.secret` with the backups, but apart from the database: without it, the database
 is of no use (see "State and Audit Log" in [enrollment-server.md](enrollment-server.md)).
 
-[compose.yaml](compose/compose.yaml) runs two containers: `weft` (the enrollment server with the
+[compose.yaml](compose/compose.yaml) runs two containers: `peerlark` (the enrollment server with the
 lighthouse, with no capabilities but `NET_ADMIN` and `IPC_LOCK` for the lighthouse's TUN device and
 its locked memory, and `DAC_READ_SEARCH` to read `server.secret` whoever made it; its state in the
-volume `weft-state`) and `caddy` (its certificates in `caddy-data`). The server's
+volume `peerlark-state`) and `caddy` (its certificates in `caddy-data`). The server's
 options are environment variables in the file; [enrollment-server.md](enrollment-server.md) has
 all of them.
 
@@ -51,26 +51,26 @@ other directly, only through the relay. `peerlark status` on a device shows what
 
 ### Into an Existing Compose File
 
-With other services in a compose file of your own, copy the `weft` service, the secret
-`server.secret` and the volume `weft-state` over, all of it: the lighthouse doesn't start
+With other services in a compose file of your own, copy the `peerlark` service, the secret
+`server.secret` and the volume `peerlark-state` over, all of it: the lighthouse doesn't start
 without `cap_add` (`NET_ADMIN`, `IPC_LOCK`) and `devices` (`/dev/net/tun`), and its port
 (`4242/udp`) must be published. Then:
 
 - An existing reverse proxy takes Caddy's place: it forwards HTTPS for your domain to
-  `weft:8080`, and sets `X-Forwarded-For` (`PEERLARK_SERVER_FORWARDED`). Don't publish port 8080.
+  `peerlark:8080`, and sets `X-Forwarded-For` (`PEERLARK_SERVER_FORWARDED`). Don't publish port 8080.
 - The network that carries the lighthouse's UDP port needs IPv6 (see above). If the container is
   in more than one network, that's the one Docker routes it through by default: with Docker 28
   or later, give it the highest `gw_priority`, e.g.
 
   ```yaml
   services:
-    weft:
+    peerlark:
       networks:
-        weft:
+        peerlark:
           gw_priority: 1
         proxy: {}
   networks:
-    weft:
+    peerlark:
       enable_ipv6: true
     proxy:            # e.g. your reverse proxy's network
       external: true
@@ -81,14 +81,14 @@ without `cap_add` (`NET_ADMIN`, `IPC_LOCK`) and `devices` (`/dev/net/tun`), and 
 Until the network is set up, the server logs a one-time link to its web interface:
 
 ```
-docker compose logs weft
+docker compose logs peerlark
 ```
 
 Open the link (`https://weft.your-domain.org/admin/login#...`) within 15 minutes, and press
 "Sign in". If it ran out, make another one, with your name for the audit log:
 
 ```
-docker compose exec weft /peerlark-server login --name alice
+docker compose exec peerlark /peerlark-server login --name alice
 ```
 
 The first page asks for:
@@ -106,7 +106,7 @@ rules, e.g. `admins`), and how long the invite is valid. Give the invite to whoe
 up; it's valid once.
 
 On a Linux, macOS, Windows or FreeBSD device, install Peerlark (see the
-[releases](https://github.com/justusjz/weft/releases)), and enroll, as root:
+[releases](https://github.com/justusjz/peerlark/releases)), and enroll, as root:
 
 ```
 peerlark enroll
@@ -143,8 +143,12 @@ shows the audit log.
 docker compose pull && docker compose up -d
 ```
 
-The compose file names a minor version (`ghcr.io/justusjz/weft-server:0.3`): it gets its fixes, not the
+The compose file names a minor version (`ghcr.io/justusjz/peerlark-server:0.3`): it gets its fixes, not the
 next breaking release. For that, read the release notes first, then change the tag.
 
 A compose file from before Weft was renamed to Peerlark keeps working as it is, with its
-`WEFT_SERVER_...` variables and its volume at `/var/lib/weft-server`.
+`WEFT_SERVER_...` variables, its volume at `/var/lib/weft-server`, and the image
+`ghcr.io/justusjz/weft-server`, which gets new versions until the next breaking release. Rather
+than taking today's file instead, change yours: today's has another volume (`peerlark-state`,
+which was `weft-state`), and the server would start without its database. To move on, change
+the image to `ghcr.io/justusjz/peerlark-server`; the rest can stay.

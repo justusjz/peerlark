@@ -1,22 +1,23 @@
-# Two images from one build: the Weft client (the last stage, the default)
+# Two images from one build: the Peerlark client (the last stage, the default)
 # and the enrollment server (--target server). Each is a static binary in an
 # otherwise empty image.
 #
 # The client:
 #
 #   docker run --cap-add NET_ADMIN --cap-add IPC_LOCK --device /dev/net/tun \
-#     -v /etc/weft:/etc/weft:ro -p 4242:4242/udp ghcr.io/justusjz/weft
+#     -v /etc/peerlark:/etc/peerlark:ro -p 4242:4242/udp ghcr.io/justusjz/peerlark
 #
 # The configuration and the files it refers to (key, certificate, CAs) are
-# expected in /etc/weft; an enrolled node's state directory (/var/lib/weft
-# by default) needs a writable mount of its own. Inside a container, publish the same port that Weft
-# listens on, or better, use the host's network (--network host): with a
+# expected in /etc/peerlark (or /etc/weft, as before the rename); an
+# enrolled node's state directory (/var/lib/peerlark by default) needs a
+# writable mount of its own. Inside a container, publish the same port that
+# Peerlark listens on, or better, use the host's network (--network host): with a
 # different published port, outgoing packets may leave from a different
 # port than the one peers send to.
 #
-# The enrollment server, ghcr.io/justusjz/weft-server: weft-server, built
+# The enrollment server, ghcr.io/justusjz/peerlark-server: peerlark-server, built
 # with the feature `server` (its web interface, its SQLite store, and a
-# Weft node for its lighthouse); see docs/compose/compose.yaml and
+# node for its lighthouse); see docs/compose/compose.yaml and
 # docs/quick-start.md. Its state directory, /var/lib/peerlark-server, is only
 # root's (mode 0700), and so is a new named volume mounted there.
 # /var/lib/weft-server, its name before the rename, must not be in the image:
@@ -66,4 +67,4 @@ FROM scratch AS client
 COPY --from=build /rootfs-client/ /
 COPY --from=build /peerlark /peerlark
 ENTRYPOINT ["/peerlark"]
-CMD ["run", "--config", "/etc/weft/config.toml"]
+CMD ["run", "--config", "/etc/peerlark/config.toml"]

@@ -58,7 +58,8 @@ function SignedOut(props: { done: () => void }) {
       <p>
         Or run <code>peerlark-server login --name &lt;your name&gt;</code> on the server, and open the
         link it prints. In Docker:{" "}
-        <code>docker compose exec weft /peerlark-server login --name &lt;your name&gt;</code>
+        <code>docker compose exec peerlark /peerlark-server login --name &lt;your name&gt;</code> (<code>weft</code>
+        instead of <code>peerlark</code>, if the compose file still calls the service that).
       </p>
     </main>
   );

@@ -702,9 +702,9 @@ struct Waiting<'a> {
 
 /// The page everything but the web interface shows before the setup.
 const NOT_SET_UP: &str = "<p>This server's network isn't set up yet. The server's log has a \
-    link that sets it up (in Docker: <code>docker compose logs weft</code>). To make another \
+    link that sets it up (in Docker: <code>docker compose logs peerlark</code>). To make another \
     one, run <code>peerlark-server login --name &lt;you&gt;</code> on the server (in Docker: \
-    <code>docker compose exec weft /peerlark-server login --name &lt;you&gt;</code>).</p>";
+    <code>docker compose exec peerlark /peerlark-server login --name &lt;you&gt;</code>).</p>";
 
 /// How often a server that waits for the setup looks whether another
 /// replica did it.
@@ -978,7 +978,7 @@ const JOIN: &str = "<div id=\"invite-box\"><p>An invite to the Peerlark network 
     <p><a id=\"open\" href=\"#\" style=\"display:inline-block;padding:.6em 1.2em;\
     background:#2a5db0;color:#fff;border-radius:.4em;text-decoration:none\">Open in the Peerlark \
     app</a></p><h2>No app yet?</h2><p>On Android, install the Peerlark app (from \
-    <a href=\"https://github.com/justusjz/weft/releases/latest\">its releases</a>), and open \
+    <a href=\"https://github.com/justusjz/peerlark/releases/latest\">its releases</a>), and open \
     the invite again. On Linux, macOS, Windows or FreeBSD, install Peerlark, run \
     <code>peerlark enroll</code> as root, and paste the invite:</p>\
     <textarea id=\"invite\" readonly rows=\"4\" style=\"width:100%;font-family:ui-monospace,\

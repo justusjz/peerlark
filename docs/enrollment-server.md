@@ -8,7 +8,7 @@ can implement the protocol in their own server instead.
 
 It's a binary of its own, apart from `peerlark`, so that devices don't carry the server, its web
 interface and its database. Releases publish it only as an image, for Linux on x86-64 and arm64:
-`ghcr.io/justusjz/weft-server` (`/peerlark-server` in it; see the
+`ghcr.io/justusjz/peerlark-server` (`/peerlark-server` in it; see the
 [quick start](quick-start.md)). To build it yourself, with Node.js 20.19 or later and npm for the
 web interface (see "Building" in the [README](../README.md)):
 
@@ -254,7 +254,7 @@ after `#`, which browsers don't send, so it shows up in no proxy's log; the app 
 server (`/admin/api/login`) when the button is pressed, so a chat app's link preview doesn't use
 it up. The name is for
 the audit log, which records each link, sign-in and sign-out. With the quick start's compose
-file, `docker compose exec weft /peerlark-server login --name alice`.
+file, `docker compose exec peerlark /peerlark-server login --name alice`.
 
 A sign-in starts a session: a cookie (`HttpOnly`, `SameSite=Strict`, and with an `https` URL
 `Secure`, named `__Host-weft-admin`; before the server has a URL, with TLS or `--forwarded`),

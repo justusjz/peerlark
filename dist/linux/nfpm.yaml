@@ -22,7 +22,7 @@ maintainer: Justus Zorn <84742176+justusjz@users.noreply.github.com>
 description: |-
   Post-quantum overlay network
   A mesh VPN with certificates, relays and a firewall.
-homepage: https://github.com/justusjz/weft
+homepage: https://github.com/justusjz/peerlark
 license: Apache-2.0
 
 contents:

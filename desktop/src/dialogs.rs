@@ -789,8 +789,8 @@ fn about(ui: &mut Ui, networks: Option<&Networks>, actions: &mut Vec<Action>) {
         }
     }
     ui.hyperlink_to(
-        "github.com/justusjz/weft",
-        "https://github.com/justusjz/weft",
+        "github.com/justusjz/peerlark",
+        "https://github.com/justusjz/peerlark",
     );
     buttons(ui, |ui| close(ui, "Close", actions));
 }

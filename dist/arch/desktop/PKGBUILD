@@ -6,12 +6,12 @@
 # regenerate .SRCINFO there (makepkg --printsrcinfo > .SRCINFO). Not for
 # 0.3.3 and older.
 pkgname=peerlark-desktop
-_name=weft
+_name=peerlark
 pkgver=0.3.3
 pkgrel=1
 pkgdesc='Desktop app for the Peerlark (formerly Weft) overlay network: a window and an icon in the panel'
 arch=('x86_64' 'aarch64')
-url='https://github.com/justusjz/weft'
+url='https://github.com/justusjz/peerlark'
 license=('Apache-2.0' 'OFL-1.1')
 # most of them are opened when the window starts, with X11 or with Wayland
 depends=("peerlark>=$pkgver" 'glibc' 'libgcc' 'hicolor-icon-theme' 'libglvnd' 'libx11'

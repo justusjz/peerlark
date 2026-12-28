@@ -6,12 +6,12 @@
 # --printsrcinfo > .SRCINFO). Not for 0.3.3 and older.
 
 pkgname=peerlark-server
-_name=weft
+_name=peerlark
 pkgver=0.3.3
 pkgrel=1
 pkgdesc='Enrollment server for the Peerlark (formerly Weft) overlay network, with a web interface and a lighthouse'
 arch=('x86_64' 'aarch64')
-url='https://github.com/justusjz/weft'
+url='https://github.com/justusjz/peerlark'
 license=('Apache-2.0')
 depends=('glibc' 'libgcc')
 makedepends=('cargo' 'nodejs' 'npm')

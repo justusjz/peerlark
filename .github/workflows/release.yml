@@ -43,12 +43,12 @@
 #   peerlark-server-1.2.3-image.txt        the enrollment server's image (only
 #                                           an image: Linux, amd64 and arm64)
 #
-#   by="--repo <owner>/weft --signer-workflow <owner>/weft/.github/workflows/release.yml --source-ref refs/tags/v<version>"
+#   by="--repo <owner>/peerlark --signer-workflow <owner>/peerlark/.github/workflows/release.yml --source-ref refs/tags/v<version>"
 #   gh attestation verify SHA512SUMS $by
 #   sha512sum -c --ignore-missing SHA512SUMS
 #   gh attestation verify peerlark-<version>-x86_64-linux-musl.tar.gz $by
-#   gh attestation verify oci://ghcr.io/<owner>/weft:<version> $by
-#   gh attestation verify oci://ghcr.io/<owner>/weft-server:<version> $by
+#   gh attestation verify oci://ghcr.io/<owner>/peerlark:<version> $by
+#   gh attestation verify oci://ghcr.io/<owner>/peerlark-server:<version> $by
 #
 # Every file (SHA512SUMS too) and the image get a build provenance (SLSA),
 # and the SBOMs an attestation of their own, signed through Sigstore with
@@ -142,8 +142,8 @@ jobs:
           case "$TAG" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes "" $prerelease
 
-  # The images, the client's (ghcr.io/<owner>/weft, the Dockerfile's stage
-  # client) and the enrollment server's (ghcr.io/<owner>/weft-server, stage
+  # The images, the client's (ghcr.io/<owner>/peerlark, the Dockerfile's stage
+  # client) and the enrollment server's (ghcr.io/<owner>/peerlark-server, stage
   # server), for each architecture on a runner of its own (natively, not
   # emulated), pushed by their digest only: the image-index job merges each
   # into one multi-architecture image, and publishing the release gives

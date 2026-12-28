@@ -4,7 +4,7 @@
 # nothing should run that isn't.
 [Unit]
 Description=Peerlark's service for the desktop app
-Documentation=https://github.com/justusjz/weft
+Documentation=https://github.com/justusjz/peerlark
 After=dbus.service polkit.service
 
 [Service]

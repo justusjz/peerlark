@@ -8,26 +8,26 @@
 # find each other through the lighthouse in the server's container (which
 # runs only with its sandbox).
 #
-#   podman build --target server -t localhost/weft-server:compose-test .
-#   podman build --target client -t localhost/weft:compose-test .
+#   podman build --target server -t localhost/peerlark-server:compose-test .
+#   podman build --target client -t localhost/peerlark:compose-test .
 #   scripts/compose-test.sh
 #
-# With OLD=1, with the variables and the volume's path that the file had
+# With OLD=1, with the names, variables and volume's path that the file had
 # before the rename to Peerlark.
 #
 # Leaves nothing behind (compose down -v), unless KEEP=1.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-IMAGE=${IMAGE:-localhost/weft-server:compose-test}
-CLIENT_IMAGE=${CLIENT_IMAGE:-localhost/weft:compose-test}
+IMAGE=${IMAGE:-localhost/peerlark-server:compose-test}
+CLIENT_IMAGE=${CLIENT_IMAGE:-localhost/peerlark:compose-test}
 WORK=$(mktemp -d /tmp/weft-compose.XXXXXX)
-PROJECT=weft-compose-test
+PROJECT=weft-compose-test SERVER=peerlark
 cd "$WORK"
 
 fail() {
   echo "FAILED: $*"
-  podman compose -p $PROJECT logs weft 2>/dev/null | tail -40
+  podman compose -p $PROJECT logs $SERVER 2>/dev/null | tail -40
   exit 1
 }
 compose() { podman compose -p $PROJECT "$@" 2>/dev/null; }
@@ -41,29 +41,31 @@ trap cleanup EXIT
 ENV=PEERLARK OLD_NAMES=
 if [ "${OLD:-}" = 1 ]; then
   ENV=WEFT
-  OLD_NAMES='s|PEERLARK_SERVER_|WEFT_SERVER_|; s|/var/lib/peerlark-server|/var/lib/weft-server|'
+  SERVER=weft
+  OLD_NAMES='s|PEERLARK_SERVER_|WEFT_SERVER_|; s|/var/lib/peerlark-server|/var/lib/weft-server|
+    s|^  peerlark:|  weft:|; s|peerlark:8080|weft:8080|; s|peerlark-state|weft-state|'
 fi
 
 # the file as users get it, with the test's domain, image and ports; the
 # devices reach the lighthouse inside the compose network
-sed -e "s|weft.example.com:4242|weft:4242|" \
+sed -e "s|weft.example.com:4242|$SERVER:4242|" \
   -e "s|https://weft.example.com|https://weft.test:8443|" \
   -e "s|\"weft.example.com\"|\"weft.test:8443\", \"--internal-certs\"|" \
-  -e "s|ghcr.io/justusjz/weft-server:.*|$IMAGE|" \
+  -e "s|ghcr.io/justusjz/peerlark-server:.*|$IMAGE|" \
   -e '/"80:80"/d; s|"443:443"|"8443:8443"|; /"443:443\/udp"/d' \
   -e "$OLD_NAMES" "$ROOT/docs/compose/compose.yaml" > compose.yaml
 grep -q 8443 compose.yaml && ! grep -v "^ *#" compose.yaml | grep -q example.com || fail "the compose file changed shape"
 
-podman build -q -t localhost/weft:compose-device -f - . >/dev/null <<EOF
-FROM $CLIENT_IMAGE AS weft
+podman build -q -t localhost/peerlark:compose-device -f - . >/dev/null <<EOF
+FROM $CLIENT_IMAGE AS peerlark
 FROM docker.io/library/busybox
-COPY --from=weft /weft /weft
+COPY --from=peerlark /peerlark /peerlark
 EOF
 # rootless, CAP_IPC_LOCK doesn't lift the memlock limit (only in the
 # host's user namespace), so the lighthouse can't lock its memory here
 cat > compose.override.yaml <<EOF
 services:
-  weft:
+  $SERVER:
     environment:
       ${ENV}_SERVER_LIGHTHOUSE_LOCK_MEMORY: "false"
   caddy:
@@ -72,7 +74,7 @@ services:
         aliases: [weft.test]
 $(for d in a b; do cat <<DEV
   $d:
-    image: localhost/weft:compose-device
+    image: localhost/peerlark:compose-device
     command: ["sleep", "100000"]
     cap_add: [NET_ADMIN, IPC_LOCK, NET_RAW]
     devices: [/dev/net/tun]
@@ -91,15 +93,15 @@ compose up -d >/dev/null || fail "compose up"
 # first, with Argon2), as in the quick start
 for i in $(seq 1 100); do
   # without the colours of compose's logs
-  LINK=$(compose logs weft 2>&1 | sed 's/\x1b\[[0-9;]*m//g' |
+  LINK=$(compose logs $SERVER 2>&1 | sed 's/\x1b\[[0-9;]*m//g' |
     sed -n 's/.*isn.t set up yet.* link=\([^ ]*\).*/\1/p' | tail -1)
   [ -n "$LINK" ] && break
   sleep 0.3
 done
 case ${LINK:-} in https://weft.test:8443/admin/login#?*) ;; *) fail "no sign-in link: ${LINK:-}" ;; esac
 # and one made on demand
-compose exec -T weft /weft-server login --name compose-admin | grep -q "^https://weft.test:8443/admin/login#" ||
-  fail "weft-server login"
+compose exec -T $SERVER /peerlark-server login --name compose-admin | grep -q "^https://weft.test:8443/admin/login#" ||
+  fail "peerlark-server login"
 
 # Caddy's CA, once it made its certificate
 for i in $(seq 1 100); do
@@ -128,29 +130,29 @@ post() {
 [ "$(post setup "{\"name\": \"compose test\", \"networks\": [\"fd00::/64\"]}")" = "{}" ] ||
   fail "the setup"
 for i in $(seq 1 100); do
-  compose logs weft 2>&1 | grep -q "serving its network" && break
+  compose logs $SERVER 2>&1 | grep -q "serving its network" && break
   sleep 0.2
 done
-compose logs weft 2>&1 | grep -q "serving its network" || fail "the server doesn't serve the network"
+compose logs $SERVER 2>&1 | grep -q "serving its network" || fail "the server doesn't serve the network"
 # the client's address, from Caddy's X-Forwarded-For, not Caddy's own
-compose exec -T weft /weft-server audit | grep -q "setup signed in" || fail "no audit entry"
+compose exec -T $SERVER /peerlark-server audit | grep -q "setup signed in" || fail "no audit entry"
 
 for d in a b; do
   INVITE=$(post codes "{\"name\": \"dev-$d\", \"valid_for\": 3600}" | sed 's/.*"invite":"\([^"]*\)".*/\1/')
   case $INVITE in weft://*) ;; *) fail "no invite: $INVITE" ;; esac
-  echo "$INVITE" | compose exec -T $d /weft enroll --state /var/lib/weft --yes >/dev/null ||
+  echo "$INVITE" | compose exec -T $d /peerlark enroll --state /var/lib/peerlark --yes >/dev/null ||
     fail "dev-$d didn't enroll"
   compose exec -T $d sh -c 'cat > /dev.toml' <<CONF
 listen = "[::]:4242"
-enrollment = "/var/lib/weft"
+enrollment = "/var/lib/peerlark"
 lock_memory = false
 
 [[inbound]]
 proto = "icmp"
 CONF
-  podman exec -d ${PROJECT}_${d}_1 /weft run --config /dev.toml
+  podman exec -d ${PROJECT}_${d}_1 /peerlark run --config /dev.toml
 done
-compose exec -T weft /weft-server devices
+compose exec -T $SERVER /peerlark-server devices
 
 for i in $(seq 1 30); do
   compose exec -T a ping -6 -c 1 -W 1 fd00::3 >/dev/null 2>&1 && break

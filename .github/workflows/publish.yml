@@ -1,6 +1,6 @@
 # Publishing a release (see release.yml) gives its Docker images (the
-# client's, ghcr.io/<owner>/weft, and the enrollment server's,
-# ghcr.io/<owner>/weft-server; each a multi-architecture index), which the
+# client's, ghcr.io/<owner>/peerlark, and the enrollment server's,
+# ghcr.io/<owner>/peerlark-server; each a multi-architecture index), which the
 # release workflow pushed by digest only, their tags: :1.2.3, :1.2 and
 # :latest, or for a pre-release (v1.3.0-rc1) only its version. A fix for an
 # older version doesn't take the tags of newer ones: :1.2 only moves to the
@@ -8,7 +8,8 @@
 # is the one the release names (peerlark-1.2.3-image.txt,
 # peerlark-server-1.2.3-image.txt), and only if its build provenance says this
 # repository's release workflow built it from the release's tag and commit.
-# Nothing is built here.
+# Nothing is built here. Until the next breaking release, they get the same
+# tags under their names from before the rename (weft and weft-server), too.
 name: Publish
 
 on:
@@ -36,6 +37,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.event.release.tag_name }}
       IMAGE: ghcr.io/${{ github.repository }}${{ matrix.suffix }}
+      OLD_IMAGE: ghcr.io/${{ github.repository_owner }}/weft${{ matrix.suffix }}
       NAME: ${{ matrix.name }}
     steps:
       - id: find
@@ -61,7 +63,8 @@ jobs:
             --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
             --source-ref "refs/tags/$TAG" --source-digest "$GITHUB_SHA"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - env:
+      - id: tag
+        env:
           REF: ${{ steps.find.outputs.ref }}
           PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
@@ -83,7 +86,17 @@ jobs:
             fi
           fi
           echo "tags: $tags"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
           # one source, an index: copied as it is, so the tags name the
           # attested digest
           docker buildx imagetools create $tags "$REF"
           docker buildx imagetools inspect "$IMAGE:$version"
+      # last: the new name has its tags, whatever happens here
+      - if: env.OLD_IMAGE != env.IMAGE
+        env:
+          REF: ${{ steps.find.outputs.ref }}
+          TAGS: ${{ steps.tag.outputs.tags }}
+        run: |
+          set -eu
+          docker buildx imagetools create $(printf '%s' "$TAGS" | sed "s,$IMAGE:,$OLD_IMAGE:,g") "$REF"
+          docker buildx imagetools inspect "$OLD_IMAGE:${TAG#v}"

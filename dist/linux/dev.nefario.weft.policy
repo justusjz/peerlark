@@ -7,7 +7,7 @@
   <!-- the actions have the names from before the rename to Peerlark, for the
        rules of administrators, in /etc/polkit-1/rules.d -->
   <vendor>Peerlark</vendor>
-  <vendor_url>https://github.com/justusjz/weft</vendor_url>
+  <vendor_url>https://github.com/justusjz/peerlark</vendor_url>
   <action id="dev.nefario.weft.use">
     <description>Connect and disconnect Peerlark networks</description>
     <message>Authentication is required to use Peerlark's networks</message>

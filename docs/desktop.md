@@ -16,7 +16,7 @@ The networks are the ones of the command line: `peerlark enroll` and the app see
 
 ## Installing It
 
-**Linux (beta):** each [release](https://github.com/justusjz/weft/releases) has the package
+**Linux (beta):** each [release](https://github.com/justusjz/peerlark/releases) has the package
 `peerlark-desktop` for x86-64, which needs `peerlark` of the same version or a newer one. It runs on
 Ubuntu 22.04, Debian 12, and newer ones, and on Fedora:
 

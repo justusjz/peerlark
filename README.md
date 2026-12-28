@@ -35,7 +35,7 @@ curl -O https://weft.nefario.dev/compose/compose.yaml
 sed -i 's/weft.example.com/weft.your-domain.org/' compose.yaml
 (umask 077; head -c 32 /dev/urandom | base64 > server.secret)
 docker compose up -d
-docker compose logs weft     # a link to the web interface, to set the network up
+docker compose logs peerlark  # a link to the web interface, to set the network up
 ```
 
 Then invite devices in the web interface, and enroll them with `peerlark enroll` (Linux, macOS,
@@ -85,7 +85,7 @@ and protocol in [docs/wire-format.md](docs/wire-format.md).
 
 ## Installing
 
-Each [release](https://github.com/justusjz/weft/releases) has a static Linux binary,
+Each [release](https://github.com/justusjz/peerlark/releases) has a static Linux binary,
 `peerlark-1.2.3-x86_64-linux-musl.tar.gz` (x86-64) and `peerlark-1.2.3-aarch64-linux-musl.tar.gz`
 (arm64), along with the macOS, Windows, FreeBSD and Android builds. Until 0.3.3, their names started
 with `weft`.
@@ -110,13 +110,14 @@ checksum, each file (`SHA512SUMS` too) has a signed build provenance, and each b
 downloaded, from this version's tag:
 
 ```
-gh attestation verify SHA512SUMS --repo justusjz/weft \
-  --signer-workflow justusjz/weft/.github/workflows/release.yml --source-ref refs/tags/v1.2.3
+gh attestation verify SHA512SUMS --repo justusjz/peerlark \
+  --signer-workflow justusjz/peerlark/.github/workflows/release.yml --source-ref refs/tags/v1.2.3
 sha512sum -c --ignore-missing SHA512SUMS
 ```
 
 Older releases have no provenance for `SHA512SUMS`: check the file itself there, with the same
-options (`gh attestation verify weft-1.2.3-x86_64-linux-musl.tar.gz --repo ...`).
+options (`gh attestation verify weft-0.3.0-x86_64-linux-musl.tar.gz --repo ...`). Up to 0.3.3, the
+repository was `justusjz/weft`: use that name in both options for them.
 
 ## Manual Setup
 
@@ -176,23 +177,27 @@ sandbox (Landlock and seccomp). See [docs/configuration.md](docs/configuration.m
 ## Docker
 
 Each release (a tag `v1.2.3`) publishes an image with just the static binary, for x86-64 and arm64,
-as `ghcr.io/justusjz/weft:1.2.3` (also `:1.2` and `:latest`, except for pre-releases). The image
-expects the configuration in `/etc/weft/config.toml`, and needs the TUN device:
+as `ghcr.io/justusjz/peerlark:1.2.3` (also `:1.2` and `:latest`, except for pre-releases). The image
+expects the configuration in `/etc/peerlark/config.toml`, and needs the TUN device:
 
 ```
-docker run -d --name weft --cap-add NET_ADMIN --cap-add IPC_LOCK --device /dev/net/tun \
-  --network host -v /etc/weft:/etc/weft:ro ghcr.io/justusjz/weft:latest
+docker run -d --name peerlark --cap-add NET_ADMIN --cap-add IPC_LOCK --device /dev/net/tun \
+  --network host -v /etc/peerlark:/etc/peerlark:ro ghcr.io/justusjz/peerlark:latest
 ```
 
 An enrolled node (see `peerlark enroll`) stores renewed certificates and bundles in its state
 directory, which has to be writable: mount it separately, e.g. add
-`-v /var/lib/weft:/var/lib/weft`. Peerlark refuses to start if it can't write there.
+`-v /var/lib/peerlark:/var/lib/peerlark`. Peerlark refuses to start if it can't write there.
+
+Until 0.3.3, the images were `ghcr.io/justusjz/weft` and `weft-server`. New versions are published
+under these names too, until the next breaking release, and work with a configuration mounted at
+`/etc/weft`: change the name whenever it suits.
 
 With the host's network, the node can be reached on its own port. When publishing a port
 instead, publish the same port Peerlark listens on (e.g. `-p 4242:4242/udp`): otherwise, outgoing
 packets may leave from a different port than the one peers send to.
 
-The enrollment server has an image of its own, `ghcr.io/justusjz/weft-server` (the only form
+The enrollment server has an image of its own, `ghcr.io/justusjz/peerlark-server` (the only form
 releases publish it in, for x86-64 and arm64; the AUR has a package): the
 [quick start](https://weft.nefario.dev/quick-start.html) has a compose file with it and Caddy
 ([docs/compose/compose.yaml](docs/compose/compose.yaml)), which `scripts/compose-test.sh` tests

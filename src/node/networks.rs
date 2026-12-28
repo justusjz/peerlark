@@ -167,6 +167,18 @@ fn check_ours(config: &Path) -> io::Result<()> {
     crate::sys::system::check_state(&[base, dir, config])
 }
 
+/// The configuration `run --config` names. The container image names
+/// `/etc/peerlark/config.toml`: in setups from before the rename, it's
+/// mounted in `/etc/weft`.
+pub fn named(path: PathBuf) -> PathBuf {
+    named_in(path, "/etc/peerlark/config.toml", "/etc/weft/config.toml")
+}
+
+fn named_in(path: PathBuf, new: &str, old: &str) -> PathBuf {
+    let moved = path == Path::new(new) && !path.exists() && Path::new(old).exists();
+    if moved { old.into() } else { path }
+}
+
 fn find(name: &str, all: Vec<PathBuf>) -> io::Result<PathBuf> {
     let mut found = Vec::new();
     for path in &all {
@@ -290,7 +302,7 @@ pub fn config_text(name: &str, network: &str, port: u16) -> String {
          #   {start}\n\
          #\n\
          # and after changes here, `peerlark reload --network {name}`. All settings:\n\
-         # https://github.com/justusjz/weft/blob/main/docs/configuration.md\n\
+         # https://github.com/justusjz/peerlark/blob/main/docs/configuration.md\n\
          \n\
          listen = '[::]:{port}'\n\
          enrollment = '{dir}'\n\
@@ -482,6 +494,22 @@ mod tests {
         }
         std::fs::remove_dir_all(&tmp).unwrap();
         assert!(config("../x").is_err());
+    }
+
+    #[test]
+    fn configuration_of_the_image() {
+        let tmp = std::env::temp_dir().join(format!("weft-named-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (new, old) = (tmp.join("new.toml"), tmp.join("old.toml"));
+        let at = |path: &Path| named_in(path.into(), new.to_str().unwrap(), old.to_str().unwrap());
+        // neither: the error names the new one
+        assert_eq!(at(&new), new);
+        std::fs::write(&old, "").unwrap();
+        assert_eq!(at(&new), old);
+        assert_eq!(at(&tmp.join("other.toml")), tmp.join("other.toml"));
+        std::fs::write(&new, "").unwrap();
+        assert_eq!(at(&new), new);
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]
