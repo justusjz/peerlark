@@ -55,8 +55,9 @@ child; BPID=$!
 child; CPID=$!
 child; HPID=$!
 E= A= B= C=
-# nsenter may run its command as a child: that goes first
-stop() { for p in "$@"; do pkill -P $p 2>/dev/null; kill $p 2>/dev/null; done || true; }
+# only the program itself: a node's child process is its sandboxed part, which
+# has to tell the peers that the node stops
+stop() { for p in "$@"; do kill $p 2>/dev/null; done || true; }
 cleanup() {
   stop $E $B $C $A
   kill $BPID $CPID $HPID 2>/dev/null || true
@@ -65,6 +66,8 @@ trap cleanup EXIT
 fail() { echo "FAILED: $*"; echo "--- a.log"; cat a.log; echo "--- b.log"; cat b.log; echo "--- c.log"; cat c.log; exit 1; }
 sleep 0.2
 in_() { netns=$1; shift; nsenter -t $netns -n -- "$@"; }
+# in the background: $! is the program itself, not a shell around it
+exec_in() { netns=$1; shift; exec nsenter -t $netns -n -- "$@"; }
 ip link set lo up
 # the underlay between the nodes, bridged in A, and the network of the
 # gateways and H, bridged in H
@@ -85,14 +88,14 @@ for pid in $BPID $CPID; do
   in_ $HPID ip link set lan$i master lan; in_ $HPID ip link set lan$i up
   in_ $pid ip addr add 10.2.0.$i/16 dev eth1; in_ $pid ip link set eth1 up
 done
-in_ $HPID python3 -I "$DIR/echo.py" server 7 &
+exec_in $HPID python3 -I "$DIR/echo.py" server 7 &
 E=$!
 
-node_b() { in_ $BPID "$BIN" run --config b.toml 2>>b.log & B=$!; }
+node_b() { exec_in $BPID "$BIN" run --config b.toml 2>>b.log & B=$!; }
 "$BIN" run --config a.toml 2>a.log &
 A=$!
 node_b
-in_ $CPID "$BIN" run --config c.toml 2>c.log &
+exec_in $CPID "$BIN" run --config c.toml 2>c.log &
 C=$!
 sleep 1
 
