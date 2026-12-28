@@ -32,9 +32,13 @@ pub struct Status {
     /// The last reload tried, if it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reload_failed: Option<ReloadFailure>,
-    /// With an enrollment: its server and the bundle's notices.
+    /// The first network's enrollment, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment: Option<EnrollmentStatus>,
+    /// The other networks' enrollments, and those of networks the node isn't
+    /// in right now (see `EnrollmentStatus::left_out`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enrollments: Vec<EnrollmentStatus>,
     /// The routes with several gateways, and which one they go through.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<RouteStatus>,
@@ -156,6 +160,12 @@ pub struct DnsCounters {
 /// An enrolled node's enrollment, from its bundle.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrollmentStatus {
+    /// The network's name, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    /// Why the node isn't in the network right now, while it's in others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
     pub server: String,
     /// When the bundle expires (Unix seconds); the node keeps using it.
     pub bundle_expires: u64,

@@ -32,12 +32,24 @@ pub enum Request {
     Conntrack { peer: std::net::IpAddr },
     /// An enrolled node: start signing in again, for `weft reauth`. The
     /// answer has the URL to sign in at.
-    Reauth,
+    /// `network` (here and below): which one, if the node is enrolled in
+    /// several.
+    Reauth {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
+    },
     /// Finish signing in again with the code the server's page showed.
-    ReauthCode { code: String },
+    ReauthCode {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
+        code: String,
+    },
     /// An enrolled node: ask the enrollment server for a new configuration
     /// now, for `weft refresh`. The answer says what came (`refreshed`).
-    Refresh,
+    Refresh {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
+    },
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -215,7 +215,7 @@ pub use local::is_private;
 use local::{Failed, Path};
 use moved::Moved;
 use networks::Network;
-pub use networks::{NetworkSettings, networks_error};
+pub use networks::{NetworkSettings, identities_error, networks_error};
 use segments::SegmentState;
 
 /// Relay configuration.
@@ -274,8 +274,8 @@ pub struct Settings {
     /// With `[dns.serve]`: the zone of the hostnames we answer for, those
     /// of the first network (see `hostnames`).
     pub dns_zone: Option<String>,
-    /// With an enrollment, for `status` (the first network's).
-    pub enrollment: Option<EnrollmentStatus>,
+    /// The networks' enrollments, for `status`: also of networks left out.
+    pub enrollments: Vec<EnrollmentStatus>,
 }
 
 /// A new configuration for `Control::reload`.
@@ -1043,7 +1043,7 @@ pub struct Control<'n, 'a> {
     /// With `[dns.serve]`: its zone, and where the names go.
     dns_zone: Option<String>,
     hostnames: Option<hostnames::Published>,
-    enrollment: Option<EnrollmentStatus>,
+    enrollments: Vec<EnrollmentStatus>,
 }
 
 impl<'n, 'a> Control<'n, 'a> {
@@ -1065,7 +1065,7 @@ impl<'n, 'a> Control<'n, 'a> {
             // in `shared.addressing` from the start
             routes: _,
             dns_zone,
-            enrollment,
+            enrollments,
         } = settings;
         let mut names = Names::new(lookups, hosts.names, now);
         names.set_others(websocket_names(&hosts.websockets, &websocket), now);
@@ -1137,9 +1137,9 @@ impl<'n, 'a> Control<'n, 'a> {
             gateways: Gateways::default(),
             dns_zone,
             hostnames: None,
-            enrollment: None,
+            enrollments: Vec::new(),
         };
-        control.set_enrollment(enrollment);
+        control.set_enrollments(enrollments);
         control.update_accepted_relays();
         control.configure_segments(segments);
         control.configure_gateways();
@@ -1383,64 +1383,15 @@ impl<'n, 'a> Control<'n, 'a> {
         self.handle_timeouts(Instant::now());
     }
 
-    /// The enrollment from now on: routes and DNS zones the network offers,
-    /// and what its segments carry, that wait for the user's decision, and weren't
-    /// waiting before, are logged once.
-    fn set_enrollment(&mut self, enrollment: Option<EnrollmentStatus>) {
-        use crate::controlplane::status::RouteState;
-        let routes = |e: &Option<EnrollmentStatus>| -> Vec<String> {
-            let routes = e.iter().flat_map(|e| &e.routes);
-            routes
-                .filter(|r| r.state == RouteState::Undecided)
-                .map(|r| r.prefix.clone())
-                .collect()
-        };
-        let segments = |e: &Option<EnrollmentStatus>| -> Vec<String> {
-            let segments = e.iter().flat_map(|e| &e.segments);
-            segments
-                .filter(|s| s.state == RouteState::Undecided)
-                .map(|s| format!("{}={}", s.segment, s.destination))
-                .collect()
-        };
-        let zones = |e: &Option<EnrollmentStatus>| -> Vec<String> {
-            let zones = e.iter().flat_map(|e| &e.zones);
-            zones
-                .filter(|z| z.state == RouteState::Undecided)
-                .map(|z| z.zone.clone())
-                .collect()
-        };
-        let how = match cfg!(any(target_os = "android", target_os = "ios")) {
-            true => "in the app",
-            false => "peerlark accept (or peerlark reject)",
-        };
-        let new = |mut now: Vec<String>, before: Vec<String>| {
-            now.retain(|p| !before.contains(p));
-            now
-        };
-        let waiting = new(segments(&enrollment), segments(&self.enrollment));
-        if !waiting.is_empty() {
-            log::info!(
-                segments = waiting.join(",").as_str();
-                "the network's segments carry multicast or broadcast this device doesn't take \
-                 part in until it's accepted: {how}"
-            );
+    /// The enrollments from now on: routes and DNS zones the networks offer,
+    /// and what their segments carry, that wait for the user's decision, and
+    /// networks that are left out, are logged once.
+    fn set_enrollments(&mut self, enrollments: Vec<EnrollmentStatus>) {
+        for enrollment in &enrollments {
+            let before = self.enrollments.iter().find(|e| e.dir == enrollment.dir);
+            log_offers(enrollment, before);
         }
-        let waiting = new(zones(&enrollment), zones(&self.enrollment));
-        if !waiting.is_empty() {
-            log::info!(
-                zones = waiting.join(",").as_str();
-                "the network has DNS servers for zones this device doesn't use until they're \
-                 accepted: {how}"
-            );
-        }
-        let new = new(routes(&enrollment), routes(&self.enrollment));
-        if !new.is_empty() {
-            log::info!(
-                routes = new.join(",").as_str();
-                "the network offers routes this device doesn't use until they're accepted: {how}"
-            );
-        }
-        self.enrollment = enrollment;
+        self.enrollments = enrollments;
     }
 
     /// Apply a new configuration. Settings that need a restart (the
@@ -1459,9 +1410,9 @@ impl<'n, 'a> Control<'n, 'a> {
             max_ciphertext_len,
             routes,
             dns_zone,
-            enrollment,
+            enrollments,
         } = settings;
-        self.set_enrollment(enrollment);
+        self.set_enrollments(enrollments);
         // a new MTU: new tunnels, and path MTU discovery, take it from here
         let mtu_changed = max_ciphertext_len != self.max_ciphertext_len;
         self.max_ciphertext_len = max_ciphertext_len;
@@ -5070,6 +5021,10 @@ impl<'n, 'a> Control<'n, 'a> {
         for t in self.peers.values().flat_map(|p| &p.tunnels) {
             traffic += t.tunnel.traffic();
         }
+        let first = &self.networks[0].name;
+        let is_first = |e: &EnrollmentStatus| e.left_out.is_none() && e.network == *first;
+        // the first network's is the first one
+        let mut enrollments = self.enrollments.iter().cloned().peekable();
         Status {
             version: env!("CARGO_PKG_VERSION").into(),
             uptime: seconds(self.started),
@@ -5090,7 +5045,8 @@ impl<'n, 'a> Control<'n, 'a> {
                 ago: seconds(*at),
                 error: e.clone(),
             }),
-            enrollment: self.enrollment.clone(),
+            enrollment: enrollments.next_if(is_first),
+            enrollments: enrollments.collect(),
             routes: self.gateway_status(),
             // the resolver's thread adds it (see `Node::status`)
             dns: None,
@@ -5701,6 +5657,64 @@ impl<'n, 'a> Control<'n, 'a> {
                 || p.probing.is_some()
                 || p.retry_at.is_some_and(|t| now < t)
         });
+    }
+}
+
+/// Log what's new in an enrollment since `before`: what waits for the
+/// user's decision, or that the network is left out.
+fn log_offers(enrollment: &EnrollmentStatus, before: Option<&EnrollmentStatus>) {
+    use crate::controlplane::status::RouteState;
+    // of a network without a name, the server's says which it is
+    let network = enrollment.network.as_ref().unwrap_or(&enrollment.server);
+    let how = match cfg!(any(target_os = "android", target_os = "ios")) {
+        true => "in the app",
+        false => "peerlark accept (or peerlark reject)",
+    };
+    if let Some(reason) = &enrollment.left_out
+        && before.and_then(|b| b.left_out.as_ref()) != Some(reason)
+    {
+        log::warn!(
+            network = network.as_str(), reason = reason.as_str();
+            "not in one of the networks for now"
+        );
+    }
+    let new = |of: &dyn Fn(&EnrollmentStatus) -> Vec<String>| {
+        let old = before.map(of).unwrap_or_default();
+        let mut now = of(enrollment);
+        now.retain(|p| !old.contains(p));
+        (!now.is_empty()).then(|| now.join(","))
+    };
+    let undecided = |state: RouteState| state == RouteState::Undecided;
+    if let Some(segments) = new(&|e| {
+        let waiting = e.segments.iter().filter(|s| undecided(s.state));
+        waiting
+            .map(|s| format!("{}={}", s.segment, s.destination))
+            .collect()
+    }) {
+        log::info!(
+            network = network.as_str(), segments = segments.as_str();
+            "the network's segments carry multicast or broadcast this device doesn't take \
+             part in until it's accepted: {how}"
+        );
+    }
+    if let Some(zones) = new(&|e| {
+        let waiting = e.zones.iter().filter(|z| undecided(z.state));
+        waiting.map(|z| z.zone.clone()).collect()
+    }) {
+        log::info!(
+            network = network.as_str(), zones = zones.as_str();
+            "the network has DNS servers for zones this device doesn't use until they're \
+             accepted: {how}"
+        );
+    }
+    if let Some(routes) = new(&|e| {
+        let waiting = e.routes.iter().filter(|r| undecided(r.state));
+        waiting.map(|r| r.prefix.clone()).collect()
+    }) {
+        log::info!(
+            network = network.as_str(), routes = routes.as_str();
+            "the network offers routes this device doesn't use until they're accepted: {how}"
+        );
     }
 }
 

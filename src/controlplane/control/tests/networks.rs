@@ -583,7 +583,7 @@ fn networks_must_be_apart() {
     let sim = Sim::new(vec![]);
     let check = |specs: &[NodeSpec]| {
         let identities = identities(&sim, specs);
-        networks_error(identities.iter().map(|(name, i)| (*name, i)))
+        identities_error(identities.iter().map(|(name, i)| (*name, i)))
     };
     let a = in_network(
         0,

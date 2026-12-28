@@ -159,11 +159,7 @@ fn resolver_zones(config: &Config, per_network: &[Vec<Prefix>]) -> io::Result<re
             addresses,
         })
         .collect();
-    let routes = config.routes.iter();
-    let routes: Vec<_> = routes
-        .map(|r| (r.prefix, r.via[0].to_canonical()))
-        .collect();
-    resolver::Zones::new(&networks, &routes).map_err(invalid)
+    resolver::Zones::new(&networks, &config.first_gateways()).map_err(invalid)
 }
 
 /// With `[dns] resolver`, the resolver's addresses for ours in each network
@@ -1175,6 +1171,13 @@ impl Node {
                  this needs a restart",
             ));
         }
+        // the enrollment thread, and the sandbox that lets it connect
+        let enrolled = |config: &Config| config.enrollments().next().is_some();
+        if enrolled(&config) && !enrolled(running) {
+            return Err(invalid(
+                "the configuration has an enrollment now, the first one: this needs a restart",
+            ));
+        }
         let networks = load_networks(&config)?;
         let addresses = all_addresses(&networks);
         let per_network = addresses_by_network(&networks);
@@ -1237,7 +1240,6 @@ impl Node {
                 "websocket_path",
                 config.websocket_path != running.websocket_path,
             ),
-            ("enrollment", config.enrollment != running.enrollment),
             (
                 "gateway_proxy",
                 config.uses_gateway_proxy() != running.uses_gateway_proxy(),

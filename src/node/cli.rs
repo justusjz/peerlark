@@ -49,8 +49,9 @@ struct Cli {
 #[derive(Args)]
 struct NodeArgs {
     /// The node's network (its configuration in /var/lib/peerlark/<name>, as
-    /// for `peerlark run --network`)
-    #[arg(long, conflicts_with_all = ["config", "local_api"], global = true)]
+    /// for `peerlark run --network`), or one of several the node is in, by
+    /// the name in its configuration
+    #[arg(long, global = true)]
     network: Option<String>,
     /// The node's configuration file, to find its local_api
     #[arg(long, conflicts_with = "local_api", global = true)]
@@ -65,24 +66,43 @@ struct NodeArgs {
 struct Node {
     api: String,
     config: Option<PathBuf>,
+    /// Which of the networks it's in, if one was named.
+    network: Option<String>,
 }
 
 impl NodeArgs {
     fn node(self) -> io::Result<Node> {
         use crate::node::networks;
-        let config = match (self.config, &self.network) {
+        let mut network = self.network;
+        let config = match (self.config, &self.local_api) {
             (Some(path), _) => Some(path),
-            (None, Some(name)) => Some(networks::config(name)?),
-            (None, None) => None,
+            (None, Some(_)) => None,
+            // a node of its own, or one of those the node running is in
+            (None, None) => match network.take_if(|name| networks::exists(name)) {
+                Some(name) => {
+                    let path = networks::config(&name)?;
+                    let config = Config::load(&path).map_err(io::Error::other)?;
+                    // it may be in several, and one of them have that name
+                    let has = |n: &Config| n.name.as_ref() == Some(&name);
+                    network = config.all_networks().any(has).then_some(name);
+                    Some(path)
+                }
+                None => None,
+            },
         };
         if let Some(api) = self.local_api {
-            return Ok(Node { api, config });
+            return Ok(Node {
+                api,
+                config,
+                network,
+            });
         }
         if let Some(path) = config {
             let api = Config::load(&path).map_err(io::Error::other)?.local_api;
             return Ok(Node {
                 api,
                 config: Some(path),
+                network,
             });
         }
         // none named: the one running, if there's only one
@@ -103,7 +123,18 @@ impl NodeArgs {
         let config = networks::of_local_api(&api)
             .filter(|name| networks::exists(name))
             .and_then(|name| networks::config(&name).ok());
-        Ok(Node { api, config })
+        // a wrong name mustn't end up at a node that isn't in that network
+        if let (Some(name), Some(path)) = (&network, &config) {
+            let config = Config::load(path).map_err(io::Error::other)?;
+            if !config.all_networks().any(|n| n.name.as_ref() == Some(name)) {
+                networks::config(name)?;
+            }
+        }
+        Ok(Node {
+            api,
+            config,
+            network,
+        })
     }
 }
 
@@ -124,7 +155,20 @@ impl Node {
     fn enrollment(&self) -> io::Result<Option<PathBuf>> {
         use crate::{enroll::state, node::networks::STATE};
         Ok(match &self.config {
-            Some(path) => Config::load(path).map_err(io::Error::other)?.enrollment,
+            Some(path) => {
+                let config = Config::load(path).map_err(io::Error::other)?;
+                let named = |n: &&Config| self.network.is_none() || n.name == self.network;
+                let mut networks = config.all_networks().filter(named);
+                let mut dirs = networks.by_ref().filter_map(|n| n.enrollment.clone());
+                let dir = dirs.next();
+                if dirs.next().is_some() {
+                    return Err(io::Error::other(
+                        "the node is enrolled in several networks: name one of them with \
+                         --network",
+                    ));
+                }
+                dir
+            }
             None => STATE
                 .iter()
                 .map(PathBuf::from)
@@ -134,15 +178,23 @@ impl Node {
 
     /// Decide on what the network offers (see `enroll::cli::decide`).
     fn decide(&self, offers: &[String], accept: bool) -> io::Result<()> {
-        let dir = |named: &str| match self.enrollment()? {
+        let dirs: Vec<PathBuf> = match &self.config {
+            Some(path) => {
+                let config = Config::load(path).map_err(io::Error::other)?;
+                config.enrollment_dirs().map(Path::to_owned).collect()
+            }
+            None => self.enrollment()?.into_iter().collect(),
+        };
+        let dir = |named: &str| match dirs.iter().find(|dir| *dir == Path::new(named)) {
+            Some(dir) => Ok(dir.clone()),
             // the default one might be another node's
-            Some(dir) if self.config.is_some() || dir == Path::new(named) => Ok(dir),
-            _ => Err(io::Error::other(
+            None if self.config.is_some() && dirs.len() == 1 => Ok(dirs[0].clone()),
+            None => Err(io::Error::other(
                 "can't tell where the node's enrollment is: name its configuration with \
                  --config, or its network with --network",
             )),
         };
-        crate::enroll::cli::decide(&self.api, dir, offers, accept)
+        crate::enroll::cli::decide(&self.api, self.network.as_deref(), dir, offers, accept)
     }
 }
 
@@ -865,9 +917,12 @@ pub fn main() -> io::Result<()> {
         Command::Reauth { node } => {
             let node = node.node()?;
             let server = node.enrollment_server()?;
-            crate::enroll::cli::reauth(&node.api, server)
+            crate::enroll::cli::reauth(&node.api, node.network, server)
         }
-        Command::Refresh { node } => crate::enroll::cli::refresh(&node.node()?.api),
+        Command::Refresh { node } => {
+            let node = node.node()?;
+            crate::enroll::cli::refresh(&node.api, node.network)
+        }
         Command::Accept { offers, node } => node.node()?.decide(&offers, true),
         Command::Reject { offers, node } => node.node()?.decide(&offers, false),
         Command::Reload { node } => {

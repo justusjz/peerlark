@@ -112,34 +112,16 @@ impl Zones {
         };
         let several = networks.len() > 1;
         let name = |i: usize| networks[i].name.unwrap_or("at the top").to_string();
-        let contains = |i: usize, server| networks[i].addresses.iter().any(|a| a.contains(server));
-        let gateway = |server| {
-            let routes = routes.iter().filter(|(r, _)| r.contains(server));
-            let (route, via) = routes.max_by_key(|(r, _)| r.len())?;
-            (route.len() > 0).then_some(*via)
-        };
         let prefixes: Vec<Prefix> = routes.iter().map(|&(r, _)| r).collect();
         let ours: Vec<Prefix> = networks.iter().flat_map(|n| n.addresses).copied().collect();
         let mut taken: HashMap<&String, usize> = HashMap::new();
         for (i, network) in networks.iter().enumerate() {
             for forward in network.forwards {
-                let elsewhere = forward.servers.iter().find_map(|&server| {
-                    if contains(i, server) {
-                        return None;
-                    }
-                    let find = |addr| (0..networks.len()).find(|&j| contains(j, addr));
-                    if let Some(other) = find(server) {
-                        return Some((format!("{server} is"), other));
-                    }
-                    let other = find(gateway(server)?).filter(|&other| other != i)?;
-                    Some((format!("{server} is behind a gateway"), other))
-                });
+                let elsewhere = elsewhere(forward, i, &zones.addresses, routes, name);
                 let mut used = Vec::new();
                 for zone in &forward.zones {
                     let reason = match (&elsewhere, taken.get(zone)) {
-                        (Some((server, other)), _) => {
-                            format!("its server {server} in the network {}", name(*other))
-                        }
+                        (Some(reason), _) => reason.clone(),
                         (None, Some(&other)) => format!("the network {} has it", name(other)),
                         (None, None) => {
                             taken.insert(zone, i);
@@ -186,15 +168,55 @@ impl Zones {
     }
 }
 
-/// Whether `forward`, the zones of a network where we have `addresses`, can
-/// be used at all, with our `routes`: see `Zones::new`.
+/// Why `forward`, zones of the network `at`, can't be asked for: one of the
+/// servers is in another network, or behind a gateway there (see
+/// `Zones::new`, also for `routes`). `addresses` are ours in each network.
+fn elsewhere(
+    forward: &Forward,
+    at: usize,
+    addresses: &[Vec<Prefix>],
+    routes: &[(Prefix, IpAddr)],
+    name: impl Fn(usize) -> String,
+) -> Option<String> {
+    let contains = |i: usize, addr| addresses[i].iter().any(|a| a.contains(addr));
+    let find = |addr| (0..addresses.len()).find(|&i| contains(i, addr));
+    let gateway = |server| {
+        let routes = routes.iter().filter(|(r, _)| r.contains(server));
+        let (route, via) = routes.max_by_key(|(r, _)| r.len())?;
+        (route.len() > 0).then_some(*via)
+    };
+    forward.servers.iter().find_map(|&server| {
+        if contains(at, server) {
+            return None;
+        }
+        if let Some(other) = find(server) {
+            let name = name(other);
+            return Some(format!("its server {server} is in the network {name}"));
+        }
+        let other = find(gateway(server)?).filter(|&other| other != at)?;
+        let name = name(other);
+        Some(format!(
+            "its server {server} is behind a gateway in the network {name}"
+        ))
+    })
+}
+
+/// Whether `forward`, zones of the network `at`, can be used at all (see
+/// `elsewhere` for the arguments), or why not: see `Zones::new`.
 pub fn check_servers(
     forward: &Forward,
-    addresses: &[Prefix],
-    routes: &[Prefix],
+    at: usize,
+    addresses: &[Vec<Prefix>],
+    routes: &[(Prefix, IpAddr)],
+    name: impl Fn(usize) -> String,
 ) -> Result<(), String> {
+    if let Some(reason) = elsewhere(forward, at, addresses, routes, name) {
+        return Err(reason);
+    }
+    let prefixes: Vec<Prefix> = routes.iter().map(|&(r, _)| r).collect();
+    let ours = addresses.concat();
     let mut servers = forward.servers.iter();
-    servers.try_for_each(|&s| in_overlay(s, addresses, addresses, routes).map(|_| ()))
+    servers.try_for_each(|&s| in_overlay(s, &addresses[at], &ours, &prefixes).map(|_| ()))
 }
 
 /// Whether a zone's `server` is asked through the overlay: it's in a

@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::{
+    controlplane::cert::TrustAnchors,
     dataplane::{addressing::Own, multicast::Configured},
     util::prefix::{Prefix, PrefixSet},
 };
@@ -37,10 +38,21 @@ fn scope(identity: &Identity) -> Option<Vec<Prefix>> {
     identity.anchors.networks()
 }
 
-/// Why a node can't be in all of these networks at once, if so: with
-/// several, every address must be one network's.
-pub fn networks_error<'i>(
+/// `networks_error` with what a node is in each of its networks.
+pub fn identities_error<'i>(
     networks: impl IntoIterator<Item = (Option<&'i str>, &'i Identity)>,
+) -> Option<String> {
+    networks_error(networks.into_iter().map(|(name, identity)| {
+        let addresses = &identity.certificate.tbs().addresses;
+        (name, &identity.anchors, addresses.as_slice())
+    }))
+}
+
+/// Why a node can't be in all of these networks at once, if so: with
+/// several, every address must be one network's. Of each: its name, its CAs,
+/// and our addresses there.
+pub fn networks_error<'i>(
+    networks: impl IntoIterator<Item = (Option<&'i str>, &'i TrustAnchors, &'i [Prefix])>,
 ) -> Option<String> {
     let networks: Vec<_> = networks.into_iter().collect();
     if networks.len() < 2 {
@@ -51,16 +63,16 @@ pub fn networks_error<'i>(
         None => "the first network".into(),
     };
     let mut scopes: Vec<(Option<&str>, Vec<Prefix>)> = Vec::new();
-    for (name, identity) in networks {
+    for (name, anchors, addresses) in networks {
         let this = describe(name);
-        let Some(scope) = scope(identity) else {
+        let Some(scope) = anchors.networks() else {
             return Some(format!(
                 "{this} has a CA that may sign for any address (or none, only pinned \
                  certificates): with several networks, each one's CAs must be restricted to its \
                  own (see peerlark restrict-ca)"
             ));
         };
-        for address in &identity.certificate.tbs().addresses {
+        for address in addresses {
             let ours = address.network();
             if !scope.iter().any(|s| s.covers(ours)) {
                 return Some(format!(

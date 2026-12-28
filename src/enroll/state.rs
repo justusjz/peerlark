@@ -293,6 +293,14 @@ impl Decisions {
         self.preferred_zones.push(zone);
     }
 
+    /// It's the zone of the other network that has it now. Whether that
+    /// changed anything.
+    pub fn yield_zone(&mut self, zone: &Zone) -> bool {
+        let before = self.preferred_zones.len();
+        self.preferred_zones.retain(|z| z != zone);
+        self.preferred_zones.len() != before
+    }
+
     /// Accept (or reject) a DNS zone from now on.
     pub fn decide_zone(&mut self, zone: Zone, accept: bool) {
         self.preferred_zones.retain(|z| *z != zone);
@@ -382,6 +390,14 @@ pub fn server(dir: &Path) -> io::Result<String> {
     let text = fs::read_to_string(&bundle_path)
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", bundle_path.display())))?;
     Ok(decode_bundle(&text)?.bundle().server.clone())
+}
+
+/// When the certificate in the bundle stored in `dir` expires; None if the
+/// server removed the device.
+pub fn certificate_expiry(dir: &Path) -> io::Result<Option<u64>> {
+    let bundle = decode_bundle(&fs::read_to_string(path(dir, BUNDLE))?)?;
+    let network = bundle.bundle().network.as_ref();
+    Ok(network.map(|n| n.certificate.tbs().not_after))
 }
 
 pub fn encode_bundle(bundle: &SignedBundle) -> String {

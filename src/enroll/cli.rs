@@ -14,7 +14,7 @@ use clap::Args;
 use crate::{
     controlplane::{
         sign::{self, SigningKey},
-        status::{OfferedDestination, OfferedRoute, OfferedZone, RouteState},
+        status::{EnrollmentStatus, OfferedDestination, OfferedRoute, OfferedZone, RouteState},
     },
     enroll::{
         client::{Client, Enrollment, Error},
@@ -190,15 +190,22 @@ fn host(url: &str) -> &str {
 /// `server` if given (the bundle's in that state directory): the node,
 /// which says where it is, may be compromised, and would send the user to
 /// a page of its choice. Without it, the page's host is shown for the user
-/// to check.
-pub fn reauth(api: &str, server: Option<(PathBuf, String)>) -> io::Result<()> {
+/// to check. `network`: which one's, if the node is enrolled in several.
+pub fn reauth(
+    api: &str,
+    network: Option<String>,
+    server: Option<(PathBuf, String)>,
+) -> io::Result<()> {
     use crate::node::api::{self, Request};
     if !io::stdin().is_terminal() {
         return Err(io::Error::other(
             "signing in needs a terminal, for the code",
         ));
     }
-    let response = api::request(api, &Request::Reauth)?;
+    let request = Request::Reauth {
+        network: network.clone(),
+    };
+    let response = api::request(api, &request)?;
     let url = match (response.ok, response.url) {
         (true, Some(url)) => url,
         _ => {
@@ -235,7 +242,11 @@ pub fn reauth(api: &str, server: Option<(PathBuf, String)>) -> io::Result<()> {
             safe_println!("A code has 6 letters, e.g. ACDEFH.");
             continue;
         };
-        let response = api::request(api, &Request::ReauthCode { code })?;
+        let request = Request::ReauthCode {
+            network: network.clone(),
+            code,
+        };
+        let response = api::request(api, &request)?;
         if response.ok {
             safe_println!("Signed in again.");
             return Ok(());
@@ -625,10 +636,11 @@ fn first_routes(
 }
 
 /// `peerlark refresh`: make the running enrolled node ask its enrollment server
-/// for a new configuration now, through its local API.
-pub fn refresh(api: &str) -> io::Result<()> {
+/// for a new configuration now, through its local API (`network` as for
+/// `reauth`).
+pub fn refresh(api: &str, network: Option<String>) -> io::Result<()> {
     use crate::node::api::{self, Request};
-    let response = api::request(api, &Request::Refresh)?;
+    let response = api::request(api, &Request::Refresh { network })?;
     if !response.ok {
         return Err(io::Error::other(format!(
             "no new configuration: {}",
@@ -753,10 +765,11 @@ impl Offer<'_> {
 /// enrollment keeps the decisions (see `state::Decisions`), from its
 /// configuration. The node says so too, but this runs as root, and the node
 /// is what the sandbox is there to contain: it mustn't choose where we
-/// write.
+/// write. `network`: only what this one offers, of several.
 pub fn decide(
     api: &str,
-    dir: impl FnOnce(&str) -> io::Result<PathBuf>,
+    network: Option<&str>,
+    dir: impl Fn(&str) -> io::Result<PathBuf>,
     named: &[String],
     accept: bool,
 ) -> io::Result<()> {
@@ -771,46 +784,82 @@ pub fn decide(
             )));
         }
     };
-    let Some(enrollment) = status.enrollment.filter(|e| !e.dir.is_empty()) else {
+    let enrollments = status.enrollment.into_iter().chain(status.enrollments);
+    let enrollments: Vec<_> = enrollments.filter(|e| !e.dir.is_empty()).collect();
+    if enrollments.is_empty() {
         return Err(io::Error::other(
             "this node isn't enrolled: its routes, segments and DNS zones are in its \
              configuration ([[routes]], [segments.<name>], [[dns.forward]])",
         ));
-    };
-    let routes = enrollment
-        .routes
-        .iter()
-        .filter_map(|r| Some(Offer::Route(r.prefix.parse().ok()?, r)));
-    let carried = enrollment.segments.iter().filter_map(|d| {
-        let carried = state::Carried {
-            segment: d.segment.clone(),
-            destination: d.destination.parse().ok()?,
-        };
-        Some(Offer::Carried(carried, d))
-    });
-    let zones = enrollment
-        .zones
-        .iter()
-        .filter_map(|z| Some(Offer::Zone(z.zone.parse().ok()?, z)));
-    let offers: Vec<Offer> = routes.chain(carried).chain(zones).collect();
+    }
+    // each network's, by its place in `enrollments`
+    let mut offers: Vec<(usize, Offer)> = Vec::new();
+    let wanted = |e: &EnrollmentStatus| network.is_none() || e.network.as_deref() == network;
+    for (at, enrollment) in enrollments.iter().enumerate().filter(|(_, e)| wanted(e)) {
+        let routes = enrollment
+            .routes
+            .iter()
+            .filter_map(|r| Some(Offer::Route(r.prefix.parse().ok()?, r)));
+        let carried = enrollment.segments.iter().filter_map(|d| {
+            let carried = state::Carried {
+                segment: d.segment.clone(),
+                destination: d.destination.parse().ok()?,
+            };
+            Some(Offer::Carried(carried, d))
+        });
+        let zones = enrollment
+            .zones
+            .iter()
+            .filter_map(|z| Some(Offer::Zone(z.zone.parse().ok()?, z)));
+        offers.extend(routes.chain(carried).chain(zones).map(|o| (at, o)));
+    }
+    if let Some(network) = network
+        && !enrollments.iter().any(wanted)
+    {
+        return Err(io::Error::other(format!(
+            "this node isn't enrolled in a network {network}"
+        )));
+    }
     let chosen = choose(&offers, named, accept).map_err(io::Error::other)?;
     if chosen.is_empty() {
         return Ok(());
     }
-    let dir = dir(&enrollment.dir)?;
-    let mut decisions = state::Decisions::load(&dir)?;
-    for offer in &chosen {
-        match offer {
-            Offer::Route(prefix, _) => decisions.decide_route(*prefix, accept),
-            Offer::Carried(c, _) => decisions.decide_carried(c.clone(), accept),
-            // the user was told that another network has it
-            Offer::Zone(zone, z) if accept && z.taken_by.is_some() => {
-                decisions.prefer_zone(zone.clone());
+    for (at, enrollment) in enrollments.iter().enumerate() {
+        let here: Vec<&Offer> = chosen
+            .iter()
+            .filter(|(of, _)| *of == at)
+            .map(|(_, offer)| offer)
+            .collect();
+        // zones another network has been preferred for, and won't be
+        let taken = chosen.iter().filter_map(|(of, offer)| match offer {
+            Offer::Zone(zone, z) if accept && *of != at && z.taken_by.is_some() => Some(zone),
+            _ => None,
+        });
+        let taken: Vec<&state::Zone> = taken.collect();
+        if here.is_empty() && taken.is_empty() {
+            continue;
+        }
+        let dir = dir(&enrollment.dir)?;
+        let mut decisions = state::Decisions::load(&dir)?;
+        let mut changed = !here.is_empty();
+        for zone in taken {
+            changed |= decisions.yield_zone(zone);
+        }
+        for offer in here {
+            match offer {
+                Offer::Route(prefix, _) => decisions.decide_route(*prefix, accept),
+                Offer::Carried(c, _) => decisions.decide_carried(c.clone(), accept),
+                // the user was told that another network has it
+                Offer::Zone(zone, z) if accept && z.taken_by.is_some() => {
+                    decisions.prefer_zone(zone.clone());
+                }
+                Offer::Zone(zone, _) => decisions.decide_zone(zone.clone(), accept),
             }
-            Offer::Zone(zone, _) => decisions.decide_zone(zone.clone(), accept),
+        }
+        if changed {
+            decisions.store(&dir)?;
         }
     }
-    decisions.store(&dir)?;
     let reloaded = api::request(api, &Request::Reload)?;
     if !reloaded.ok {
         return Err(io::Error::other(format!(
@@ -818,27 +867,31 @@ pub fn decide(
             reloaded.error.unwrap_or_default()
         )));
     }
-    for offer in &chosen {
+    for (_, offer) in &chosen {
         safe_println!("{}", offer.decided(accept));
     }
-    let carried = |o: &&Offer| matches!(o, Offer::Carried(..)) && o.state() != RouteState::LeftOut;
+    let carried = |(_, o): &&(usize, Offer)| {
+        matches!(o, Offer::Carried(..)) && o.state() != RouteState::LeftOut
+    };
     if accept && chosen.iter().any(carried) {
         safe_println!("{FIREWALL_NOTE}");
     }
     Ok(())
 }
 
-/// The offers `decide` decides on: those `named`, or all undecided ones.
-/// Err: one isn't there, or nothing waits.
+/// The offers `decide` decides on, each with its network: those `named`, or
+/// all undecided ones. Err: one isn't there, or in more than one network,
+/// or nothing waits.
 fn choose<'a, 'b>(
-    offers: &'b [Offer<'a>],
+    offers: &'b [(usize, Offer<'a>)],
     named: &[String],
     accept: bool,
-) -> Result<Vec<&'b Offer<'a>>, String> {
+) -> Result<Vec<&'b (usize, Offer<'a>)>, String> {
     if !named.is_empty() {
-        let mut chosen: Vec<&Offer> = Vec::new();
+        let mut chosen: Vec<&(usize, Offer)> = Vec::new();
         for text in named {
-            let named: Vec<&Offer> = offers.iter().filter(|o| o.is_named(text)).collect();
+            let named = offers.iter().filter(|(_, o)| o.is_named(text));
+            let named: Vec<&(usize, Offer)> = named.collect();
             if named.is_empty() {
                 return Err(format!(
                     "the network offers no route, DNS zone or segment {text} (peerlark status lists \
@@ -846,7 +899,12 @@ fn choose<'a, 'b>(
                 ));
             }
             // never one that wasn't meant
-            let zones = named.iter().filter(|o| matches!(o, Offer::Zone(..)));
+            if named.iter().any(|(at, _)| *at != named[0].0) {
+                return Err(format!(
+                    "several networks offer {text}: name the one you mean with --network"
+                ));
+            }
+            let zones = named.iter().filter(|(_, o)| matches!(o, Offer::Zone(..)));
             if ![0, named.len()].contains(&zones.count()) {
                 return Err(format!(
                     "{text} is both a DNS zone and a segment: {text}. (with a dot) is the zone, \
@@ -857,9 +915,9 @@ fn choose<'a, 'b>(
         }
         return Ok(chosen);
     }
-    let undecided: Vec<&Offer> = offers
+    let undecided: Vec<&(usize, Offer)> = offers
         .iter()
-        .filter(|o| o.state() == RouteState::Undecided)
+        .filter(|(_, o)| o.state() == RouteState::Undecided)
         .collect();
     if undecided.is_empty() {
         return Err(
@@ -869,12 +927,13 @@ fn choose<'a, 'b>(
     }
     // public addresses and names only when named: they leave the Internet
     // for the network, which a server mustn't slip in with the rest
-    let (public, chosen): (Vec<&Offer>, Vec<&Offer>) =
-        undecided.into_iter().partition(|o| accept && o.is_public());
+    let (public, chosen): (Vec<_>, Vec<_>) = undecided
+        .into_iter()
+        .partition(|(_, o)| accept && o.is_public());
     if !public.is_empty() {
         let public: Vec<String> = public
             .iter()
-            .filter_map(|o| match o {
+            .filter_map(|(_, o)| match o {
                 Offer::Route(prefix, _) => Some(prefix.to_string()),
                 Offer::Carried(..) => None,
                 Offer::Zone(zone, _) => Some(zone.to_string()),
@@ -1030,6 +1089,7 @@ mod tests {
                     .map(|z| Offer::Zone(z.zone.parse().unwrap(), z)),
             )
             .collect();
+        let offers: Vec<(usize, Offer)> = offers.into_iter().map(|o| (0, o)).collect();
         let choose = |named: &[&str], accept| {
             let named: Vec<String> = named.iter().map(|n| n.to_string()).collect();
             let chosen = super::choose(&offers, &named, accept)?;
@@ -1064,5 +1124,14 @@ mod tests {
         ] {
             assert!(choose(&["internal", bad], true).is_err(), "{bad}");
         }
+        // two networks with the same route: which one is meant?
+        let two = [
+            (0, Offer::Route("10.0.0.0/16".parse().unwrap(), &routes[0])),
+            (1, Offer::Route("10.0.0.0/16".parse().unwrap(), &routes[0])),
+        ];
+        let e = super::choose(&two, &["10.0.0.0/16".into()], true).err();
+        assert!(e.unwrap().contains("--network"));
+        let one = super::choose(&two[1..], &["10.0.0.0/16".into()], true);
+        assert_eq!(one.unwrap().len(), 1);
     }
 }

@@ -441,7 +441,7 @@ fn make_settings(spec: &NodeSpec) -> Settings {
         max_ciphertext_len: spec.mtu + TAG_LEN,
         routes: spec_routes(spec),
         dns_zone: spec.lighthouse.am_lighthouse.then(|| "internal".into()),
-        enrollment: None,
+        enrollments: Vec::new(),
     }
 }
 
@@ -475,7 +475,7 @@ fn make_networks(cas: &[SigningKey], spec: &NodeSpec, identity: Identity) -> Vec
         .chain(further)
         .collect();
     let named = networks.iter().map(|n| (n.name.as_deref(), &n.identity));
-    assert_eq!(networks_error(named), None);
+    assert_eq!(identities_error(named), None);
     networks
 }
 

@@ -12,11 +12,13 @@ use crate::{
     weft_enroll::zones,
 };
 
-/// One of the bundle's routes, for the overview.
-fn route_line(route: &crate::controlplane::status::OfferedRoute) -> String {
+/// One of the bundle's routes, for the overview. `network`: what commands
+/// need to say which network is meant (see `network_option`).
+fn route_line(route: &crate::controlplane::status::OfferedRoute, network: &str) -> String {
     use crate::controlplane::status::RouteState;
     let prefix = printable(&route.prefix);
-    let argument = route.prefix.parse::<Prefix>().ok().map(|p| p.to_string());
+    let argument = route.prefix.parse::<Prefix>().ok();
+    let argument = argument.map(|p| format!("{p}{network}"));
     let public = match route.public {
         true => ", public addresses",
         false => "",
@@ -56,15 +58,15 @@ fn gateways_line(route: &RouteStatus) -> String {
 }
 
 /// What one of the bundle's segments carries, for the overview.
-fn segment_line(s: &crate::controlplane::status::OfferedDestination) -> String {
+fn segment_line(s: &crate::controlplane::status::OfferedDestination, network: &str) -> String {
     use crate::controlplane::status::RouteState;
     let (name, destination) = (printable(&s.segment), printable(&s.destination));
     // names have no quotes (see `segments::check_name`), but spaces
     let argument = format!("{}={}", s.segment, s.destination);
     let carried = argument.parse::<crate::enroll::state::Carried>().ok();
     let argument = carried.map(|c| match name.contains(' ') {
-        true => format!("'{c}'"),
-        false => c.to_string(),
+        true => format!("'{c}'{network}"),
+        false => format!("{c}{network}"),
     });
     let state = match s.state {
         RouteState::Accepted => "used".to_string(),
@@ -78,11 +80,94 @@ fn segment_line(s: &crate::controlplane::status::OfferedDestination) -> String {
     format!("{name}, {destination}: {state}")
 }
 
+/// What names the network of `enrollment` in a command, if a node has
+/// `several`. As for `to_accept`, only names that need no quotes.
+fn network_option(
+    enrollment: &crate::controlplane::status::EnrollmentStatus,
+    several: bool,
+) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    match enrollment.network.as_deref().filter(|_| several) {
+        None => String::new(),
+        Some(n) if !n.is_empty() && !n.starts_with('-') && n.chars().all(plain) => {
+            format!(" --network {n}")
+        }
+        Some(_) => " --network <name>".into(),
+    }
+}
+
+/// An enrollment (of `several`), and what its network offers, for the
+/// overview.
+fn show_enrollment(
+    out: &mut String,
+    enrollment: &crate::controlplane::status::EnrollmentStatus,
+    several: bool,
+    now: u64,
+) {
+    let option = network_option(enrollment, several);
+    let network = enrollment.network.as_ref();
+    let network = network.map(|n| format!("{}, ", printable(n)));
+    let _ = writeln!(
+        out,
+        "enrollment:  {}{}",
+        network.unwrap_or_default(),
+        printable(&enrollment.server)
+    );
+    if let Some(reason) = &enrollment.left_out {
+        let _ = writeln!(
+            out,
+            "             not in this network for now: {}",
+            printable(reason)
+        );
+    }
+    if enrollment.bundle_expires < now {
+        let _ = writeln!(
+            out,
+            "             the network's configuration expired {}: the server hasn't been \
+             reached for days",
+            format_time(enrollment.bundle_expires)
+        );
+    }
+    if enrollment.sign_in {
+        let _ = writeln!(
+            out,
+            "             wants you to sign in again to stay in the network: peerlark reauth{option}"
+        );
+    }
+    if enrollment.machine {
+        let _ = writeln!(
+            out,
+            "             a machine: that server manages its firewall, routes and DNS zones"
+        );
+    }
+    for (i, notice) in enrollment.notices.iter().enumerate() {
+        let label = if i == 0 { "notices:" } else { "" };
+        let _ = writeln!(
+            out,
+            "{label:<13}{}  {}",
+            format_time(notice.time),
+            printable(&notice.text)
+        );
+    }
+    for (i, route) in enrollment.routes.iter().enumerate() {
+        let label = if i == 0 { "routes:" } else { "" };
+        let _ = writeln!(out, "{label:<13}{}", route_line(route, &option));
+    }
+    for (i, destination) in enrollment.segments.iter().enumerate() {
+        let label = if i == 0 { "segments:" } else { "" };
+        let _ = writeln!(out, "{label:<13}{}", segment_line(destination, &option));
+    }
+    for (i, zone) in enrollment.zones.iter().enumerate() {
+        let label = if i == 0 { "dns zones:" } else { "" };
+        let _ = writeln!(out, "{label:<13}{}", zone_line(zone, &option));
+    }
+}
+
 /// One of the bundle's DNS zones, for the overview.
-fn zone_line(z: &crate::controlplane::status::OfferedZone) -> String {
+fn zone_line(z: &crate::controlplane::status::OfferedZone, network: &str) -> String {
     use crate::controlplane::status::RouteState;
     let zone = printable(&z.zone);
-    let argument = zones::is_valid(&z.zone).then(|| z.zone.clone());
+    let argument = zones::is_valid(&z.zone).then(|| format!("{}{network}", z.zone));
     let public = match z.public {
         true => ", public names",
         false => "",
@@ -221,49 +306,9 @@ pub fn overview(status: &Status, now: u64, earlier: Option<&Earlier>) -> String 
         let error = failed.error.trim_end().replace('\n', "\n             ");
         let _ = writeln!(out, "reload:      failed {}: {error}", ago(failed.ago));
     }
-    if let Some(enrollment) = &status.enrollment {
-        let _ = writeln!(out, "enrollment:  {}", printable(&enrollment.server));
-        if enrollment.bundle_expires < now {
-            let _ = writeln!(
-                out,
-                "             the network's configuration expired {}: the server hasn't been \
-                 reached for days",
-                format_time(enrollment.bundle_expires)
-            );
-        }
-        if enrollment.sign_in {
-            let _ = writeln!(
-                out,
-                "             wants you to sign in again to stay in the network: peerlark reauth"
-            );
-        }
-        if enrollment.machine {
-            let _ = writeln!(
-                out,
-                "             a machine: that server manages its firewall, routes and DNS zones"
-            );
-        }
-        for (i, notice) in enrollment.notices.iter().enumerate() {
-            let label = if i == 0 { "notices:" } else { "" };
-            let _ = writeln!(
-                out,
-                "{label:<13}{}  {}",
-                format_time(notice.time),
-                printable(&notice.text)
-            );
-        }
-        for (i, route) in enrollment.routes.iter().enumerate() {
-            let label = if i == 0 { "routes:" } else { "" };
-            let _ = writeln!(out, "{label:<13}{}", route_line(route));
-        }
-        for (i, destination) in enrollment.segments.iter().enumerate() {
-            let label = if i == 0 { "segments:" } else { "" };
-            let _ = writeln!(out, "{label:<13}{}", segment_line(destination));
-        }
-        for (i, zone) in enrollment.zones.iter().enumerate() {
-            let label = if i == 0 { "dns zones:" } else { "" };
-            let _ = writeln!(out, "{label:<13}{}", zone_line(zone));
-        }
+    for enrollment in status.enrollment.iter().chain(&status.enrollments) {
+        let several = !status.enrollments.is_empty();
+        show_enrollment(&mut out, enrollment, several, now);
     }
     for (i, route) in status.routes.iter().enumerate() {
         let label = if i == 0 { "gateways:" } else { "" };
@@ -1064,6 +1109,7 @@ mod tests {
             reloaded: None,
             reload_failed: None,
             enrollment: None,
+            enrollments: Vec::new(),
             peers: vec![
                 PeerStatus {
                     address: "fd00::2".into(),
@@ -1635,14 +1681,17 @@ fd00::2  fd00::3  0s
             OfferedDestination, OfferedRoute, OfferedZone, RouteState,
         };
         let taken = |zone: &str| {
-            zone_line(&OfferedZone {
-                zone: zone.into(),
-                servers: vec!["fd00::1".into()],
-                state: RouteState::LeftOut,
-                public: false,
-                reason: Some("the network work has it".into()),
-                taken_by: Some("work".into()),
-            })
+            zone_line(
+                &OfferedZone {
+                    zone: zone.into(),
+                    servers: vec!["fd00::1".into()],
+                    state: RouteState::LeftOut,
+                    public: false,
+                    reason: Some("the network work has it".into()),
+                    taken_by: Some("work".into()),
+                },
+                "",
+            )
         };
         assert_eq!(
             taken("lab"),
@@ -1651,40 +1700,60 @@ fd00::2  fd00::3  0s
         );
         assert!(!taken("$(id)").contains("peerlark accept"));
         let line = |zone: &str| {
-            zone_line(&OfferedZone {
-                zone: zone.into(),
-                servers: vec!["fd00::1".into()],
-                state: RouteState::Undecided,
-                public: false,
-                reason: None,
-                taken_by: None,
-            })
+            zone_line(
+                &OfferedZone {
+                    zone: zone.into(),
+                    servers: vec!["fd00::1".into()],
+                    state: RouteState::Undecided,
+                    public: false,
+                    reason: None,
+                    taken_by: None,
+                },
+                "",
+            )
         };
         assert!(line("corp.example").contains(": peerlark accept corp.example (or"));
         assert!(!line("$(id)").contains("peerlark accept"));
         let line = |prefix: &str| {
-            route_line(&OfferedRoute {
-                prefix: prefix.into(),
-                via: "fd00::1".into(),
-                backups: Vec::new(),
-                state: RouteState::Rejected,
-                public: false,
-                reason: None,
-            })
+            route_line(
+                &OfferedRoute {
+                    prefix: prefix.into(),
+                    via: "fd00::1".into(),
+                    backups: Vec::new(),
+                    state: RouteState::Rejected,
+                    public: false,
+                    reason: None,
+                },
+                "",
+            )
         };
         assert!(line("10.0.0.0/8").contains("(peerlark accept 10.0.0.0/8 to use it)"));
         assert!(!line("10.0.0.0/8;id").contains("peerlark accept"));
         let line = |segment: &str| {
-            segment_line(&OfferedDestination {
-                segment: segment.into(),
-                destination: "224.0.0.167:53317".into(),
-                state: RouteState::Undecided,
-                reason: None,
-            })
+            segment_line(
+                &OfferedDestination {
+                    segment: segment.into(),
+                    destination: "224.0.0.167:53317".into(),
+                    state: RouteState::Undecided,
+                    reason: None,
+                },
+                "",
+            )
         };
         assert!(
             line("my friends").contains(": peerlark accept 'my friends=224.0.0.167:53317' (or")
         );
+        let network = |name: &str, several| {
+            let enrollment = crate::controlplane::status::EnrollmentStatus {
+                network: Some(name.into()),
+                ..Default::default()
+            };
+            network_option(&enrollment, several)
+        };
+        assert_eq!(network("work", false), "");
+        assert_eq!(network("work", true), " --network work");
+        assert_eq!(network("$(id)", true), " --network <name>");
+        assert_eq!(network("--x", true), " --network <name>");
         assert!(!line("a';id;'").contains("peerlark accept"));
     }
 }

@@ -84,6 +84,7 @@ pub mod system_dns;
 use std::{
     io,
     net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -92,7 +93,7 @@ use crate::{
         cert::{CertError, Certificate, TrustAnchors},
         control::{
             Lighthouses, NetworkSettings, Relays, Server, Settings, Timers, WebSocketSettings,
-            networks_error,
+            identities_error,
         },
         handshake::Identity,
         psk::{Psk, PskConfig},
@@ -100,7 +101,7 @@ use crate::{
     },
     dataplane::aead::TAG_LEN,
     node::{
-        config::{Config, HostAddr, Source, WebSocketMode},
+        config::{Config, Enrolled, HostAddr, Source, WebSocketMode},
         files::{LABEL_PRIVATE_KEY, decode_ca, decode_certificate, decode_key, decode_psk},
     },
     util::prefix::Prefix,
@@ -139,6 +140,12 @@ fn load_identity(config: &Config) -> io::Result<Identity> {
         }
     };
     let anchors = verify_own(config, &certificate)?;
+    for entry in config.expired_blocks(now()) {
+        log::warn!(
+            entry = entry.describe();
+            "a blocked certificate or key has expired, and could be removed from the configuration"
+        );
+    }
     if certificate.tbs().public_key != *key.public_key() {
         return Err(invalid("the key doesn't belong to the certificate"));
     }
@@ -202,7 +209,7 @@ fn load_networks(config: &Config) -> io::Result<Vec<NetworkSettings>> {
         })
         .collect::<io::Result<Vec<_>>>()?;
     let named = networks.iter().map(|n| (n.name.as_deref(), &n.identity));
-    if let Some(e) = networks_error(named) {
+    if let Some(e) = identities_error(named) {
         return Err(invalid(e));
     }
     // a route's packets have our address in its gateways' network
@@ -255,12 +262,6 @@ fn verify_own(config: &Config, certificate: &Certificate) -> io::Result<TrustAnc
     let anchors = TrustAnchors::new(anchors)
         .with_pinned(config.trusted.iter().copied())
         .with_blocklist(config.blocklist());
-    for entry in config.expired_blocks(now()) {
-        log::warn!(
-            entry = entry.describe();
-            "a blocked certificate or key has expired, and could be removed from the configuration"
-        );
-    }
     // an unsigned certificate is for our peers to pin, not us
     match certificate.verify(&anchors, now()) {
         Ok(_) | Err(CertError::NotPinned) => {}
@@ -323,7 +324,7 @@ impl SystemInfo {
             true => crate::sys::dns::servers(),
             false => Vec::new(),
         };
-        let enrollment = config.enrolled.as_ref().is_some_and(|e| e.server_is_name());
+        let enrollment = config.enrollments().next().is_some();
         if !config.has_host_names() && !enrollment {
             return Ok(SystemInfo {
                 usual_servers,
@@ -344,15 +345,50 @@ impl SystemInfo {
     }
 }
 
-/// Whether an enrolled node's certificate has expired: then it doesn't
-/// start yet, but waits for a new one from the enrollment server (renewed,
+/// The enrollments of a running node, for whoever stores their bundles.
+#[derive(Clone, Default)]
+pub struct Enrollments {
+    /// Their state directories.
+    pub dirs: Vec<PathBuf>,
+    /// We're also in a network without one.
+    pub own_network: bool,
+}
+
+impl Enrollments {
+    pub fn of(config: &Config) -> Enrollments {
+        Enrollments {
+            dirs: config.enrollment_dirs().map(Path::to_owned).collect(),
+            own_network: config.has_own_network(),
+        }
+    }
+
+    /// When the certificates of the enrollments but `dir`'s expire, where
+    /// the server didn't remove the device.
+    fn others(&self, dir: &Path) -> impl Iterator<Item = u64> {
+        let others = self.dirs.iter().filter(move |other| *other != dir);
+        others.filter_map(|dir| crate::enroll::state::certificate_expiry(dir).ok()?)
+    }
+
+    /// Whether the node goes on after it was removed from the network of
+    /// the enrollment in `dir`: it's in another one.
+    pub fn others_run(&self, dir: &Path) -> bool {
+        self.own_network || self.others(dir).any(|expiry| expiry > now())
+    }
+
+    /// Whether a node that waits for a certificate (see `must_wait`) still
+    /// waits for another one than that of the enrollment in `dir`.
+    pub fn others_wait(&self, dir: &Path) -> bool {
+        self.others(dir).next().is_some()
+    }
+}
+
+/// Whether an enrolled node's certificate has expired (with several
+/// networks: there's none it can be in): then it doesn't start yet, but waits for a new one from the enrollment server (renewed,
 /// or after signing in again), with only its enrollment thread and the
 /// local API running.
 pub fn must_wait(config: &Config) -> bool {
-    config
-        .enrolled
-        .as_ref()
-        .is_some_and(|e| !crate::enroll::state::certificate_valid(&e.bundle, now()))
+    let expired = |e: &Enrolled| !crate::enroll::state::certificate_valid(&e.bundle, now());
+    config.no_network || config.networks.is_empty() && config.enrolled.as_ref().is_some_and(expired)
 }
 
 /// The local API's answer while waiting (see `must_wait`).
@@ -368,11 +404,11 @@ fn dns_servers(config: &Config, system: &[SocketAddr]) -> Vec<SocketAddr> {
     }
 }
 
-/// The enrollment thread's lookup of its server's name, in the sandbox
-/// (None if the server is given by its address). Without DNS servers, only
-/// the hosts file: the node runs without the enrollment server for a while.
+/// The enrollment thread's lookup of its servers' names, in the sandbox
+/// (None without an enrollment). Without DNS servers, only the hosts file:
+/// the node runs without the enrollment servers for a while.
 pub fn enrollment_lookup(config: &Config, system: &SystemInfo) -> Option<dns::Blocking> {
-    config.enrolled.as_ref().filter(|e| e.server_is_name())?;
+    config.enrollments().next()?;
     Some(dns::Blocking::new(
         dns_servers(config, &system.dns_servers),
         dns::parse_hosts(&system.hosts),
@@ -418,30 +454,45 @@ fn settings(config: &Config) -> Settings {
         max_ciphertext_len: usize::from(config.mtu) + TAG_LEN,
         routes: config.routes(),
         dns_zone: config.dns.serve.as_ref().map(|s| s.zone.clone()),
-        enrollment: config.enrolled.as_ref().map(|enrolled| {
-            let bundle = enrolled.bundle.bundle();
-            EnrollmentStatus {
-                server: bundle.server.clone(),
-                bundle_expires: bundle.expires,
-                notices: bundle
-                    .notices
-                    .iter()
-                    .map(|n| NoticeStatus {
-                        id: n.id,
-                        time: n.time,
-                        text: n.text.clone(),
-                    })
-                    .collect(),
-                dir: enrolled.dir.display().to_string(),
-                // the enrollment thread knows (see `agent::SignIn`)
-                sign_in: false,
-                machine: config.machine,
-                routes: config.offered_routes.clone(),
-                segments: config.offered_segments.clone(),
-                zones: config.offered_zones.clone(),
-            }
-        }),
+        enrollments: enrollments(config),
     }
+}
+
+/// The enrollments of `config`, for `Settings`: the first network's first,
+/// then the others', and those of networks left out.
+fn enrollments(config: &Config) -> Vec<EnrollmentStatus> {
+    let status = |name: &Option<String>, enrolled: &Enrolled| {
+        let bundle = enrolled.bundle.bundle();
+        let notices = bundle.notices.iter().map(|n| NoticeStatus {
+            id: n.id,
+            time: n.time,
+            text: n.text.clone(),
+        });
+        EnrollmentStatus {
+            network: name.clone(),
+            server: bundle.server.clone(),
+            bundle_expires: bundle.expires,
+            notices: notices.collect(),
+            dir: enrolled.dir.display().to_string(),
+            // the enrollment thread knows `sign_in` (see `agent::SignIn`)
+            ..EnrollmentStatus::default()
+        }
+    };
+    let used = config.all_networks().filter_map(|network| {
+        Some(EnrollmentStatus {
+            machine: network.machine,
+            routes: network.offered_routes.clone(),
+            segments: network.offered_segments.clone(),
+            zones: network.offered_zones.clone(),
+            ..status(&network.name, network.enrolled.as_ref()?)
+        })
+    });
+    let aside = config.aside.iter().map(|aside| EnrollmentStatus {
+        machine: aside.enrolled.decisions.machine,
+        left_out: Some(aside.reason.clone()),
+        ..status(&aside.name, &aside.enrolled)
+    });
+    used.chain(aside).collect()
 }
 
 #[cfg(test)]

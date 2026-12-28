@@ -272,7 +272,7 @@ impl Server {
                 Ok(Response::ok())
             }
             Request::Refresh { network } => {
-                let answer = ask_node(&network, &NodeRequest::Refresh)?;
+                let answer = ask_node(&network, &NodeRequest::Refresh { network: None })?;
                 Ok(Response {
                     refreshed: answer.refreshed,
                     ..Response::ok()
@@ -280,7 +280,7 @@ impl Server {
             }
             Request::Reauth { network } => {
                 let (_, server) = network::enrollment(&network)?;
-                let answer = ask_node(&network, &NodeRequest::Reauth)?;
+                let answer = ask_node(&network, &NodeRequest::Reauth { network: None })?;
                 let url = answer.url.unwrap_or_default();
                 // the node may be compromised, and would send the user to a
                 // page of its choice (as `weft reauth`)
@@ -297,7 +297,10 @@ impl Server {
             Request::ReauthCode { network, code } => {
                 let answer = node_api::request(
                     &network::local_api(&network)?,
-                    &NodeRequest::ReauthCode { code },
+                    &NodeRequest::ReauthCode {
+                        network: None,
+                        code,
+                    },
                 )?;
                 Ok(Response {
                     ok: answer.ok,

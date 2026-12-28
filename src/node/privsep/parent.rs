@@ -6,9 +6,12 @@
 
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitStatus,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -16,7 +19,7 @@ use std::{
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 
 use super::{Link, Loaded, MAX_TO_PARENT, Start, ToNode, ToParent, TunInfo};
-use crate::node::interfaces::Discovery;
+use crate::node::{Enrollments, interfaces::Discovery};
 use crate::{
     dataplane::{udp::bind_sockets, websocket},
     enroll::{message::SignedBundle, state},
@@ -107,7 +110,7 @@ pub fn run(config_path: &Path) -> io::Result<()> {
         if !wait_for_certificate(&config, loaded)? {
             return Ok(());
         }
-        Loaded::read(config_path, |_| Ok(()))?
+        Loaded::read(config_path, secure_enrollment)?
     } else {
         (loaded, config)
     };
@@ -209,6 +212,7 @@ pub fn run(config_path: &Path) -> io::Result<()> {
     let (reloads_tx, reloads) = bounded::<Asked>(4);
     let (replies_tx, replies) = bounded::<Result<(), String>>(1);
     let (gone_tx, gone) = bounded::<()>(0);
+    let enrollments = Mutex::new(Enrollments::of(&config));
     let discovery = Discovery::new(&config);
     let (stop_watching, watching) = bounded::<()>(0);
     let killer = child.killer();
@@ -217,6 +221,7 @@ pub fn run(config_path: &Path) -> io::Result<()> {
         let stopping = &stopping;
         let running = &config;
         let discovery = &discovery;
+        let enrollments = &enrollments;
         let (killer, gone) = (&killer, &gone);
         let spawned = thread::Builder::new()
             .name("signals".into())
@@ -267,6 +272,7 @@ pub fn run(config_path: &Path) -> io::Result<()> {
                                     &mut full_tunnel,
                                     &mut system_dns,
                                     discovery,
+                                    enrollments,
                                 ),
                                 Err(RecvTimeoutError::Timeout) => Ok(()),
                                 Err(RecvTimeoutError::Disconnected) => return,
@@ -298,13 +304,12 @@ pub fn run(config_path: &Path) -> io::Result<()> {
                     });
                 })
         });
-        let enrollment = config.enrollment.as_deref();
         let result = spawned.and_then(|_| {
             serve(
                 link,
                 &reloads_tx,
                 &replies_tx,
-                enrollment,
+                enrollments,
                 stopping,
                 &removed,
             )
@@ -364,18 +369,18 @@ fn limit(config_path: &Path, config: &crate::node::config::Config) -> io::Result
             ));
         }
     }
-    if let Some(dir) = &config.enrollment {
-        crate::enroll::state::check_writable(dir)?;
+    for dir in config.enrollment_dirs() {
+        state::check_writable(dir)?;
     }
     Ok(())
 }
 
-/// On Windows, an enrollment's state directory and files for
+/// On Windows, the enrollments' state directories and files for
 /// administrators only, before the key is read (see `state::secure`): one
 /// that an older `weft enroll` created let Users read the key.
 pub(crate) fn secure_enrollment(config: &crate::node::config::Config) -> io::Result<()> {
     #[cfg(windows)]
-    if let Some(dir) = &config.enrollment {
+    for dir in config.enrollment_dirs() {
         crate::enroll::state::secure(dir)?;
     }
     #[cfg(not(windows))]
@@ -389,7 +394,7 @@ fn serve(
     link: &Link,
     reloads: &Sender<Asked>,
     replies: &Sender<Result<(), String>>,
-    enrollment: Option<&Path>,
+    enrollments: &Mutex<Enrollments>,
     stopping: &AtomicBool,
     removed: &AtomicBool,
 ) -> io::Result<()> {
@@ -414,11 +419,15 @@ fn serve(
                     )?;
                 }
             }
-            message @ (ToParent::StoreKey(_) | ToParent::StoreBundle(_)) => {
-                let Some(bundle) = store(link, enrollment, message)? else {
+            message @ (ToParent::StoreKey(..) | ToParent::StoreBundle(..)) => {
+                let known = enrollments
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let Some((dir, bundle)) = store(link, &known, message)? else {
                     continue;
                 };
-                if bundle.bundle().network.is_none() {
+                if bundle.bundle().network.is_none() && !known.others_run(&dir) {
                     removed.store(true, Ordering::Relaxed);
                     stopping.store(true, Ordering::Relaxed);
                     link.send(&ToNode::Stop, &[])?;
@@ -432,30 +441,34 @@ fn serve(
 }
 
 /// Store what an enrolled node's thread sends (a bundle checked again: the
-/// node may be compromised), and answer it. Returns the stored bundle.
+/// node may be compromised, so it doesn't say where to store it either),
+/// and answer it. Returns the enrollment's directory and the stored bundle.
 fn store(
     link: &Link,
-    enrollment: Option<&Path>,
+    enrollments: &Enrollments,
     message: ToParent,
-) -> io::Result<Option<SignedBundle>> {
-    let Some(dir) = enrollment else {
-        link.send(&ToNode::Stored(Err("not enrolled".into())), &[])?;
+) -> io::Result<Option<(PathBuf, SignedBundle)>> {
+    let (ToParent::StoreKey(named, _) | ToParent::StoreBundle(named, _)) = &message else {
+        unreachable!("only StoreKey and StoreBundle");
+    };
+    let Some(dir) = enrollments.dirs.iter().find(|dir| *dir == named) else {
+        link.send(&ToNode::Stored(Err("not enrolled there".into())), &[])?;
         return Ok(None);
     };
     let (result, bundle) = match message {
-        ToParent::StoreKey(key) => (
+        ToParent::StoreKey(_, key) => (
             files::decode_key(files::LABEL_PRIVATE_KEY, &key.0)
                 .and_then(|key| state::store_new_key(dir, &key)),
             None,
         ),
-        ToParent::StoreBundle(bytes) => match state::store_checked(dir, &bytes, now()) {
+        ToParent::StoreBundle(_, bytes) => match state::store_checked(dir, &bytes, now()) {
             Ok(bundle) => (Ok(()), Some(bundle)),
             Err(e) => (Err(e), None),
         },
         _ => unreachable!("only StoreKey and StoreBundle"),
     };
     link.send(&ToNode::Stored(result.map_err(|e| e.to_string())), &[])?;
-    Ok(bundle)
+    Ok(bundle.map(|bundle| (dir.clone(), bundle)))
 }
 
 /// How waiting for a certificate ended (see `wait_for_certificate`).
@@ -503,7 +516,7 @@ fn wait_for_certificate(config: &crate::node::config::Config, loaded: Loaded) ->
     drop(api);
     let stopping = AtomicBool::new(false);
     let signals_handle = signals.handle();
-    let enrollment = config.enrollment.as_deref();
+    let enrollments = Enrollments::of(config);
     let (gone_tx, gone) = bounded::<()>(0);
     let killer = child.killer();
     let result = thread::scope(|scope| {
@@ -523,7 +536,7 @@ fn wait_for_certificate(config: &crate::node::config::Config, loaded: Loaded) ->
                         }
                     }
                 });
-        let result = spawned.and_then(|_| serve_waiting(link, enrollment));
+        let result = spawned.and_then(|_| serve_waiting(link, &enrollments));
         link.close();
         signals_handle.close();
         drop(gone_tx);
@@ -546,8 +559,9 @@ fn wait_for_certificate(config: &crate::node::config::Config, loaded: Loaded) ->
 }
 
 /// The waiting node's messages, until a valid certificate is stored (then
-/// it's told to stop), the device was removed, or the node is gone.
-fn serve_waiting(link: &Link, enrollment: Option<&Path>) -> io::Result<Waited> {
+/// it's told to stop), the device was removed everywhere, or the node is
+/// gone.
+fn serve_waiting(link: &Link, enrollments: &Enrollments) -> io::Result<Waited> {
     loop {
         let Some((message, fds)) = link.recv::<ToParent>(MAX_TO_PARENT)? else {
             return Ok(Waited::Gone);
@@ -564,11 +578,14 @@ fn serve_waiting(link: &Link, enrollment: Option<&Path>) -> io::Result<Waited> {
                     "a message the node can't send while waiting",
                 ));
             }
-            message @ (ToParent::StoreKey(_) | ToParent::StoreBundle(_)) => {
-                let Some(bundle) = store(link, enrollment, message)? else {
+            message @ (ToParent::StoreKey(..) | ToParent::StoreBundle(..)) => {
+                let Some((dir, bundle)) = store(link, enrollments, message)? else {
                     continue;
                 };
                 let waited = if bundle.bundle().network.is_none() {
+                    if enrollments.others_wait(&dir) {
+                        continue;
+                    }
                     Waited::Removed
                 } else if state::certificate_valid(&bundle, now()) {
                     Waited::Ready
@@ -584,6 +601,7 @@ fn serve_waiting(link: &Link, enrollment: Option<&Path>) -> io::Result<Waited> {
 
 /// Read the configuration again, have the node apply it, and then the TUN
 /// device's MTU, addresses and routes where they changed (see `DeviceSettings`).
+#[allow(clippy::too_many_arguments)]
 fn reload(
     config_path: &Path,
     link: &Link,
@@ -592,9 +610,26 @@ fn reload(
     full_tunnel: &mut FullTunnel,
     system_dns: &mut SystemDns,
     discovery: &Discovery,
+    enrollments: &Mutex<Enrollments>,
 ) -> Result<(), String> {
-    let (loaded, config) = Loaded::read(config_path, |_| Ok(())).map_err(|e| e.to_string())?;
+    let (loaded, config) =
+        Loaded::read(config_path, secure_enrollment).map_err(|e| e.to_string())?;
     warn_if_readable(config_path, &config);
+    if crate::node::must_wait(&config) {
+        return Err(crate::node::WAITING.into());
+    }
+    // those of the new configuration, too, from now on: the node may store
+    // something in them right away
+    let new = Enrollments::of(&config);
+    {
+        let mut known = enrollments.lock().unwrap_or_else(|e| e.into_inner());
+        for dir in &new.dirs {
+            if !known.dirs.contains(dir) {
+                state::check_writable(dir).map_err(|e| e.to_string())?;
+                known.dirs.push(dir.clone());
+            }
+        }
+    }
     let wanted = Wanted::of(&config).map_err(|e| e.to_string())?;
     // an answer that came too late for an earlier reload
     while replies.try_recv().is_ok() {}
@@ -603,6 +638,7 @@ fn reload(
     replies
         .recv_timeout(RELOAD_TIMEOUT)
         .map_err(|_| "the node didn't apply the configuration".to_string())??;
+    *enrollments.lock().unwrap_or_else(|e| e.into_inner()) = new;
     discovery.set(&config);
     let zones = system_dns.wanted(&config, &wanted.addresses);
     device.apply(wanted).map_err(|e| e.to_string())?;

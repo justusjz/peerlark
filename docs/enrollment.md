@@ -368,8 +368,8 @@ case before half the time to `expires` has passed; a lifetime of three days is r
 Bundle expiry is independent of the certificate's: the certificate is renewed through Renew, at
 `renew_after`.
 
-`removed` means the server removed the device (or its user). The device stops its node, deletes
-its key, keeps the bundle to show why, and stops polling.
+`removed` means the server removed the device (or its user). The device stops its node (one that is in
+other networks, too, only leaves this one), deletes its key, keeps the bundle to show why, and stops polling.
 
 ### Split DNS
 

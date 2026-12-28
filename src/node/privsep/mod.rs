@@ -94,12 +94,13 @@ pub enum ToParent {
     /// answer with `ReloadAnswer`.
     ReloadRequest,
     /// An enrolled node's renewal: store this new key (see
-    /// `enroll::state`), and answer with `Stored`.
-    StoreKey(Secret),
+    /// `enroll::state`), and answer with `Stored`. With the enrollment's
+    /// state directory, as the configuration has it.
+    StoreKey(PathBuf, Secret),
     /// An enrolled node's new bundle from the enrollment server: check it,
     /// store it, answer with `Stored`, and reload (or stop the node if it
-    /// says the device was removed).
-    StoreBundle(Vec<u8>),
+    /// says the device was removed, and it's in no other network).
+    StoreBundle(PathBuf, Vec<u8>),
 }
 
 /// What `ToNode::Start` says besides `Loaded`.
@@ -136,6 +137,8 @@ pub struct Loaded {
     pub no_resolver: Option<String>,
     /// `Config::no_default_route`.
     pub no_default_route: Option<String>,
+    /// `Config::read_at`.
+    pub read_at: u64,
     pub system: SystemInfo,
 }
 
@@ -160,6 +163,7 @@ impl Loaded {
         if let Some(missing) = super::sandbox::missing_capability() {
             config.no_default_route.get_or_insert(missing);
         }
+        config.read_at = crate::node::now();
         config.finish_renewal();
         config.warn_exposed_secrets();
         let mut read = Vec::new();
@@ -174,6 +178,7 @@ impl Loaded {
             files: read,
             no_resolver: config.no_resolver.clone(),
             no_default_route: config.no_default_route.clone(),
+            read_at: config.read_at,
             system,
         };
         Ok((loaded, config))
@@ -184,6 +189,7 @@ impl Loaded {
         let mut config = Config::parse(&self.config.0).map_err(invalid)?;
         config.set_system_dns(self.no_resolver.clone());
         config.no_default_route.clone_from(&self.no_default_route);
+        config.read_at = self.read_at;
         config.read_files(|path| {
             self.files
                 .iter()
@@ -206,7 +212,7 @@ impl Loaded {
 /// others too) to the networks it serves.
 pub fn connects(config: &Config) -> bool {
     config.opens_websockets()
-        || config.enrolled.is_some()
+        || config.enrollments().next().is_some()
         || config.runs_resolver()
         || config.uses_gateway_proxy()
 }
@@ -228,6 +234,12 @@ pub trait Message: Sized {
     fn to_value(&self) -> io::Result<Value<'_>>;
     /// `None` if the map isn't one of our messages.
     fn from_value(value: &Value) -> Option<Self>;
+}
+
+/// A path in a message: they come from the configuration, which is UTF-8.
+fn utf8(path: &Path) -> io::Result<&str> {
+    path.to_str()
+        .ok_or_else(|| invalid(format!("{}: not UTF-8", path.display())))
 }
 
 /// The fields of a map with text keys and no fields but `known`.
@@ -388,10 +400,17 @@ impl Message for ToParent {
             ToParent::Started => message("started", []),
             ToParent::Reloaded(result) => message("reloaded", error_field(result)),
             ToParent::ReloadRequest => message("reload_request", []),
-            ToParent::StoreKey(key) => message("store_key", [("key", key.0.as_str().into())]),
-            ToParent::StoreBundle(bundle) => {
-                message("store_bundle", [("bundle", Value::Bytes(bundle.into()))])
-            }
+            ToParent::StoreKey(dir, key) => message(
+                "store_key",
+                [("dir", utf8(dir)?.into()), ("key", key.0.as_str().into())],
+            ),
+            ToParent::StoreBundle(dir, bundle) => message(
+                "store_bundle",
+                [
+                    ("dir", utf8(dir)?.into()),
+                    ("bundle", Value::Bytes(bundle.into())),
+                ],
+            ),
         })
     }
 
@@ -408,12 +427,14 @@ impl Message for ToParent {
                 ToParent::ReloadRequest
             }
             "store_key" => {
-                let f = strict(value, &["type", "key"])?;
-                ToParent::StoreKey(Secret::from(f.get("key")?)?)
+                let f = strict(value, &["type", "dir", "key"])?;
+                let dir = f.get("dir")?.as_text()?.into();
+                ToParent::StoreKey(dir, Secret::from(f.get("key")?)?)
             }
             "store_bundle" => {
-                let f = strict(value, &["type", "bundle"])?;
-                ToParent::StoreBundle(f.get("bundle")?.as_bytes()?.to_vec())
+                let f = strict(value, &["type", "dir", "bundle"])?;
+                let dir = f.get("dir")?.as_text()?.into();
+                ToParent::StoreBundle(dir, f.get("bundle")?.as_bytes()?.to_vec())
             }
             _ => return None,
         })
@@ -458,10 +479,10 @@ impl Loaded {
             .files
             .iter()
             .map(|(path, text)| {
-                let path = path
-                    .to_str()
-                    .ok_or_else(|| invalid(format!("{}: not UTF-8", path.display())))?;
-                Ok(Value::Array(vec![path.into(), text.0.as_str().into()]))
+                Ok(Value::Array(vec![
+                    utf8(path)?.into(),
+                    text.0.as_str().into(),
+                ]))
             })
             .collect::<io::Result<_>>()?;
         let system = Value::map([
@@ -476,6 +497,7 @@ impl Loaded {
         let fields = [
             ("config", self.config.0.as_str().into()),
             ("files", Value::Array(files)),
+            ("read_at", self.read_at.into()),
             ("system", system),
         ];
         Ok(Value::map(
@@ -493,6 +515,7 @@ impl Loaded {
             &[
                 "config",
                 "files",
+                "read_at",
                 "system",
                 "no_resolver",
                 "no_default_route",
@@ -517,6 +540,7 @@ impl Loaded {
             files,
             no_resolver: reason("no_resolver")?,
             no_default_route: reason("no_default_route")?,
+            read_at: f.get("read_at")?.as_uint()?,
             system: SystemInfo {
                 dns_servers: addresses_from(system.get("dns_servers")?)?,
                 hosts: system.get("hosts")?.as_text()?.to_owned(),
@@ -598,6 +622,7 @@ mod tests {
 
     fn loaded() -> Loaded {
         Loaded {
+            read_at: 5,
             config: Secret(Zeroizing::new(CONFIG.into())),
             files: ["a.crt", "a.key", "ca.crt"]
                 .map(|p| {
@@ -667,8 +692,8 @@ mod tests {
             ToParent::Started,
             ToParent::ReloadRequest,
             ToParent::Reloaded(Err("x".into())),
-            ToParent::StoreKey(Secret(Zeroizing::new("key".into()))),
-            ToParent::StoreBundle(vec![1, 2, 3]),
+            ToParent::StoreKey("home".into(), Secret(Zeroizing::new("key".into()))),
+            ToParent::StoreBundle("home".into(), vec![1, 2, 3]),
         ] {
             node.send(&message, &[]).unwrap();
             let (got, _) = parent.recv::<ToParent>(MAX_TO_PARENT).unwrap().unwrap();

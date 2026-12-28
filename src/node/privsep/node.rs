@@ -5,15 +5,15 @@
 //! the parent for reloads, and applies the configurations the parent
 //! sends, until the parent tells it to stop (or goes away).
 
-use std::{io, thread, time::Duration};
+use std::{io, path::Path, thread, time::Duration};
 
-use crossbeam_channel::{Receiver, Sender, bounded};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 
 use super::{Link, Loaded, MAX_TO_NODE, Secret, Start, ToNode, ToParent};
 use crate::{
     controlplane::sign::SigningKey,
     enroll::{
-        agent::{self, Agent, Store},
+        agent::{self, SignIn, Store},
         https::{self, Https},
         message::SignedBundle,
     },
@@ -102,12 +102,12 @@ fn run_node() -> io::Result<()> {
 
     let config = loaded.config()?;
     logging::set_level(config.log_level);
-    // an enrolled node talks to the enrollment server, with the system's
-    // root certificates, read before the sandbox, and looks up its name
+    // an enrolled node talks to its enrollment servers, with the system's
+    // root certificates, read before the sandbox, and looks up their names
     // itself
-    let agent = config.enrolled.as_ref().map(Agent::new).transpose()?;
-    let https = agent
-        .is_some()
+    let sign_in = SignIn::default();
+    let agents = agent::agents(&config, &sign_in)?;
+    let https = (!agents.is_empty())
         .then(|| enrollment_client(&config, &loaded))
         .transpose()?;
     let (sandbox, lock_memory) = (config.sandbox, config.lock_memory);
@@ -133,10 +133,11 @@ fn run_node() -> io::Result<()> {
     let api_handle = api.handle();
     let (answers_tx, answers) = bounded::<Result<(), String>>(1);
     let (stored_tx, stored) = bounded::<Result<(), String>>(1);
-    let (stop_agent, commands) = bounded(4);
+    // never full: a reload tells the thread, which may be waiting for it
+    let (stop_agent, commands) = unbounded();
     // `weft reauth`, through the local API to the enrollment thread
-    let reauth = agent.as_ref().map(|_| stop_agent.clone());
-    let sign_in = agent.as_ref().map(Agent::sign_in).unwrap_or_default();
+    let reauth = https.as_ref().map(|_| stop_agent.clone());
+    let enrolling = reauth.clone().map(|commands| (commands, sign_in.clone()));
     thread::scope(|scope| {
         let link = &link;
         let node = &node;
@@ -163,22 +164,24 @@ fn run_node() -> io::Result<()> {
                     Request::Hostmap => Response::hostmap_of(node.hostmap()),
                     Request::Relay => Response::relay_of(node.relay()),
                     Request::Conntrack { peer } => Response::conntrack_of(node.conntrack(peer)),
-                    request @ (Request::Reauth | Request::ReauthCode { .. } | Request::Refresh) => {
-                        agent::api_reauth(reauth.as_ref(), request)
-                    }
+                    request @ (Request::Reauth { .. }
+                    | Request::ReauthCode { .. }
+                    | Request::Refresh { .. }) => agent::api_reauth(reauth.as_ref(), request),
                 })
             })
             .and_then(|_| {
                 thread::Builder::new()
                     .name("parent".into())
-                    .spawn_scoped(scope, move || serve(link, node, &answers_tx, &stored_tx))
+                    .spawn_scoped(scope, move || {
+                        serve(link, node, &answers_tx, &stored_tx, enrolling)
+                    })
             })
-            .and_then(|_| match agent.zip(https) {
-                Some((agent, https)) => thread::Builder::new()
+            .and_then(|_| match https {
+                Some(https) => thread::Builder::new()
                     .name("enroll".into())
                     .spawn_scoped(scope, move || {
                         let store = ParentStore { link, stored };
-                        if let Err(e) = agent::run(agent, https, store, &commands) {
+                        if let Err(e) = agent::run(agents, https, store, &commands, true) {
                             log::error!(error:% = e; "enrollment failed");
                         }
                     })
@@ -229,11 +232,10 @@ fn wait(link: &Link, loaded: Loaded, fds: Vec<OwnedHandle>) -> io::Result<()> {
     let api = sys::api::Listener::from_handle(api)?;
     let config = loaded.config()?;
     logging::set_level(config.log_level);
-    let enrolled = config
-        .enrolled
-        .as_ref()
-        .ok_or_else(|| invalid("told to wait, but not enrolled"))?;
-    let agent = Agent::new(enrolled)?;
+    let agents = agent::agents(&config, &SignIn::default())?;
+    if agents.is_empty() {
+        return Err(invalid("told to wait, but not enrolled"));
+    }
     let https = enrollment_client(&config, &loaded)?;
     enter_sandbox(config.sandbox, config.lock_memory, true, false)?;
     drop((config, loaded));
@@ -248,9 +250,9 @@ fn wait(link: &Link, loaded: Loaded, fds: Vec<OwnedHandle>) -> io::Result<()> {
             .name("api".into())
             .spawn_scoped(scope, move || {
                 api::serve(api, |request| match request {
-                    request @ (Request::Reauth | Request::ReauthCode { .. } | Request::Refresh) => {
-                        agent::api_reauth(Some(&reauth), request)
-                    }
+                    request @ (Request::Reauth { .. }
+                    | Request::ReauthCode { .. }
+                    | Request::Refresh { .. }) => agent::api_reauth(Some(&reauth), request),
                     _ => Response::error(crate::node::WAITING),
                 })
             })
@@ -259,7 +261,7 @@ fn wait(link: &Link, loaded: Loaded, fds: Vec<OwnedHandle>) -> io::Result<()> {
                     .name("enroll".into())
                     .spawn_scoped(scope, move || {
                         let store = ParentStore { link, stored };
-                        if let Err(e) = agent::run(agent, https, store, &commands) {
+                        if let Err(e) = agent::run(agents, https, store, &commands, false) {
                             log::error!(error:% = e; "enrollment failed");
                         }
                     })
@@ -305,13 +307,14 @@ impl ParentStore<'_> {
 }
 
 impl Store for ParentStore<'_> {
-    fn new_key(&mut self, key: &SigningKey) -> io::Result<()> {
+    fn new_key(&mut self, dir: &Path, key: &SigningKey) -> io::Result<()> {
         let text = files::encode_key(files::LABEL_PRIVATE_KEY, key);
-        self.send(&ToParent::StoreKey(Secret(text)))
+        self.send(&ToParent::StoreKey(dir.to_owned(), Secret(text)))
     }
 
-    fn bundle(&mut self, bundle: &SignedBundle) -> io::Result<()> {
-        self.send(&ToParent::StoreBundle(bundle.as_bytes().to_vec()))
+    fn bundle(&mut self, dir: &Path, bundle: &SignedBundle) -> io::Result<()> {
+        let bytes = bundle.as_bytes().to_vec();
+        self.send(&ToParent::StoreBundle(dir.to_owned(), bytes))
     }
 }
 
@@ -321,6 +324,7 @@ fn serve(
     node: &Node,
     answers: &Sender<Result<(), String>>,
     stored: &Sender<Result<(), String>>,
+    enrolling: Option<(Sender<agent::Command>, SignIn)>,
 ) {
     loop {
         let (message, _) = match link.recv::<ToNode>(MAX_TO_NODE) {
@@ -340,7 +344,14 @@ fn serve(
             ToNode::Reload(loaded) => {
                 let result = loaded.config().and_then(|config| {
                     let level = config.log_level;
+                    let agents = match &enrolling {
+                        Some((_, sign_in)) => agent::agents(&config, sign_in)?,
+                        None => Vec::new(),
+                    };
                     node.reload(config)?;
+                    if let Some((commands, _)) = &enrolling {
+                        let _ = commands.send(agent::Command::Agents(agents));
+                    }
                     Ok(level)
                 });
                 let result = match result {

@@ -504,7 +504,7 @@ peerlark accept                       # everything not decided on yet, but nothi
 ```
 
 store the decision in `accepted.toml` in the enrollment's directory and reload the node (with
-`--network <name>` when several networks run). New routes in later bundles wait for a decision;
+`--network <name>` when several networks run, or when several of a node's networks offer the same). New routes in later bundles wait for a decision;
 the node logs once that there are some. The configuration's own `[[routes]]` win over the
 network's. A default route (`0.0.0.0/0`, `::/0`) sends all of the device's traffic through the
 network (see "Full Tunnel").
@@ -512,7 +512,8 @@ network (see "Full Tunnel").
 DNS zones work the same way: the network may have DNS servers of its own for names like those in
 `internal` (see "Split DNS" in [enrollment.md](enrollment.md)), and a device only sends them its
 queries once its user accepted the zone, with `peerlark accept internal`. How the system
-then looks them up is under "DNS Resolver". Of several networks' services on a machine, only one can use zones.
+then looks them up is under "DNS Resolver". Of several nodes on a machine, only one can use zones; one node can use those of
+all its networks.
 
 #### Machines
 
@@ -621,7 +622,7 @@ The networks have nothing to do with each other:
 - Segments of the same name are separate ones. A program's multicast goes to the network whose
   address it's sent from.
 
-An entry has a `name` (required), `certificate`, `key`, `ca`, `trusted`, `blocked`, `lighthouses`,
+An entry has a `name` (required), `enrollment` or `certificate`, `key`, `ca`, `trusted`, `blocked`, `lighthouses`,
 `am_lighthouse`, `report_interval`, `relays`, `am_relay`, `advertise`, `segments`, `psk`,
 `accepted_psks`, `require_psk`, `require_contact_key`, `hosts`, `inbound`, `outbound`, `allow_icmp`,
 `inbound_action`, `outbound_action` and `[[networks.dns.forward]]`, with the same meaning and defaults
@@ -669,10 +670,45 @@ right address in, and the application's into the replies: the gateway, and what'
 see the node's addresses in other networks. (Two applications that use the same local port for the
 same server, each from another of the node's addresses, get in each other's way.)
 
-Some things only work in the first network for now:
+`[dns.serve]` only works in the first network for now: a lighthouse in several networks only answers
+for the first one's nodes.
 
-- `enrollment`: the further networks have certificates from files.
-- `[dns.serve]`: a lighthouse in several networks only answers for the first one's nodes.
+#### Several Enrollments
+
+Each network can have an enrollment of its own (see [enrollment.md](enrollment.md)), at the top or in
+its entry, or certificates from files:
+
+```toml
+name = "home"
+enrollment = "/var/lib/peerlark/home"
+
+[[networks]]
+name = "work"
+enrollment = "/var/lib/peerlark/work"
+```
+
+The node asks each network's server for new configurations, renews each certificate, and applies what
+comes to that network alone. `peerlark status` lists all of them, with what they offer. `peerlark
+reauth` and `peerlark refresh` need `--network <name>` to say which one is meant (so give the first
+one a `name`, too); `peerlark accept`
+and `peerlark reject` only where several networks offer the same.
+
+An enrollment server is trusted with its own network, not with the others:
+
+- Its lighthouses, relays and their addresses only count within its network's addresses.
+- Its routes are left out if they go to another network's addresses, or through a gateway that isn't in
+  its own network. A route two networks offer is the first one's that has it accepted.
+- For its DNS zones, see above.
+
+If the node can't be in one of the enrolled networks, it goes on without it, and `peerlark status` says
+why: the server removed the device, the certificate expired (its server is still asked for a new one,
+and the network is back once it came), its CA isn't restricted to networks, or its addresses are also
+another network's. In the last two cases, networks without enrollment go first, then the order in the
+configuration counts. `[[routes]]` through a network that's left out are left out with it. Only if no
+network is left does the node wait for a certificate, or stop, as with a single enrollment.
+
+Enrollments come and go with a reload, too, but the first one needs a restart: only then does the
+sandbox let the node connect to enrollment servers.
 
 ### Finding Peers
 

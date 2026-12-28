@@ -21,7 +21,7 @@ use crossbeam_channel::RecvTimeoutError;
 
 use super::privsep;
 use super::{
-    SystemInfo,
+    Enrollments, SystemInfo,
     api::{self, Request, Response},
     config::Config,
     files,
@@ -33,7 +33,7 @@ use super::{
 use crate::node::interfaces::Discovery;
 use crate::{
     enroll::{
-        agent::{self, Agent, FileStore},
+        agent::{self, FileStore, SignIn},
         https::{self, Https},
         message::SignedBundle,
     },
@@ -350,11 +350,14 @@ fn run_node(config_path: &Path) -> io::Result<()> {
     // before the TUN device: a node already listening there fails the
     // start
     let api = sys::api::Listener::bind(&config.local_api)?;
-    let agent = config.enrolled.as_ref().map(Agent::new).transpose()?;
-    let roots = match agent {
-        Some(_) => https::system_roots()?,
-        None => https::no_roots(),
+    let sign_in = SignIn::default();
+    let agents = agent::agents(&config, &sign_in)?;
+    let enrolled = !agents.is_empty();
+    let roots = match enrolled {
+        true => https::system_roots()?,
+        false => https::no_roots(),
     };
+    let enrollments = Mutex::new(Enrollments::of(&config));
     let proxy = config.enrollment_proxy();
     let system = SystemInfo::read(&config)?;
     let lookup = super::enrollment_lookup(&config, &system);
@@ -383,6 +386,9 @@ fn run_node(config_path: &Path) -> io::Result<()> {
     let api_handle = api.handle();
     // one at a time, whether by signal or the local API
     let reloading = Mutex::new((full_tunnel, system_dns));
+    // never full: a reload tells the enrollment thread, which may be the
+    // one that reloads
+    let (stop_agent, commands) = crossbeam_channel::unbounded();
     let reload_now = || {
         let mut reloading = reloading.lock().unwrap_or_else(|e| e.into_inner());
         let (full_tunnel, system_dns) = &mut *reloading;
@@ -391,7 +397,14 @@ fn run_node(config_path: &Path) -> io::Result<()> {
             let zones = system_dns.wanted(&config, &wanted.addresses);
             let defaults = FullTunnel::wanted(&config);
             discovery.set(&config);
+            let agents = match enrolled {
+                true => agent::agents(&config, &sign_in)?,
+                false => Vec::new(),
+            };
+            let known = Enrollments::of(&config);
             node.reload(config)?;
+            *enrollments.lock().unwrap_or_else(|e| e.into_inner()) = known;
+            let _ = stop_agent.send(agent::Command::Agents(agents));
             device.apply(wanted)?;
             // the zones, too, if there can't be a default route
             let tunnel = full_tunnel.apply(defaults, &tell);
@@ -416,10 +429,10 @@ fn run_node(config_path: &Path) -> io::Result<()> {
     let removed = AtomicBool::new(false);
     let (stop_dns, dns_stopped) = crossbeam_channel::bounded::<()>(0);
     let (stop_watching, watching) = crossbeam_channel::bounded::<()>(0);
-    let (stop_agent, commands) = crossbeam_channel::bounded(4);
     // `weft reauth`, through the local API to the enrollment thread
-    let reauth = agent.as_ref().map(|_| stop_agent.clone());
-    let sign_in = agent.as_ref().map(Agent::sign_in).unwrap_or_default();
+    let reauth = enrolled.then(|| stop_agent.clone());
+    let sign_in = &sign_in;
+    let enrollments = &enrollments;
     thread::scope(|scope| {
         let reload_now = &reload_now;
         let removal = &removed;
@@ -460,9 +473,11 @@ fn run_node(config_path: &Path) -> io::Result<()> {
                             Request::Conntrack { peer } => {
                                 Response::conntrack_of(node.conntrack(peer))
                             }
-                            request @ (Request::Reauth
+                            request @ (Request::Reauth { .. }
                             | Request::ReauthCode { .. }
-                            | Request::Refresh) => agent::api_reauth(reauth.as_ref(), request),
+                            | Request::Refresh { .. }) => {
+                                agent::api_reauth(reauth.as_ref(), request)
+                            }
                         })
                     })
             });
@@ -492,14 +507,17 @@ fn run_node(config_path: &Path) -> io::Result<()> {
                     discovery.watch(&watching, |list| node.interfaces(list));
                 })
         });
-        let spawned = spawned.and_then(|_| match agent {
-            Some(agent) => thread::Builder::new()
+        let spawned = spawned.and_then(|_| match enrolled {
+            true => thread::Builder::new()
                 .name("enroll".into())
                 .spawn_scoped(scope, move || {
                     let store = FileStore {
-                        dir: agent.dir().to_owned(),
-                        apply: |bundle: &SignedBundle| {
-                            if bundle.bundle().network.is_none() {
+                        apply: |dir: &Path, bundle: &SignedBundle| {
+                            let others = || {
+                                let known = enrollments.lock();
+                                known.unwrap_or_else(|e| e.into_inner()).others_run(dir)
+                            };
+                            if bundle.bundle().network.is_none() && !others() {
                                 removal.store(true, Ordering::Relaxed);
                                 node.stop();
                                 Ok(())
@@ -510,12 +528,12 @@ fn run_node(config_path: &Path) -> io::Result<()> {
                     };
                     // out of the tunnel, whatever the system's routes are
                     let https = Https::node(&roots, lookup, &proxy);
-                    if let Err(e) = agent::run(agent, https, store, &commands) {
+                    if let Err(e) = agent::run(agents, https, store, &commands, true) {
                         log::error!(error:% = e; "enrollment failed");
                     }
                 })
                 .map(|_| ()),
-            None => Ok(()),
+            false => Ok(()),
         });
         // stopped by a signal, or by an error; either way (or if a thread
         // didn't start), the other threads are done
@@ -540,8 +558,8 @@ fn run_node(config_path: &Path) -> io::Result<()> {
 /// stop signal.
 fn wait_for_certificate(config: &Config) -> io::Result<bool> {
     log::warn!("{}", crate::node::WAITING);
-    let enrolled = config.enrolled.as_ref().expect("enrolled, to wait");
-    let agent = Agent::new(enrolled)?;
+    let agents = agent::agents(config, &SignIn::default())?;
+    let enrollments = Enrollments::of(config);
     let https = Https::with_proxy(&https::system_roots()?, &config.enrollment_proxy());
     let mut signals = Signals::new()?;
     let api = sys::api::Listener::bind(&config.local_api)?;
@@ -550,10 +568,9 @@ fn wait_for_certificate(config: &Config) -> io::Result<bool> {
     let reauth = stop_agent.clone();
     let (ready, removed) = (AtomicBool::new(false), AtomicBool::new(false));
     let store = FileStore {
-        dir: agent.dir().to_owned(),
-        apply: |bundle: &SignedBundle| {
+        apply: |dir: &Path, bundle: &SignedBundle| {
             if bundle.bundle().network.is_none() {
-                removed.store(true, Ordering::Relaxed);
+                removed.store(!enrollments.others_wait(dir), Ordering::Relaxed);
             } else if crate::enroll::state::certificate_valid(bundle, crate::node::now()) {
                 ready.store(true, Ordering::Relaxed);
                 let _ = stop_agent.try_send(agent::Command::Stop);
@@ -580,14 +597,14 @@ fn wait_for_certificate(config: &Config) -> io::Result<bool> {
                     .name("api".into())
                     .spawn_scoped(scope, move || {
                         api::serve(api, |request| match request {
-                            request @ (Request::Reauth
+                            request @ (Request::Reauth { .. }
                             | Request::ReauthCode { .. }
-                            | Request::Refresh) => agent::api_reauth(Some(&reauth), request),
+                            | Request::Refresh { .. }) => agent::api_reauth(Some(&reauth), request),
                             _ => Response::error(crate::node::WAITING),
                         })
                     })
             });
-        let result = spawned.and_then(|_| agent::run(agent, https, store, &commands));
+        let result = spawned.and_then(|_| agent::run(agents, https, store, &commands, false));
         signals_handle.close();
         api_handle.close();
         result
@@ -609,11 +626,15 @@ fn wait_for_certificate(config: &Config) -> io::Result<bool> {
 fn reload(path: &Path) -> io::Result<Config> {
     let mut config = Config::load(path).map_err(invalid)?;
     warn_if_readable(path, &config);
+    privsep::parent::secure_enrollment(&config)?;
     config.set_system_dns(super::resolver::check().err());
     config.no_default_route = sys::default_route::check().err();
     config.finish_renewal();
     config.warn_exposed_secrets();
     config.read_files(files::read_secret)?;
+    if super::must_wait(&config) {
+        return Err(io::Error::other(super::WAITING));
+    }
     Ok(config)
 }
 

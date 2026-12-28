@@ -490,12 +490,12 @@ impl EventStore {
 }
 
 impl Store for EventStore {
-    fn new_key(&mut self, key: &SigningKey) -> io::Result<()> {
+    fn new_key(&mut self, _: &Path, key: &SigningKey) -> io::Result<()> {
         let state = self.state.with_new_key(key);
         self.store(state)
     }
 
-    fn bundle(&mut self, bundle: &SignedBundle) -> io::Result<()> {
+    fn bundle(&mut self, _: &Path, bundle: &SignedBundle) -> io::Result<()> {
         let state = self.state.with_bundle(bundle);
         self.store(state)?;
         (self.apply)(&self.state)
@@ -531,7 +531,7 @@ impl Enrollment {
         std::thread::Builder::new()
             .name("enroll".into())
             .spawn(move || {
-                if let Err(e) = agent::run(agent, https, store, &received) {
+                if let Err(e) = agent::run(vec![agent], https, store, &received, false) {
                     log::error!(error:% = e; "enrollment failed");
                 }
             })?;
@@ -550,20 +550,20 @@ impl Enrollment {
 
     /// Start signing in again: where the user signs in.
     pub fn reauth(&self) -> Result<String, String> {
-        agent::start_reauth(Some(&self.commands))
+        agent::start_reauth(Some(&self.commands), None)
     }
 
     /// Ask the server for a new bundle now (see `agent::Refreshed`): a new
     /// one comes as an `Event::Store`, as at any poll. Blocks until the
     /// server answered.
     pub fn refresh(&self) -> Result<Refreshed, String> {
-        agent::refresh(Some(&self.commands))
+        agent::refresh(Some(&self.commands), None)
     }
 
     /// Finish signing in again with the code; the error says whether
     /// another code may be tried.
     pub fn reauth_code(&self, code: &str) -> Result<(), CollectError> {
-        agent::finish_reauth(Some(&self.commands), code.to_owned())
+        agent::finish_reauth(Some(&self.commands), None, code.to_owned())
             .map_err(|(message, again)| CollectError { message, again })
     }
 }

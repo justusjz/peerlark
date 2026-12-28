@@ -5,16 +5,21 @@
 //! `node::privsep`). Everything it hands over has passed the client's
 //! checks; the store may check again.
 //!
+//! A node in several networks has one thread for all of its enrollments
+//! (each an `Agent`), which asks one server after the other: a server that
+//! doesn't answer holds up the others for half a minute at most.
+//!
 //! Timing (see "Timing" in docs/enrollment.md): up to 10% random delay
 //! on every poll and renewal; after an error, retries after a minute,
 //! doubling up to the poll interval (at most an hour).
 
 use std::{
+    cell::RefCell,
+    collections::BTreeSet,
     io,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -27,7 +32,10 @@ use crate::{
         client::{Client, Device, Error, Transport, Update},
         message::{ErrorCode, Notice, SignedBundle},
     },
-    node::{config::Enrolled, files, now},
+    node::{
+        config::{Config, Enrolled},
+        files, now,
+    },
 };
 
 const MIN_POLL: u64 = 60;
@@ -38,14 +46,14 @@ const MAX_POLL: u64 = 86400;
 const FIRST_RETRY: u64 = 60;
 const MAX_RETRY: u64 = 3600;
 
-/// Where the thread's results go.
+/// Where the thread's results go; `dir` is the enrollment's state directory.
 pub trait Store: Send {
     /// Store a renewal's new key, before it's sent to the server.
-    fn new_key(&mut self, key: &SigningKey) -> io::Result<()>;
+    fn new_key(&mut self, dir: &Path, key: &SigningKey) -> io::Result<()>;
     /// Store a new bundle (checked), and apply it. If its certificate is
     /// for the new key, that's the key from now on; if it's a removal,
-    /// the node stops.
-    fn bundle(&mut self, bundle: &SignedBundle) -> io::Result<()>;
+    /// the node leaves the network, or stops if it's in no other.
+    fn bundle(&mut self, dir: &Path, bundle: &SignedBundle) -> io::Result<()>;
     /// A notice the user hasn't seen yet, from a stored bundle.
     fn notice(&mut self, _notice: &Notice) {}
     /// The server wants the user to sign in again (said once, until they
@@ -54,20 +62,19 @@ pub trait Store: Send {
 }
 
 /// Stores in the enrollment's state directory (see `enroll::state`), then
-/// calls `apply` with the stored bundle.
+/// calls `apply` with it and the stored bundle.
 pub struct FileStore<F> {
-    pub dir: std::path::PathBuf,
     pub apply: F,
 }
 
-impl<F: FnMut(&SignedBundle) -> io::Result<()> + Send> Store for FileStore<F> {
-    fn new_key(&mut self, key: &SigningKey) -> io::Result<()> {
-        crate::enroll::state::store_new_key(&self.dir, key)
+impl<F: FnMut(&Path, &SignedBundle) -> io::Result<()> + Send> Store for FileStore<F> {
+    fn new_key(&mut self, dir: &Path, key: &SigningKey) -> io::Result<()> {
+        crate::enroll::state::store_new_key(dir, key)
     }
 
-    fn bundle(&mut self, bundle: &SignedBundle) -> io::Result<()> {
-        crate::enroll::state::store_bundle(&self.dir, bundle)?;
-        (self.apply)(bundle)
+    fn bundle(&mut self, dir: &Path, bundle: &SignedBundle) -> io::Result<()> {
+        crate::enroll::state::store_bundle(dir, bundle)?;
+        (self.apply)(dir, bundle)
     }
 }
 
@@ -75,15 +82,21 @@ impl<F: FnMut(&SignedBundle) -> io::Result<()> + Send> Store for FileStore<F> {
 /// to sign in again.
 pub enum Command {
     Stop,
+    /// The node's enrollments are these now (see `agents`), after a reload:
+    /// those the thread knows already go on.
+    Agents(Vec<Agent>),
     /// Start signing in again: answers with where to sign in.
-    Reauth(Sender<Result<String, String>>),
+    Reauth(Named, Sender<Result<String, String>>),
     /// Finish signing in again with the hand-back code. The error says
     /// whether another code may be tried.
-    ReauthCode(String, Sender<Result<(), (String, bool)>>),
+    ReauthCode(Named, String, Sender<Result<(), (String, bool)>>),
     /// Ask the server for a new bundle now, rather than at the next poll
     /// (see `Agent::refresh`): answers whether one came.
-    Refresh(Sender<Result<Refreshed, String>>),
+    Refresh(Named, Sender<Result<Refreshed, String>>),
 }
+
+/// Which network a command is about: its name, or none if there's only one.
+pub type Named = Option<String>;
 
 /// What asking the server now (`Command::Refresh`) brought.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,27 +132,28 @@ fn ask<T>(
 }
 
 /// For the local API: start signing in again (see `Command::Reauth`).
-pub fn start_reauth(commands: Option<&Sender<Command>>) -> Result<String, String> {
-    ask(commands, Command::Reauth)
+pub fn start_reauth(commands: Option<&Sender<Command>>, network: Named) -> Result<String, String> {
+    ask(commands, |reply| Command::Reauth(network, reply))
 }
 
 /// For the local API and the app: ask the server for a new bundle now (see
 /// `Command::Refresh`).
-pub fn refresh(commands: Option<&Sender<Command>>) -> Result<Refreshed, String> {
-    ask(commands, Command::Refresh)
+pub fn refresh(commands: Option<&Sender<Command>>, network: Named) -> Result<Refreshed, String> {
+    ask(commands, |reply| Command::Refresh(network, reply))
 }
 
 /// For the local API: finish signing in again with the code. The error
 /// says whether another code may be tried.
 pub fn finish_reauth(
     commands: Option<&Sender<Command>>,
+    network: Named,
     code: String,
 ) -> Result<(), (String, bool)> {
     let commands = commands.ok_or(("this node isn't enrolled".to_string(), false))?;
     let (reply, answer) = bounded(1);
     let gone = |_| ("the enrollment thread doesn't answer".to_string(), false);
     commands
-        .send_timeout(Command::ReauthCode(code, reply), ANSWER_TIMEOUT)
+        .send_timeout(Command::ReauthCode(network, code, reply), ANSWER_TIMEOUT)
         .map_err(gone)?;
     answer.recv_timeout(ANSWER_TIMEOUT).map_err(|_| {
         (
@@ -159,18 +173,18 @@ pub fn api_reauth(
 ) -> crate::node::api::Response {
     use crate::node::api::{Request, Response};
     match request {
-        Request::Reauth => match start_reauth(commands) {
+        Request::Reauth { network } => match start_reauth(commands, network) {
             Ok(url) => Response::url(url),
             Err(e) => Response::error(e),
         },
-        Request::ReauthCode { code } => match finish_reauth(commands, code) {
+        Request::ReauthCode { network, code } => match finish_reauth(commands, network, code) {
             Ok(()) => Response::ok(),
             Err((e, again)) => Response {
                 again,
                 ..Response::error(e)
             },
         },
-        Request::Refresh => match refresh(commands) {
+        Request::Refresh { network } => match refresh(commands, network) {
             Ok(refreshed) => Response {
                 refreshed: Some(
                     match refreshed {
@@ -188,24 +202,49 @@ pub fn api_reauth(
     }
 }
 
-/// Whether the user has to sign in again, as the enrollment thread last
-/// heard from the server.
+/// Where the user has to sign in again, as the enrollment thread last heard
+/// from the servers: the enrollments' state directories.
 #[derive(Clone, Default)]
-pub struct SignIn(Arc<AtomicBool>);
+pub struct SignIn(Arc<Mutex<BTreeSet<PathBuf>>>);
 
 impl SignIn {
     /// The node's `status`, which doesn't know, with the answer.
     pub fn fill(&self, status: &mut Status) {
-        if let Some(enrollment) = &mut status.enrollment {
-            enrollment.sign_in = self.0.load(Ordering::Relaxed);
+        let waiting = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for enrollment in status.enrollment.iter_mut().chain(&mut status.enrollments) {
+            enrollment.sign_in = waiting.contains(Path::new(&enrollment.dir));
         }
+    }
+
+    fn set(&self, dir: &Path, sign_in: bool) {
+        let mut waiting = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match sign_in {
+            true => waiting.insert(dir.to_owned()),
+            false => waiting.remove(dir),
+        };
     }
 }
 
-/// The thread's state, from an enrolled node's configuration (made before
-/// the node takes it).
+/// The agents for the enrollments of `config`, which tell `sign_in`.
+pub fn agents(config: &Config, sign_in: &SignIn) -> io::Result<Vec<Agent>> {
+    let enrollments = config.enrollments();
+    enrollments
+        .map(|(name, enrolled)| {
+            Ok(Agent {
+                name: name.map(str::to_owned),
+                sign_in: sign_in.clone(),
+                ..Agent::new(enrolled)?
+            })
+        })
+        .collect()
+}
+
+/// The thread's state for an enrollment, from an enrolled node's
+/// configuration (made before the node takes it).
 pub struct Agent {
-    dir: std::path::PathBuf,
+    /// The network's.
+    name: Option<String>,
+    dir: PathBuf,
     key: SigningKey,
     new_key: Option<SigningKey>,
     bundle: SignedBundle,
@@ -275,23 +314,22 @@ impl Agent {
         Agent::new_at(enrolled, now())
     }
 
-    /// For the answers to `Request::Status` (see `SignIn`).
-    pub fn sign_in(&self) -> SignIn {
-        self.sign_in.clone()
-    }
-
     fn set_reauth(&mut self, reauth: bool) {
         self.reauth = reauth;
-        self.sign_in.0.store(reauth, Ordering::Relaxed);
+        self.sign_in.set(&self.dir, reauth);
     }
 
-    /// The enrollment's state directory.
-    pub fn dir(&self) -> &std::path::Path {
-        &self.dir
+    /// Whether `other`, just read from the files, is what we go on with.
+    /// Otherwise the user enrolled again, with another key.
+    fn is_same(&self, other: &Agent) -> bool {
+        let key = other.key.public_key();
+        let new_key = self.new_key.as_ref().map(SigningKey::public_key);
+        self.dir == other.dir && (self.key.public_key() == key || new_key == Some(key))
     }
 
     fn new_at(enrolled: &Enrolled, now: u64) -> io::Result<Agent> {
         let mut state = Agent {
+            name: None,
             dir: enrolled.dir.clone(),
             key: decode(&enrolled.key)?,
             new_key: enrolled.new_key.as_ref().map(|k| decode(k)).transpose()?,
@@ -425,48 +463,146 @@ impl Agent {
     }
 }
 
-/// Run until told to stop, or the device was removed.
+/// The connection to the servers, for the clients of all agents.
+struct Shared<T>(Rc<RefCell<T>>);
+
+impl<T: Transport> Transport for Shared<T> {
+    fn post(&mut self, url: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+        self.0.borrow_mut().post(url, body)
+    }
+}
+
+/// The agent a command is about, and its place.
+fn named<'a, C>(
+    agents: &'a mut [(Agent, C)],
+    network: &Named,
+) -> Result<(usize, &'a mut (Agent, C)), String> {
+    let found = match network {
+        Some(name) => agents
+            .iter()
+            .position(|(a, _)| a.name.as_ref() == Some(name))
+            .ok_or_else(|| format!("this node isn't enrolled in a network {name}"))?,
+        None if agents.len() > 1 => {
+            let names = agents.iter().map(|(a, _)| a.name.as_deref().unwrap_or("?"));
+            let names: Vec<&str> = names.collect();
+            return Err(format!(
+                "this node is enrolled in several networks ({}): name one of them with --network",
+                names.join(", ")
+            ));
+        }
+        None if agents.is_empty() => return Err("this node isn't enrolled".into()),
+        None => 0,
+    };
+    Ok((found, &mut agents[found]))
+}
+
+/// Run until told to stop, or the device was removed everywhere (unless
+/// `stay`: a reload may bring new enrollments then).
 pub fn run(
-    mut state: Agent,
+    agents: Vec<Agent>,
     transport: impl Transport,
     mut store: impl Store,
     commands: &Receiver<Command>,
+    stay: bool,
 ) -> io::Result<()> {
-    let mut client = Client::new(transport);
-    loop {
-        let wait = state.next().saturating_sub(now());
-        match commands.recv_timeout(Duration::from_secs(wait)) {
+    let transport = Rc::new(RefCell::new(transport));
+    let client = |agent: Agent| (agent, Client::new(Shared(transport.clone())));
+    let mut agents: Vec<_> = agents.into_iter().map(client).collect();
+    while stay || !agents.is_empty() {
+        let next = agents
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, (a, _))| a.next())
+            .map(|(at, (a, _))| (at, a.next()));
+        // without any, something to wait for all the same
+        let wait = next.map_or(MAX_POLL, |(_, at)| at.saturating_sub(now()));
+        // which agent did something, and whether it goes on
+        let (at, going_on) = match commands.recv_timeout(Duration::from_secs(wait)) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-            Ok(Command::Reauth(reply)) => {
-                let result = state.start_reauth(&mut client, &mut store, now())?;
-                let _ = reply.send(result);
-                if state.removed {
-                    return Ok(());
+            Ok(Command::Agents(wanted)) => {
+                let mut known = std::mem::take(&mut agents);
+                for agent in wanted {
+                    let same = known.iter().position(|(k, _)| k.is_same(&agent));
+                    agents.push(match same {
+                        Some(at) => {
+                            let (known, client) = known.swap_remove(at);
+                            let name = agent.name;
+                            (Agent { name, ..known }, client)
+                        }
+                        None => client(agent),
+                    });
                 }
                 continue;
             }
-            Ok(Command::ReauthCode(code, reply)) => {
-                let result = state.finish_reauth(&mut client, &mut store, &code, now())?;
-                let _ = reply.send(result);
-                if state.removed {
-                    return Ok(());
+            Ok(Command::Reauth(network, reply)) => match named(&mut agents, &network) {
+                Ok((at, (agent, client))) => {
+                    let result = agent.start_reauth(client, &mut store, now());
+                    (
+                        at,
+                        result.map(|result| {
+                            let _ = reply.send(result);
+                            !agent.removed
+                        }),
+                    )
                 }
-                continue;
-            }
-            Ok(Command::Refresh(reply)) => {
-                let (result, going_on) = state.refresh(&mut client, &mut store, now())?;
-                let _ = reply.send(result);
-                if !going_on {
-                    return Ok(());
+                Err(e) => {
+                    let _ = reply.send(Err(e));
+                    continue;
                 }
-                continue;
+            },
+            Ok(Command::ReauthCode(network, code, reply)) => match named(&mut agents, &network) {
+                Ok((at, (agent, client))) => {
+                    let result = agent.finish_reauth(client, &mut store, &code, now());
+                    (
+                        at,
+                        result.map(|result| {
+                            let _ = reply.send(result);
+                            !agent.removed
+                        }),
+                    )
+                }
+                Err(e) => {
+                    let _ = reply.send(Err((e, false)));
+                    continue;
+                }
+            },
+            Ok(Command::Refresh(network, reply)) => match named(&mut agents, &network) {
+                Ok((at, (agent, client))) => {
+                    let result = agent.refresh(client, &mut store, now());
+                    (
+                        at,
+                        result.map(|(result, going_on)| {
+                            let _ = reply.send(result);
+                            going_on
+                        }),
+                    )
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(e));
+                    continue;
+                }
+            },
+            Err(RecvTimeoutError::Timeout) => {
+                let Some((at, _)) = next else {
+                    continue;
+                };
+                let (agent, client) = &mut agents[at];
+                (at, agent.step(client, &mut store, now()))
             }
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-        if !state.step(&mut client, &mut store, now())? {
-            return Ok(());
+        };
+        match going_on {
+            Ok(true) => {}
+            Ok(false) => {
+                agents.remove(at);
+            }
+            Err(e) if agents.len() == 1 && !stay => return Err(e),
+            Err(e) => {
+                let (agent, _) = agents.remove(at);
+                log::error!(dir:% = agent.dir.display(), error:% = e; "an enrollment failed");
+            }
         }
     }
+    Ok(())
 }
 
 impl Agent {
@@ -526,7 +662,7 @@ impl Agent {
         if self.new_key.is_some() {
             match client.renew(&self.device(), now) {
                 Ok(Update::Bundle(bundle)) => {
-                    if let Err(e) = store.bundle(&bundle) {
+                    if let Err(e) = store.bundle(&self.dir, &bundle) {
                         return Ok(Err(format!("can't store the new configuration: {e}")));
                     }
                     self.set_reauth(false);
@@ -534,7 +670,7 @@ impl Agent {
                 }
                 Ok(Update::Unchanged | Update::Reauth) => {}
                 Ok(Update::Removed(bundle)) => {
-                    store.bundle(&bundle)?;
+                    store.bundle(&self.dir, &bundle)?;
                     self.removed = true;
                     return Ok(Err("the enrollment server removed this device".into()));
                 }
@@ -566,7 +702,7 @@ impl Agent {
         };
         match client.reauth_collect(&self.device(), &enrollment, &code, now) {
             Ok(Update::Bundle(bundle)) => {
-                if let Err(e) = store.bundle(&bundle) {
+                if let Err(e) = store.bundle(&self.dir, &bundle) {
                     let e = format!("can't store the new configuration: {e}");
                     return Ok(Err((e, false)));
                 }
@@ -577,7 +713,7 @@ impl Agent {
                 Ok(Ok(()))
             }
             Ok(Update::Removed(bundle)) => {
-                store.bundle(&bundle)?;
+                store.bundle(&self.dir, &bundle)?;
                 self.removed = true;
                 let e = "the enrollment server removed this device".to_string();
                 Ok(Err((e, false)))
@@ -633,7 +769,7 @@ impl Agent {
             if self.new_key.is_none() {
                 let algorithm = self.key.public_key().algorithm();
                 let key = SigningKey::generate_for(algorithm).expect("a known algorithm");
-                if let Err(e) = store.new_key(&key) {
+                if let Err(e) = store.new_key(&self.dir, &key) {
                     log::error!(error:% = e; "can't store the new key, not renewing");
                     self.failed(&Error::Transport(e.to_string()), now);
                     return Ok(true);
@@ -660,7 +796,7 @@ impl Agent {
                 self.poll_at = now.saturating_add(interval + jitter(interval));
             }
             Ok(Update::Bundle(bundle)) => {
-                if let Err(e) = store.bundle(&bundle) {
+                if let Err(e) = store.bundle(&self.dir, &bundle) {
                     log::error!(error:% = e; "can't store the network's new configuration");
                     self.failed(&Error::Transport(e.to_string()), now);
                     return Ok(true);
@@ -683,7 +819,7 @@ impl Agent {
             }
             Ok(Update::Removed(bundle)) => {
                 // the node stops with an error that says so
-                store.bundle(&bundle)?;
+                store.bundle(&self.dir, &bundle)?;
                 return Ok(false);
             }
             Err(e) => self.failed(&e, now),
@@ -702,7 +838,6 @@ mod tests {
         },
         message::Invite,
     };
-    use std::path::PathBuf;
 
     #[derive(Default)]
     struct Memory {
@@ -711,12 +846,12 @@ mod tests {
     }
 
     impl Store for &mut Memory {
-        fn new_key(&mut self, key: &SigningKey) -> io::Result<()> {
+        fn new_key(&mut self, _: &Path, key: &SigningKey) -> io::Result<()> {
             self.new_keys.push(key.public_key().clone());
             Ok(())
         }
 
-        fn bundle(&mut self, bundle: &SignedBundle) -> io::Result<()> {
+        fn bundle(&mut self, _: &Path, bundle: &SignedBundle) -> io::Result<()> {
             self.bundles.push(bundle.clone());
             Ok(())
         }
@@ -740,6 +875,7 @@ mod tests {
             bundle,
             key: files::encode_key(files::LABEL_PRIVATE_KEY, &pending.key),
             new_key: None,
+            decisions: Default::default(),
         }
     }
 
@@ -832,6 +968,78 @@ mod tests {
             start + 4 * day
         ));
         assert!(store.bundles.last().unwrap().bundle().network.is_none());
+    }
+
+    /// One thread for the enrollments of several networks: commands name
+    /// theirs, and a reload keeps what's known of those that stay.
+    #[test]
+    fn several_networks() {
+        struct Down;
+        impl Transport for Down {
+            fn post(&mut self, _: &str, _: &[u8]) -> Result<Vec<u8>, String> {
+                Err("down".into())
+            }
+        }
+        let (shared, invite) = setup(now());
+        let agent = |name: &str| {
+            let dir = PathBuf::from(name);
+            let (shared, invite) = (&shared, &invite);
+            let enrolled = Enrolled {
+                dir,
+                ..enroll(shared, invite, now())
+            };
+            let mut agent = Agent::new(&enrolled).unwrap();
+            agent.name = Some(name.into());
+            agent
+        };
+        let (home, work, again) = (agent("home"), agent("work"), agent("work"));
+        // the same device's, as read again by a reload
+        let same = |agent: &Agent| Agent {
+            dir: agent.dir.clone(),
+            name: Some("office".into()),
+            ..Agent::new(&Enrolled {
+                dir: agent.dir.clone(),
+                bundle: agent.bundle.clone(),
+                key: files::encode_key(files::LABEL_PRIVATE_KEY, &agent.key),
+                new_key: None,
+                decisions: Default::default(),
+            })
+            .unwrap()
+        };
+        let kept = same(&work);
+        let (sender, commands) = crossbeam_channel::unbounded();
+        let refresh = |network: Option<&str>| {
+            let (reply, answer) = crossbeam_channel::bounded(1);
+            sender
+                .send(Command::Refresh(network.map(String::from), reply))
+                .unwrap();
+            answer
+        };
+        let unnamed = refresh(None);
+        let unknown = refresh(Some("play"));
+        let first = refresh(Some("work"));
+        sender.send(Command::Agents(vec![kept])).unwrap();
+        let after = refresh(None);
+        let gone = refresh(Some("home"));
+        // enrolled again: another device, which starts over
+        sender.send(Command::Agents(vec![again])).unwrap();
+        let new = refresh(Some("work"));
+        sender.send(Command::Stop).unwrap();
+        let mut store = Memory::default();
+        run(vec![home, work], Down, &mut store, &commands, true).unwrap();
+        let error = |answer: Receiver<Result<Refreshed, String>>| answer.recv().unwrap().err();
+        let error = |answer| error(answer).unwrap();
+        let e = error(unnamed);
+        assert!(e.contains("home, work"), "{e}");
+        let e = error(unknown);
+        assert!(e.contains("play"), "{e}");
+        let e = error(first);
+        assert!(e.contains("down") && !e.contains("recently"), "{e}");
+        // still the one that was asked just now
+        assert_eq!(after.recv().unwrap(), Ok(Refreshed::TooSoon));
+        assert!(error(gone).contains("home"));
+        let e = error(new);
+        assert!(e.contains("down") && !e.contains("recently"), "{e}");
     }
 
     #[test]
@@ -1069,7 +1277,7 @@ mod tests {
         let later = start + 86400 / 2 + 3600;
         shared.borrow_mut().1 = later;
         let new_key = SigningKey::generate();
-        (&mut store).new_key(&new_key).unwrap();
+        (&mut store).new_key(Path::new(""), &new_key).unwrap();
         state.new_key = Some(new_key);
         assert!(matches!(
             client.renew(&state.device(), later),

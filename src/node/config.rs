@@ -50,6 +50,19 @@ pub struct Config {
     /// The enrollment's files, once read (see `read_files`).
     #[serde(skip)]
     pub enrolled: Option<Enrolled>,
+    /// With several networks: the enrolled ones we can't be in right now
+    /// (see `set_aside`), which aren't among `networks` then.
+    #[serde(skip)]
+    pub aside: Vec<Aside>,
+    /// None of several networks can be used: all are `aside`, and what's
+    /// here is no network's.
+    #[serde(skip)]
+    pub no_network: bool,
+    /// The time certificates are checked at when the files are read (Unix
+    /// seconds): so that the sandboxed node comes to the same as its
+    /// parent. 0: now.
+    #[serde(skip)]
+    pub read_at: u64,
     /// The bundle's routes, and what became of them (see
     /// `add_bundle_routes`).
     #[serde(skip)]
@@ -300,6 +313,15 @@ impl<'de> Deserialize<'de> for Source {
     }
 }
 
+/// A file that may be missing.
+fn optional(result: io::Result<Zeroizing<String>>) -> io::Result<Option<Zeroizing<String>>> {
+    match result {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// An enrolled device's files (see `enroll::state`): the bundle, the key,
 /// and during a renewal the new key. The certificate is the bundle's.
 pub struct Enrolled {
@@ -309,15 +331,95 @@ pub struct Enrolled {
     pub key: Zeroizing<String>,
     /// A renewal's new key, not certified yet.
     pub new_key: Option<Zeroizing<String>>,
+    /// The user's, on what the network offers.
+    pub decisions: crate::enroll::state::Decisions,
+}
+
+/// An enrolled network that's left out for now, while the node is in others.
+/// Its enrollment goes on, unless it's over: with a new bundle, it may be
+/// back.
+#[derive(Debug)]
+pub struct Aside {
+    pub name: Option<String>,
+    /// Without a key if the server removed the device.
+    pub enrolled: Enrolled,
+    /// Why.
+    pub reason: String,
 }
 
 impl Enrolled {
-    /// Whether the enrollment server is given by a host name (which the
-    /// node looks up itself, see `dns::Blocking`).
-    pub fn server_is_name(&self) -> bool {
-        crate::enroll::message::server_host_port(&self.bundle.bundle().server).is_some_and(
-            |(host, _)| !host.starts_with('[') && host.parse::<std::net::IpAddr>().is_err(),
-        )
+    /// Read the files in `dir` with `read`; without `secrets`, not the keys
+    /// (see `Config::read_without_secrets`). A missing `new-key` is no error
+    /// (`read` reports it as `NotFound`).
+    fn read(
+        dir: &Path,
+        secrets: bool,
+        read: &mut impl FnMut(&Path) -> io::Result<Zeroizing<String>>,
+    ) -> io::Result<Enrolled> {
+        use crate::enroll::state;
+        let bundle_path = dir.join(state::BUNDLE);
+        let bundle = state::decode_bundle(&read(&bundle_path)?).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: {e}", bundle_path.display()),
+            )
+        })?;
+        let (key, new_key) = match &bundle.bundle().network {
+            Some(network) if secrets => Self::keys(dir, network, read)?,
+            _ => (Zeroizing::default(), None),
+        };
+        let decisions = match optional(read(&dir.join(state::DECISIONS)))? {
+            Some(text) => state::Decisions::parse(&text).unwrap_or_else(|e| {
+                log::warn!(
+                    error:% = e;
+                    "can't read accepted.toml: using none of the network's routes, \
+                     segments and DNS zones, nor a machine's firewall rules"
+                );
+                state::Decisions::default()
+            }),
+            None => state::Decisions::default(),
+        };
+        Ok(Enrolled {
+            dir: dir.to_path_buf(),
+            bundle,
+            key,
+            new_key,
+            decisions,
+        })
+    }
+
+    /// The enrollment's key, which the certificate of `network` is for, and
+    /// a renewal's new one, not certified yet.
+    fn keys(
+        dir: &Path,
+        network: &crate::enroll::message::Network,
+        read: &mut impl FnMut(&Path) -> io::Result<Zeroizing<String>>,
+    ) -> io::Result<(Zeroizing<String>, Option<Zeroizing<String>>)> {
+        use crate::enroll::state;
+        let key = optional(read(&dir.join(state::KEY)))?;
+        let new_key = optional(read(&dir.join(state::NEW_KEY)))?;
+        // the key the certificate is for; the other one is a renewal's
+        let certified = &network.certificate.tbs().public_key;
+        let is_certified = |text: &Zeroizing<String>| {
+            crate::node::files::decode_key(crate::node::files::LABEL_PRIVATE_KEY, text)
+                .is_ok_and(|k| k.public_key() == certified)
+        };
+        match (key, new_key) {
+            (Some(key), new_key) if is_certified(&key) => Ok((key, new_key)),
+            (_, Some(new_key)) if is_certified(&new_key) => Ok((new_key, None)),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{}: the bundle's certificate isn't for the stored key",
+                    dir.display()
+                ),
+            )),
+        }
+    }
+
+    /// The server removed the device: nothing comes from it anymore.
+    pub fn is_removed(&self) -> bool {
+        self.bundle.bundle().network.is_none()
     }
 }
 
@@ -835,8 +937,9 @@ fn suites<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Suite>, D::Error> {
 
 /// What a `[[networks]]` entry can have: everything else is the whole
 /// node's, and in the configuration once.
-const NETWORK_SETTINGS: [&str; 24] = [
+const NETWORK_SETTINGS: [&str; 25] = [
     "name",
+    "enrollment",
     "certificate",
     "key",
     "ca",
@@ -917,6 +1020,7 @@ impl Config {
             return Err(format!("a node can be in at most {MAX_NETWORKS} networks"));
         }
         let mut names: Vec<String> = self.name.iter().cloned().collect();
+        let mut enrollments: Vec<PathBuf> = self.enrollment.iter().cloned().collect();
         for network in &mut self.networks {
             let name = match &network.name {
                 Some(name) if !name.is_empty() && !name.chars().any(char::is_control) => name,
@@ -926,6 +1030,15 @@ impl Config {
                 return Err(format!("two networks have the name {name:?}"));
             }
             names.push(name.clone());
+            if let Some(dir) = &network.enrollment {
+                if enrollments.contains(dir) {
+                    return Err(format!(
+                        "two networks have the enrollment {}",
+                        dir.display()
+                    ));
+                }
+                enrollments.push(dir.clone());
+            }
             network.listen = self.listen;
             network.suite = self.suite;
             network.accepted_suites = self.accepted_suites.clone();
@@ -939,7 +1052,11 @@ impl Config {
             network.dns.resolver = self.dns.resolver;
             network
                 .validate()
-                .and_then(|()| network.validate_network())
+                .and_then(|()| match network.enrollment {
+                    // comes with the bundle
+                    Some(_) => Ok(()),
+                    None => network.validate_network(),
+                })
                 .map_err(|e| format!("network {name}: {e}"))?;
         }
         use crate::node::resolver::zones::{MAX_FORWARDS, MAX_ZONES};
@@ -956,6 +1073,42 @@ impl Config {
     /// This network and the further ones, in the order they have everywhere.
     pub fn all_networks(&self) -> impl Iterator<Item = &Config> {
         std::iter::once(self).chain(&self.networks)
+    }
+
+    /// The network at `at` in `all_networks`.
+    fn network(&self, at: usize) -> &Config {
+        match at {
+            0 => self,
+            _ => &self.networks[at - 1],
+        }
+    }
+
+    fn network_mut(&mut self, at: usize) -> &mut Config {
+        match at {
+            0 => self,
+            _ => &mut self.networks[at - 1],
+        }
+    }
+
+    /// The enrollments whose servers are asked for new bundles, with their
+    /// networks' names: also of networks left out for now.
+    pub fn enrollments(&self) -> impl Iterator<Item = (Option<&str>, &Enrolled)> {
+        let used = self
+            .all_networks()
+            .filter_map(|n| Some((n.name.as_deref(), n.enrolled.as_ref()?)));
+        let aside = self.aside.iter().filter(|a| !a.enrolled.is_removed());
+        used.chain(aside.map(|a| (a.name.as_deref(), &a.enrolled)))
+    }
+
+    /// The state directories of all enrollments, whatever became of them.
+    pub fn enrollment_dirs(&self) -> impl Iterator<Item = &Path> {
+        let used = self.all_networks().filter_map(|n| n.enrollment.as_deref());
+        used.chain(self.aside.iter().map(|a| a.enrolled.dir.as_path()))
+    }
+
+    /// Whether we're in a network without an enrollment.
+    pub fn has_own_network(&self) -> bool {
+        !self.no_network && self.all_networks().any(|n| n.enrollment.is_none())
     }
 
     /// How many `[[dns.forward]]` there are in all networks, and their zones.
@@ -1331,17 +1484,25 @@ impl Config {
                 route.prefix
             )));
         }
-        if let Some(dir) = self.enrollment.clone() {
-            self.apply_enrollment(&dir, secrets, &mut read)?;
+        for at in 0..=self.networks.len() {
+            let network = self.network_mut(at);
+            if let Some(dir) = network.enrollment.clone() {
+                network.enrolled = Some(Enrolled::read(&dir, secrets, &mut read)?);
+            }
         }
+        if secrets {
+            for source in self.sources_mut() {
+                if let Source::File(path) = source {
+                    let text = read(path)?;
+                    let path = std::mem::take(path);
+                    *source = Source::Read { path, text };
+                }
+            }
+        }
+        self.apply_enrollments()?;
         if !secrets {
-            return Ok(());
-        }
-        for source in self.sources_mut() {
-            if let Source::File(path) = source {
-                let text = read(path)?;
-                let path = std::mem::take(path);
-                *source = Source::Read { path, text };
+            for at in 0..=self.networks.len() {
+                self.network_mut(at).enrolled = None;
             }
         }
         Ok(())
@@ -1366,52 +1527,90 @@ impl Config {
         }
     }
 
-    /// With an enrollment: finish a renewal that was interrupted after its
+    /// With enrollments: finish renewals that were interrupted after its
     /// bundle was stored (see `enroll::state`), so that the key file is
     /// the certified one. Errors show up when the files are read.
     pub fn finish_renewal(&self) {
-        if let Some(dir) = &self.enrollment {
+        for dir in self.enrollment_dirs() {
             let _ = crate::enroll::state::load(dir);
         }
     }
 
-    /// The files of an enrollment's state directory (see `enroll::state`),
+    /// The files of the enrollments' state directories (see `enroll::state`),
     /// which `read_files` reads.
     pub fn enrollment_files(&self) -> Vec<PathBuf> {
-        self.enrollment
-            .iter()
+        self.enrollment_dirs()
             .flat_map(|dir| crate::enroll::state::FILES.map(|name| dir.join(name)))
             .collect()
     }
 
-    /// Read the enrollment's files, and apply its bundle: the certificate
-    /// and key, and the network's part of the configuration. A missing
-    /// `new-key` is no error (`read` reports it as `NotFound`).
-    fn apply_enrollment(
-        &mut self,
-        dir: &Path,
-        secrets: bool,
-        read: &mut impl FnMut(&Path) -> io::Result<Zeroizing<String>>,
-    ) -> io::Result<()> {
-        use crate::enroll::{message::hex, state};
-        let invalid = |e: String| io::Error::new(io::ErrorKind::InvalidData, e);
-        let optional = |result: io::Result<Zeroizing<String>>| match result {
-            Ok(text) => Ok(Some(text)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
+    /// Apply the bundles of the enrollments (see `Enrolled`): each one's
+    /// part to its network, and the routes and zones that were accepted.
+    /// Networks we can't be in are left out first, if we're in several (see
+    /// `set_aside`), so that one that's over or in the way doesn't keep the
+    /// others from working.
+    fn apply_enrollments(&mut self) -> io::Result<()> {
+        let several = !self.networks.is_empty();
+        if let Some(enrolled) = self.enrolled.as_ref().filter(|_| !several)
+            && enrolled.is_removed()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{}: the server removed this device from the network",
+                    enrolled.dir.display()
+                ),
+            ));
+        }
+        for at in 0..=self.networks.len() {
+            self.network_mut(at).apply_network()?;
+        }
+        let scopes = match several {
+            true => self.set_aside()?,
+            false => vec![None],
         };
-        let bundle_path = dir.join(state::BUNDLE);
-        let bundle = state::decode_bundle(&read(&bundle_path)?)
-            .map_err(|e| invalid(format!("{}: {e}", bundle_path.display())))?;
-        let Some(network) = bundle.bundle().network.clone() else {
-            return Err(invalid(format!(
-                "{}: the server removed this device from the network",
-                dir.display()
-            )));
+        if self.no_network {
+            return Ok(());
+        }
+        for (at, scope) in scopes.iter().enumerate() {
+            let network = self.network_mut(at);
+            let Some(enrolled) = network.enrolled.take() else {
+                continue;
+            };
+            if let Some(scope) = scope {
+                network.keep_to(scope);
+            }
+            let result = network.validate_network().map_err(|e| {
+                let path = enrolled.dir.join(crate::enroll::state::BUNDLE);
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: {e}", path.display()),
+                )
+            });
+            let bundle = enrolled.bundle.bundle().network.as_ref().expect("applied");
+            network.add_bundle_segments(
+                &bundle.segments,
+                &enrolled.decisions,
+                &bundle.certificate.tbs().addresses,
+            );
+            network.add_bundle_rules(bundle.machine.as_ref(), &enrolled.decisions);
+            network.enrolled = Some(enrolled);
+            result?;
+        }
+        self.add_bundle_routes(&scopes);
+        // after the routes: a zone's servers may be behind them, and they
+        // may cover the resolver's addresses
+        self.add_bundle_zones()
+    }
+
+    /// Apply what's the network's alone in its enrollment's bundle.
+    fn apply_network(&mut self) -> io::Result<()> {
+        use crate::enroll::message::hex;
+        let Some(enrolled) = &self.enrolled else {
+            return Ok(());
         };
-        let keys = match secrets {
-            true => Some(Self::enrolled_keys(dir, &network, read)?),
-            false => None,
+        let Some(network) = enrolled.bundle.bundle().network.clone() else {
+            return Ok(());
         };
         self.ca = network
             .cas
@@ -1433,161 +1632,317 @@ impl Config {
                 }
             })
             .collect();
-        self.lighthouses = network.lighthouses.clone();
-        self.relays = network.relays.clone();
-        let decisions = match optional(read(&dir.join(state::DECISIONS)))? {
-            Some(text) => state::Decisions::parse(&text).unwrap_or_else(|e| {
-                log::warn!(
-                    error:% = e;
-                    "can't read accepted.toml: using none of the network's routes, \
-                     segments and DNS zones, nor a machine's firewall rules"
-                );
-                state::Decisions::default()
-            }),
-            None => state::Decisions::default(),
-        };
-        self.add_bundle_routes(&network.routes, &decisions, &underlay(bundle.bundle()));
-        self.add_bundle_segments(
-            &network.segments,
-            &decisions,
-            &network.certificate.tbs().addresses,
-        );
-        // after the routes: a zone's servers may be behind them, and they
-        // may cover the resolver's addresses
-        self.add_bundle_zones(
-            &network.dns_forward,
-            &decisions,
-            &network.certificate.tbs().addresses,
-        );
-        self.add_bundle_rules(network.machine.as_ref(), &decisions);
+        self.lighthouses = network.lighthouses;
+        self.relays = network.relays;
         for (address, endpoints) in &network.hosts {
             let entries = self.hosts.entry(*address).or_default();
             for endpoint in endpoints {
                 // checked when the bundle was decoded
-                let entry = HostAddr::parse(endpoint).map_err(invalid)?;
+                let entry = HostAddr::parse(endpoint)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 if !entries.contains(&entry) {
                     entries.push(entry);
                 }
             }
         }
-        self.validate_network()
-            .map_err(|e| invalid(format!("{}: {e}", bundle_path.display())))?;
-        self.enrolled = keys.map(|(key, new_key)| Enrolled {
-            dir: dir.to_path_buf(),
-            bundle,
-            key,
-            new_key,
-        });
         Ok(())
     }
 
-    /// The enrollment's key, which the certificate of `network` is for, and
-    /// a renewal's new one, not certified yet.
-    fn enrolled_keys(
-        dir: &Path,
-        network: &crate::enroll::message::Network,
-        read: &mut impl FnMut(&Path) -> io::Result<Zeroizing<String>>,
-    ) -> io::Result<(Zeroizing<String>, Option<Zeroizing<String>>)> {
-        use crate::enroll::state;
-        let optional = |result: io::Result<Zeroizing<String>>| match result {
-            Ok(text) => Ok(Some(text)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
+    /// With several networks: what this one's server says about addresses
+    /// outside of its `scope` is left out. They're another network's, and
+    /// it has no say in where that one's nodes are.
+    fn keep_to(&mut self, scope: &[Prefix]) {
+        let ours = |a: &Ipv6Addr| {
+            let a = a.to_canonical();
+            scope.iter().any(|s| s.contains(a))
         };
-        let key = optional(read(&dir.join(state::KEY)))?;
-        let new_key = optional(read(&dir.join(state::NEW_KEY)))?;
-        // the key the certificate is for; the other one is a renewal's
-        let certified = &network.certificate.tbs().public_key;
-        let is_certified = |text: &Zeroizing<String>| {
-            crate::node::files::decode_key(crate::node::files::LABEL_PRIVATE_KEY, text)
-                .is_ok_and(|k| k.public_key() == certified)
+        self.lighthouses.retain(ours);
+        self.relays.retain(ours);
+        self.hosts.retain(|a, _| ours(a));
+    }
+
+    /// Leave the enrolled networks out that we can't be in right now, in
+    /// `aside`: the server removed us, our certificate expired, or it has
+    /// addresses in common with another one. Those without an enrollment
+    /// go first, then in the configuration's order. If the first one goes,
+    /// the next takes its place, at the top. Returns the addresses of those
+    /// that stay (see `controlplane::control::networks_error`).
+    fn set_aside(&mut self) -> io::Result<Vec<Option<Vec<Prefix>>>> {
+        use crate::controlplane::control::networks_error;
+        type Used = (
+            usize,
+            Option<String>,
+            crate::controlplane::cert::TrustAnchors,
+            Vec<Prefix>,
+        );
+        let now = match self.read_at {
+            0 => super::now(),
+            at => at,
         };
-        match (key, new_key) {
-            (Some(key), new_key) if is_certified(&key) => Ok((key, new_key)),
-            (_, Some(new_key)) if is_certified(&new_key) => Ok((new_key, None)),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "{}: the bundle's certificate isn't for the stored key",
-                    dir.display()
-                ),
-            )),
+        let count = 1 + self.networks.len();
+        let mut used: Vec<Used> = Vec::new();
+        let mut reasons: BTreeMap<usize, String> = BTreeMap::new();
+        for at in 0..count {
+            let network = self.network(at);
+            // what's wrong with it is reported when the node loads it
+            if network.enrollment.is_none()
+                && let Ok(certificate) = super::load_certificate(network)
+                && let Ok(anchors) = super::verify_own(network, &certificate)
+            {
+                let addresses = certificate.tbs().addresses.clone();
+                used.push((at, network.name.clone(), anchors, addresses));
+            }
+        }
+        let own = (0..count).any(|at| self.network(at).enrollment.is_none());
+        for at in 0..count {
+            let network = self.network(at);
+            let Some(enrolled) = &network.enrolled else {
+                continue;
+            };
+            let usable = match &enrolled.bundle.bundle().network {
+                None => Err("the enrollment server removed this device".to_string()),
+                Some(n) if n.certificate.tbs().not_after <= now => {
+                    Err("its certificate expired, and there's no new one yet".into())
+                }
+                Some(n) => super::verify_own(network, &n.certificate)
+                    .map(|anchors| (anchors, n.certificate.tbs().addresses.clone()))
+                    .map_err(|e| e.to_string()),
+            };
+            let usable = usable.and_then(|(anchors, addresses)| {
+                let this = (at, network.name.clone(), anchors, addresses);
+                let all = used.iter().chain([&this]);
+                match networks_error(all.map(|(_, n, a, p)| (n.as_deref(), a, p.as_slice()))) {
+                    Some(e) => Err(e),
+                    None => Ok(this),
+                }
+            });
+            match usable {
+                Ok(this) => used.push(this),
+                Err(reason) => {
+                    reasons.insert(at, reason);
+                }
+            }
+        }
+        if reasons.is_empty() {
+            used.sort_by_key(|(at, ..)| *at);
+            let mut scopes = vec![None; count];
+            for (at, _, anchors, _) in used {
+                scopes[at] = anchors.networks();
+            }
+            return Ok(scopes);
+        }
+        self.no_network = !own && used.is_empty();
+        let removed = |n: &Config| n.enrolled.as_ref().is_some_and(Enrolled::is_removed);
+        if self.no_network && self.all_networks().all(removed) {
+            return Err(io::Error::other(
+                "the enrollment servers removed this device from all of its networks",
+            ));
+        }
+        // from the last on: the others keep their places
+        for (at, reason) in reasons.into_iter().rev() {
+            let mut network = match at {
+                0 if self.networks.is_empty() => {
+                    let enrolled = self.enrolled.take().expect("enrolled");
+                    let name = self.name.clone();
+                    self.aside.push(Aside {
+                        name,
+                        enrolled,
+                        reason,
+                    });
+                    self.enrollment = None;
+                    continue;
+                }
+                0 => {
+                    let mut next = self.networks.remove(0);
+                    self.swap_network(&mut next);
+                    // the zone was the first network's
+                    self.dns.serve = None;
+                    next
+                }
+                _ => self.networks.remove(at - 1),
+            };
+            self.aside.push(Aside {
+                name: network.name.take(),
+                enrolled: network.enrolled.take().expect("enrolled"),
+                reason,
+            });
+        }
+        self.aside.reverse();
+        used.sort_by_key(|(at, ..)| *at);
+        let scopes: Vec<_> = used.iter().map(|(_, _, a, _)| a.networks()).collect();
+        // our own routes through a network that isn't there
+        if scopes.len() == 1 + self.networks.len() && scopes.iter().all(Option::is_some) {
+            self.routes.retain(|route| {
+                let mut via = route.via.iter().map(Ipv6Addr::to_canonical);
+                let mut scopes = scopes.iter().flatten().flatten();
+                let kept = scopes.any(|s| via.any(|v| s.contains(v)));
+                if !kept && !self.no_network {
+                    log::warn!(
+                        route:% = route.prefix;
+                        "[[routes]]: left out, its gateways' network is"
+                    );
+                }
+                kept
+            });
+        }
+        // where one without an enrollment is broken, loading it fails
+        match scopes.len() == 1 + self.networks.len() {
+            true => Ok(scopes),
+            false => Ok(vec![None; 1 + self.networks.len()]),
         }
     }
 
-    /// Add the bundle's routes the user accepted to our own, which win
+    /// Swap what's a network's (see `NETWORK_SETTINGS`) with `other`.
+    fn swap_network(&mut self, other: &mut Config) {
+        macro_rules! swap {
+            ($($($field:ident).+),+ $(,)?) => {
+                $(std::mem::swap(&mut self.$($field).+, &mut other.$($field).+);)+
+            };
+        }
+        swap!(
+            name,
+            enrollment,
+            enrolled,
+            certificate,
+            key,
+            ca,
+            trusted,
+            blocked,
+            lighthouses,
+            am_lighthouse,
+            report_interval,
+            relays,
+            am_relay,
+            advertise,
+            segments,
+            psk,
+            accepted_psks,
+            require_psk,
+            require_contact_key,
+            hosts,
+            inbound,
+            outbound,
+            allow_icmp,
+            inbound_action,
+            outbound_action,
+            dns.forward,
+        );
+    }
+
+    /// What messages call the network at `at`.
+    fn describe(&self, at: usize) -> String {
+        let name = self.network(at).name.as_deref();
+        name.unwrap_or("at the top").to_string()
+    }
+
+    /// Add the bundles' routes the user accepted to our own, which win
     /// (see `enroll::state::Decisions`). Default routes are left out where
-    /// the system can't have them (see `no_default_route`).
+    /// the system can't have them (see `no_default_route`). With several
+    /// networks (see `scopes`), also those that another one routes already,
+    /// that go to another one's addresses, or that have gateways outside of
+    /// their network's.
     ///
     /// A machine takes those it hasn't rejected, unless they cover one of
-    /// `underlay`, the addresses it reaches the network itself through: it
-    /// would lose the network, and with it whoever could undo that. Nor a
-    /// default route: whoever reaches the machine from the Internet would
-    /// lose it, since its answers would go into the tunnel. Android
-    /// and iOS never send Weft's own packets into its tunnel.
-    fn add_bundle_routes(
-        &mut self,
-        routes: &[crate::enroll::message::Route],
-        decisions: &crate::enroll::state::Decisions,
-        underlay: &[IpAddr],
-    ) {
+    /// the addresses it reaches its networks themselves through (see
+    /// `underlay`): it would lose the network, and with it whoever could
+    /// undo that. Nor a default route: whoever reaches the machine from the
+    /// Internet would lose it, since its answers would go into the tunnel.
+    /// Android and iOS never send Weft's own packets into its tunnel.
+    fn add_bundle_routes(&mut self, scopes: &[Option<Vec<Prefix>>]) {
         use crate::{
             controlplane::status::{OfferedRoute, RouteState},
             enroll::state::Decision,
         };
-        self.offered_routes.clear();
-        for route in routes {
-            let undecided_machine = decisions.machine
-                && decisions.route(route.prefix) == Decision::Undecided
-                && !cfg!(any(target_os = "android", target_os = "ios"));
-            let no_default = self.no_default_route.as_deref();
-            let left_out = if let Some(reason) = no_default
-                && route.prefix.len() == 0
-            {
-                Some(reason)
-            } else if self.routes.iter().any(|r| r.prefix == route.prefix) {
-                Some("the configuration routes it itself")
-            } else if undecided_machine && route.prefix.len() == 0 {
-                Some(
-                    "all of this machine's traffic would go through the network, and it couldn't \
-                     be reached from the Internet anymore; peerlark accept uses it anyway",
-                )
-            } else if undecided_machine && underlay.iter().any(|&a| route.prefix.contains(a)) {
-                Some(
-                    "the enrollment server, a lighthouse or a relay is in it, which this device \
-                     would lose; peerlark accept uses it anyway",
-                )
-            } else {
-                None
+        let enrolled = self.all_networks().filter_map(|n| n.enrolled.as_ref());
+        let underlay: Vec<IpAddr> = enrolled.flat_map(|e| underlay(e.bundle.bundle())).collect();
+        // who has each route: ourselves, or a network
+        let mut taken: Vec<(Prefix, Option<usize>)> =
+            self.routes.iter().map(|r| (r.prefix, None)).collect();
+        for (at, scope) in scopes.iter().enumerate() {
+            let Some(enrolled) = &self.network(at).enrolled else {
+                continue;
             };
-            let reason = left_out.map(str::to_string);
-            let mut take = |yields| {
-                self.routes.push(Route {
-                    prefix: route.prefix,
-                    via: route.gateways().collect(),
-                    yields,
+            let bundle = enrolled.bundle.bundle().network.as_ref().expect("applied");
+            let decisions = &enrolled.decisions;
+            let mut offered = Vec::new();
+            let mut accepted = Vec::new();
+            for route in &bundle.routes {
+                let undecided_machine = decisions.machine
+                    && decisions.route(route.prefix) == Decision::Undecided
+                    && !cfg!(any(target_os = "android", target_os = "ios"));
+                let outside = |via: Ipv6Addr| {
+                    let via = via.to_canonical();
+                    let mut scope = scope.iter().flatten();
+                    scopes.len() > 1 && !scope.any(|s| s.contains(via))
+                };
+                let other = scopes.iter().enumerate().find(|(other, scope)| {
+                    let mut scope = scope.iter().flatten();
+                    *other != at && scope.any(|s| s.covers(route.prefix))
                 });
-                RouteState::Accepted
-            };
-            let state = match (&reason, decisions.route(route.prefix)) {
-                (Some(_), _) => RouteState::LeftOut,
-                (None, Decision::Accepted) => take(false),
-                (None, Decision::Rejected) => RouteState::Rejected,
-                (None, Decision::Undecided) if decisions.machine => take(true),
-                (None, Decision::Undecided) => RouteState::Undecided,
-            };
-            self.offered_routes.push(OfferedRoute {
-                prefix: route.prefix.to_string(),
-                via: route.via.to_canonical().to_string(),
-                backups: route
-                    .backups
-                    .iter()
-                    .map(|b| b.to_canonical().to_string())
-                    .collect(),
-                state,
-                public: !crate::enroll::message::is_private(route.prefix),
-                reason,
-            });
+                let holder = taken.iter().find(|(prefix, _)| *prefix == route.prefix);
+                let no_default = self.no_default_route.as_deref();
+                let reason: Option<String> = if let Some(reason) = no_default
+                    && route.prefix.len() == 0
+                {
+                    Some(reason.into())
+                } else if let Some((_, holder)) = holder {
+                    Some(match holder {
+                        None => "the configuration routes it itself".into(),
+                        Some(other) => {
+                            format!("the network {} routes it, too", self.describe(*other))
+                        }
+                    })
+                } else if let Some((other, _)) = other {
+                    Some(format!("it's in the network {}", self.describe(other)))
+                } else if route.gateways().any(outside) {
+                    Some("its gateway isn't in the network".into())
+                } else if undecided_machine && route.prefix.len() == 0 {
+                    Some(
+                        "all of this machine's traffic would go through the network, and it \
+                         couldn't be reached from the Internet anymore; peerlark accept uses it \
+                         anyway"
+                            .into(),
+                    )
+                } else if undecided_machine && underlay.iter().any(|&a| route.prefix.contains(a)) {
+                    Some(
+                        "the enrollment server, a lighthouse or a relay is in it, which this \
+                         device would lose; peerlark accept uses it anyway"
+                            .into(),
+                    )
+                } else {
+                    None
+                };
+                let mut take = |yields| {
+                    taken.push((route.prefix, Some(at)));
+                    accepted.push(Route {
+                        prefix: route.prefix,
+                        via: route.gateways().collect(),
+                        yields,
+                    });
+                    RouteState::Accepted
+                };
+                let state = match (&reason, decisions.route(route.prefix)) {
+                    (Some(_), _) => RouteState::LeftOut,
+                    (None, Decision::Accepted) => take(false),
+                    (None, Decision::Rejected) => RouteState::Rejected,
+                    (None, Decision::Undecided) if decisions.machine => take(true),
+                    (None, Decision::Undecided) => RouteState::Undecided,
+                };
+                offered.push(OfferedRoute {
+                    prefix: route.prefix.to_string(),
+                    via: route.via.to_canonical().to_string(),
+                    backups: route
+                        .backups
+                        .iter()
+                        .map(|b| b.to_canonical().to_string())
+                        .collect(),
+                    state,
+                    public: !crate::enroll::message::is_private(route.prefix),
+                    reason,
+                });
+            }
+            self.routes.extend(accepted);
+            self.network_mut(at).offered_routes = offered;
         }
     }
 
@@ -1700,8 +2055,11 @@ impl Config {
     /// enrollment server can give them networks to serve at any time (the
     /// proxy only starts with the node, and needs no setup on the system).
     pub fn uses_gateway_proxy(&self) -> bool {
+        // also a machine's that's left out for now
+        let machine = self.all_networks().any(|n| n.machine)
+            || self.aside.iter().any(|a| a.enrolled.decisions.machine);
         self.gateway_proxy
-            .unwrap_or(self.machine && cfg!(target_os = "linux"))
+            .unwrap_or(machine && cfg!(target_os = "linux"))
     }
 
     /// The routes to the TUN device, but default routes, which take more
@@ -1723,8 +2081,9 @@ impl Config {
     /// enrolled node anyway, so that it's there when its user accepts a
     /// zone. The apps start the node anew then.
     pub fn runs_resolver(&self) -> bool {
-        let standby =
-            self.sets_system_dns && self.enrollment.is_some() && self.no_resolver.is_none();
+        let standby = self.sets_system_dns
+            && self.enrollment_dirs().next().is_some()
+            && self.no_resolver.is_none();
         self.dns.resolver || standby
     }
 
@@ -1740,105 +2099,167 @@ impl Config {
         self.no_resolver = no_resolver;
     }
 
-    /// Add the bundle's split-DNS zones (`forwards`) the user accepted to
-    /// our own, which win (see `enroll::state::Decisions`): they turn the
-    /// resolver on, where it can run (see `no_resolver`). A machine takes those it hasn't
+    /// Add the bundles' split-DNS zones the user accepted to our own, which
+    /// win (see `enroll::state::Decisions`): they turn the resolver on,
+    /// where it can run (see `no_resolver`). A machine takes those it hasn't
     /// rejected. Left out, whatever the decision: zones we have ourselves,
-    /// those with servers we can't use (one of our `addresses`, or in the
-    /// overlay without an address of ours of its family), what doesn't fit
-    /// into the limits anymore, and all of them if the resolver can't run
-    /// (an overlay network or route covers its addresses). And those that
-    /// another of our networks has, unless the user accepted them knowing
-    /// that (`Decisions::prefers_zone`): what's in use stays.
-    fn add_bundle_zones(
-        &mut self,
-        forwards: &[crate::node::resolver::zones::Forward],
-        decisions: &crate::enroll::state::Decisions,
-        addresses: &[Prefix],
-    ) {
+    /// those with servers we can't use (see `resolver::check_servers`), what
+    /// doesn't fit into the limits anymore, and all of them if the resolver
+    /// can't run (an overlay network or route covers its addresses). And
+    /// those that another of our networks has, unless the user accepted
+    /// them knowing that (`Decisions::prefers_zone`): what's in use stays.
+    fn add_bundle_zones(&mut self) -> io::Result<()> {
         use crate::{
             controlplane::status::{OfferedZone, RouteState},
             enroll::state::Decision,
             node::resolver::{self, zones},
         };
-        self.offered_zones.clear();
-        let routes: Vec<Prefix> = self.routes.iter().map(|r| r.prefix).collect();
-        let resolver = match &self.no_resolver {
-            None => resolver::addresses(addresses, &routes).map(|_| ()),
-            Some(reason) => Err(reason.clone()),
-        };
-        let ours: Vec<String> = self
-            .dns
-            .forward
-            .iter()
-            .flat_map(|f| f.zones.clone())
-            .collect();
-        let (mut entries, mut count) = self.count_zones();
-        for forward in forwards {
-            let usable = resolver
-                .clone()
-                .and_then(|()| resolver::check_servers(forward, addresses, &routes));
-            let mut used = Vec::new();
-            for zone in &forward.zones {
-                let mut take = || {
-                    if (used.is_empty() && entries >= zones::MAX_FORWARDS)
-                        || count >= zones::MAX_ZONES
-                    {
-                        return Err("too many zones with the configuration's own".to_string());
-                    }
-                    count += 1;
-                    used.push(zone.clone());
-                    Ok(RouteState::Accepted)
-                };
-                let other = self.networks.iter().find(|n| {
-                    let mut forwards = n.dns.forward.iter();
-                    forwards.any(|f| f.zones.contains(zone))
+        let count = 1 + self.networks.len();
+        // each network's zones in the bundle, and whether they can be used
+        let mut offers: Vec<Vec<(zones::Forward, Result<(), String>)>> = Vec::new();
+        if self.all_networks().any(|n| n.enrolled.is_some()) {
+            let addresses = self.addresses()?;
+            let routes: Vec<(Prefix, IpAddr)> = self.first_gateways();
+            let prefixes: Vec<Prefix> = routes.iter().map(|&(r, _)| r).collect();
+            let resolver = match &self.no_resolver {
+                None => resolver::addresses(&addresses.concat(), &prefixes).map(|_| ()),
+                Some(reason) => Err(reason.clone()),
+            };
+            for (at, network) in self.all_networks().enumerate() {
+                let enrolled = network.enrolled.as_ref();
+                let bundle = enrolled.and_then(|e| e.bundle.bundle().network.as_ref());
+                let forwards = bundle.iter().flat_map(|n| &n.dns_forward);
+                let checked = forwards.map(|forward| {
+                    let usable = resolver.clone().and_then(|()| {
+                        let name = |other| self.describe(other);
+                        resolver::check_servers(forward, at, &addresses, &routes, name)
+                    });
+                    (forward.clone(), usable)
                 });
-                let other = other.and_then(|n| n.name.clone());
-                let mut taken_by = None;
-                let state = match &usable {
-                    Err(e) => Err(e.clone()),
-                    Ok(()) if ours.contains(zone) => {
-                        Err("the configuration has it itself".to_string())
-                    }
-                    Ok(()) if other.is_some() && !decisions.prefers_zone(zone) => {
-                        let reason =
-                            format!("the network {} has it", other.as_deref().unwrap_or("?"));
-                        taken_by = other;
-                        match decisions.zone(zone) {
-                            Decision::Rejected => Ok(RouteState::Rejected),
-                            _ => Err(reason),
-                        }
-                    }
-                    Ok(()) => match decisions.zone(zone) {
-                        Decision::Accepted => take(),
-                        Decision::Undecided if decisions.machine => take(),
-                        Decision::Undecided => Ok(RouteState::Undecided),
-                        Decision::Rejected => Ok(RouteState::Rejected),
-                    },
-                };
-                let (state, reason) = match state {
-                    Ok(state) => (state, None),
-                    Err(reason) => (RouteState::LeftOut, Some(reason)),
-                };
-                self.offered_zones.push(OfferedZone {
-                    zone: zone.clone(),
-                    servers: forward.servers.iter().map(|s| s.to_string()).collect(),
-                    state,
-                    public: !zones::is_private(zone),
-                    reason,
-                    taken_by,
-                });
+                offers.push(checked.collect());
             }
-            if !used.is_empty() {
+        }
+        let ours: Vec<Vec<String>> = self
+            .all_networks()
+            .map(|n| n.dns.forward.iter().flat_map(|f| f.zones.clone()).collect())
+            .collect();
+        // whose a zone is: that of the network the user prefers for it, else
+        // one's we have ourselves, else that of the first one with it
+        let decision = |config: &Config, at: usize, zone: &str| {
+            let enrolled = config.network(at).enrolled.as_ref()?;
+            let mut usable = offers[at].iter().filter(|(_, usable)| usable.is_ok());
+            usable.find(|(f, _)| f.zones.iter().any(|z| z == zone))?;
+            let decisions = &enrolled.decisions;
+            Some(match decisions.zone(zone) {
+                Decision::Undecided if decisions.machine => (Decision::Accepted, false),
+                decision => (decision, decisions.prefers_zone(zone)),
+            })
+        };
+        let holder = |config: &Config, zone: &str| {
+            let prefers = |&at: &usize| decision(config, at, zone).is_some_and(|(_, p)| p);
+            let accepts = |&at: &usize| {
+                decision(config, at, zone).is_some_and(|(d, _)| d == Decision::Accepted)
+            };
+            let has = |&at: &usize| ours[at].iter().any(|z| z == zone);
+            (0..count)
+                .find(prefers)
+                .or_else(|| (0..count).find(has))
+                .or_else(|| (0..count).find(accepts))
+        };
+        let (mut entries, mut zones_used) = self.count_zones();
+        for (at, forwards) in offers.iter().enumerate() {
+            let mut offered = Vec::new();
+            for (forward, usable) in forwards {
+                let mut used: Vec<String> = Vec::new();
+                for zone in &forward.zones {
+                    let holder = holder(self, zone).filter(|&h| h != at);
+                    let mut taken_by = None;
+                    let state = match (usable, decision(self, at, zone)) {
+                        (Err(e), _) => Err(e.clone()),
+                        (Ok(()), _) if ours[at].contains(zone) => {
+                            Err("the configuration has it itself".to_string())
+                        }
+                        (Ok(()), None | Some((Decision::Rejected, _))) => Ok(RouteState::Rejected),
+                        (Ok(()), Some((decision, _))) => match (holder, decision) {
+                            (Some(other), _) => {
+                                let other = self.describe(other);
+                                let reason = format!("the network {other} has it");
+                                taken_by = Some(other);
+                                Err(reason)
+                            }
+                            (None, Decision::Undecided) => Ok(RouteState::Undecided),
+                            (None, _)
+                                if (used.is_empty() && entries >= zones::MAX_FORWARDS)
+                                    || zones_used >= zones::MAX_ZONES =>
+                            {
+                                Err("too many zones with the configuration's own".into())
+                            }
+                            (None, _) => {
+                                zones_used += 1;
+                                used.push(zone.clone());
+                                Ok(RouteState::Accepted)
+                            }
+                        },
+                    };
+                    let (state, reason) = match state {
+                        Ok(state) => (state, None),
+                        Err(reason) => (RouteState::LeftOut, Some(reason)),
+                    };
+                    offered.push(OfferedZone {
+                        zone: zone.clone(),
+                        servers: forward.servers.iter().map(|s| s.to_string()).collect(),
+                        state,
+                        public: !zones::is_private(zone),
+                        reason,
+                        taken_by,
+                    });
+                }
+                if used.is_empty() {
+                    continue;
+                }
+                // preferred to those we have ourselves for other networks
+                for other in (0..count).filter(|&other| other != at) {
+                    let others = &mut self.network_mut(other).dns.forward;
+                    for forward in others.iter_mut() {
+                        forward.zones.retain(|z| !used.contains(z));
+                    }
+                    others.retain(|f| !f.zones.is_empty());
+                }
                 entries += 1;
-                self.dns.forward.push(zones::Forward {
+                self.dns.resolver = true;
+                let network = self.network_mut(at);
+                network.dns.resolver = true;
+                network.dns.forward.push(zones::Forward {
                     zones: used,
                     ..forward.clone()
                 });
-                self.dns.resolver = true;
             }
+            self.network_mut(at).offered_zones = offered;
         }
+        Ok(())
+    }
+
+    /// Our addresses in each of the networks, from the certificates.
+    fn addresses(&self) -> io::Result<Vec<Vec<Prefix>>> {
+        let networks = self.all_networks().map(|network| {
+            let enrolled = network.enrolled.as_ref();
+            Ok(
+                match enrolled.and_then(|e| e.bundle.bundle().network.as_ref()) {
+                    Some(bundle) => bundle.certificate.tbs().addresses.clone(),
+                    None => super::load_certificate(network)?.tbs().addresses.clone(),
+                },
+            )
+        });
+        networks.collect()
+    }
+
+    /// The `routes` with the first gateway of each: they're all in the same
+    /// network.
+    pub fn first_gateways(&self) -> Vec<(Prefix, IpAddr)> {
+        let routes = self.routes.iter();
+        routes
+            .filter_map(|r| Some((r.prefix, r.via.first()?.to_canonical())))
+            .collect()
     }
 
     /// Whether the configuration itself holds a secret: an inline key or PSK.
@@ -2015,6 +2436,291 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::{
+        controlplane::{
+            cert::{Certificate, Tbs, TrustAnchor},
+            sign::SigningKey,
+        },
+        enroll::{
+            message::{Bundle, Network, SignedBundle},
+            state::{self, Decisions},
+        },
+    };
+
+    /// An enrollment where we're `address`, with `with` in its bundle: the
+    /// CA may only sign for `scope`, if there is one, the server is
+    /// 203.0.113.5, and `fd00::1` is a lighthouse in single networks.
+    fn enrolled(
+        address: &str,
+        scope: Option<&str>,
+        decisions: &Decisions,
+        with: impl FnOnce(&mut Network),
+    ) -> Enrolled {
+        let (ca, key) = (SigningKey::generate(), SigningKey::generate());
+        let anchor = TrustAnchor {
+            public_key: ca.public_key().clone(),
+            name: None,
+            not_after: None,
+            networks: scope.map(|s| vec![s.parse().unwrap()]),
+        };
+        let tbs = Tbs {
+            name: "laptop".into(),
+            addresses: vec![address.parse().unwrap()],
+            groups: vec![],
+            segments: vec![],
+            hostnames: vec![],
+            issued_at: 0,
+            not_after: 2_000_000_000,
+            public_key: key.public_key().clone(),
+        };
+        let mut network = Network {
+            certificate: Certificate::issue(tbs, &ca),
+            cas: vec![anchor],
+            blocked: vec![],
+            lighthouses: vec![],
+            relays: vec![],
+            hosts: vec![],
+            dns_forward: vec![],
+            routes: vec![],
+            segments: vec![],
+            poll_interval: 3600,
+            machine: None,
+            renew_after: 1_000_000_000,
+        };
+        with(&mut network);
+        let bundle = Bundle {
+            server: "https://203.0.113.5".into(),
+            device: vec![1; 16],
+            serial: 1,
+            issued_at: 0,
+            expires: 2_000_000_000,
+            network: Some(network),
+            notices: vec![],
+        };
+        Enrolled {
+            dir: PathBuf::new(),
+            bundle: SignedBundle::issue(bundle, &ca).unwrap(),
+            key: crate::node::files::encode_key(crate::node::files::LABEL_PRIVATE_KEY, &key),
+            new_key: None,
+            decisions: decisions.clone(),
+        }
+    }
+
+    /// The routes of a bundle (`with`) for `config`'s only network.
+    fn offer(config: &mut Config, decisions: &Decisions, with: impl FnOnce(&mut Network)) {
+        config.enrolled = Some(enrolled("fd00::7/64", None, decisions, with));
+        config.add_bundle_routes(&[None]);
+    }
+
+    /// `config`, once it read the enrollments (by their directories).
+    fn read(config: &str, enrollments: &[(&str, &Enrolled)], at: u64) -> io::Result<Config> {
+        let mut config = Config::parse(config).unwrap();
+        config.read_at = at;
+        config.read_files(|path| {
+            let dir = path.parent().unwrap().to_str().unwrap();
+            let (_, e) = enrollments.iter().find(|(d, _)| *d == dir).unwrap();
+            let text = match path.file_name().unwrap().to_str().unwrap() {
+                state::BUNDLE => state::encode_bundle(&e.bundle).into(),
+                state::KEY if !e.key.is_empty() => e.key.clone(),
+                state::DECISIONS => e.decisions.text().into(),
+                _ => return Err(io::ErrorKind::NotFound.into()),
+            };
+            Ok(text)
+        })?;
+        Ok(config)
+    }
+
+    const ENROLLED_TWICE: &str = "enrollment = \"home\"\nname = \"home\"\n\
+        [[routes]]\nprefix = \"10.50.0.0/16\"\nvia = \"fd0a::1\"\n\
+        [[networks]]\nname = \"work\"\nenrollment = \"work\"\nallow_icmp = false\n";
+
+    /// Two enrollments: each network with its own part, and the routes and
+    /// zones each once.
+    #[test]
+    fn several_enrollments() {
+        use crate::{
+            controlplane::status::RouteState::{Accepted, LeftOut},
+            enroll::message::Route,
+            node::resolver::zones,
+        };
+        let route = |prefix: &str, via: &str| Route {
+            prefix: prefix.parse().unwrap(),
+            via: via.parse().unwrap(),
+            backups: vec![],
+        };
+        let zone = |zone: &str, server: &str| zones::Forward {
+            zones: vec![zone.into()],
+            servers: vec![server.parse().unwrap()],
+            fallback: true,
+        };
+        let mut decisions = Decisions::default();
+        for prefix in ["fd60::/64", "fd61::/64", "10.62.0.0/16", "fd0a::/72"] {
+            decisions.decide_route(prefix.parse().unwrap(), true);
+        }
+        for zone in ["internal", "home.internal", "work.internal", "spy.internal"] {
+            decisions.decide_zone(zone.parse().unwrap(), true);
+        }
+        let home = enrolled("fd0a::2/64", Some("fd0a::/64"), &decisions, |n| {
+            n.routes = vec![route("fd60::/64", "fd0a::1")];
+            n.dns_forward = vec![
+                zone("internal", "fd0a::53"),
+                zone("home.internal", "fd60::53"),
+            ];
+        });
+        let with_work = |n: &mut Network| {
+            n.routes = vec![
+                route("fd60::/64", "fd0b::1"),
+                route("fd61::/64", "fd0b::1"),
+                // of the other network's: a gateway, and its addresses
+                route("10.62.0.0/16", "fd0a::1"),
+                route("fd0a::/72", "fd0b::1"),
+            ];
+            n.dns_forward = vec![
+                zone("internal", "fd0b::53"),
+                zone("work.internal", "fd61::53"),
+                zone("spy.internal", "fd60::53"),
+            ];
+            n.lighthouses = vec!["fd0b::1".parse().unwrap()];
+            // it has no say in where the other one's nodes are
+            n.hosts = ["fd0b::1", "fd0a::1"]
+                .map(|a| (a.parse().unwrap(), vec!["192.0.2.1:4242".into()]))
+                .into();
+        };
+        let work = enrolled("fd0b::2/64", Some("fd0b::/64"), &decisions, with_work);
+        let config = read(ENROLLED_TWICE, &[("home", &home), ("work", &work)], 1000).unwrap();
+        assert!(config.aside.is_empty());
+        let routes: Vec<_> = config.first_gateways();
+        let routes: Vec<String> = routes.iter().map(|(p, v)| format!("{p} {v}")).collect();
+        assert_eq!(
+            routes,
+            [
+                "10.50.0.0/16 fd0a::1",
+                "fd60::/64 fd0a::1",
+                "fd61::/64 fd0b::1"
+            ]
+        );
+        let second = &config.networks[0];
+        let states: Vec<_> = second.offered_routes.iter().map(|r| r.state).collect();
+        assert_eq!(states, [LeftOut, Accepted, LeftOut, LeftOut]);
+        let reason = |i: usize| second.offered_routes[i].reason.clone().unwrap();
+        assert_eq!(reason(0), "the network home routes it, too");
+        assert_eq!(reason(2), "its gateway isn't in the network");
+        assert_eq!(reason(3), "it's in the network home");
+        let states: Vec<_> = second.offered_zones.iter().map(|z| z.state).collect();
+        assert_eq!(states, [LeftOut, Accepted, LeftOut]);
+        assert_eq!(second.offered_zones[0].taken_by.as_deref(), Some("home"));
+        let reason = second.offered_zones[2].reason.as_deref().unwrap();
+        assert!(reason.contains("behind a gateway in the network home"));
+        assert_eq!(
+            config.zones(),
+            ["internal", "home.internal", "work.internal"]
+        );
+        let hosts: Vec<_> = second.hosts.keys().collect();
+        assert_eq!(hosts, [&"fd0b::1".parse::<Ipv6Addr>().unwrap()]);
+        super::super::load_networks(&config).unwrap();
+        let names: Vec<_> = config.enrollments().map(|(n, _)| n.unwrap()).collect();
+        assert_eq!(names, ["home", "work"]);
+
+        // the user prefers the second one's zone
+        decisions.prefer_zone("internal".parse().unwrap());
+        let work = enrolled("fd0b::2/64", Some("fd0b::/64"), &decisions, with_work);
+        let config = read(ENROLLED_TWICE, &[("home", &home), ("work", &work)], 1000).unwrap();
+        assert_eq!(config.offered_zones[0].taken_by.as_deref(), Some("work"));
+        assert_eq!(config.networks[0].offered_zones[0].state, Accepted);
+        assert_eq!(config.dns.forward.len(), 1);
+    }
+
+    /// Networks we can't be in are left out, and the others work.
+    #[test]
+    fn enrollments_set_aside() {
+        let none = Decisions::default();
+        let make = |address: &str, scope: &str| enrolled(address, Some(scope), &none, |_| {});
+        let home = make("fd0a::2/64", "fd0a::/64");
+        let work = make("fd0b::2/64", "fd0b::/64");
+        let removed = || {
+            let ca = SigningKey::generate();
+            let bundle = Bundle {
+                network: None,
+                ..work.bundle.bundle().clone()
+            };
+            Enrolled {
+                dir: PathBuf::new(),
+                bundle: SignedBundle::issue(bundle, &ca).unwrap(),
+                key: Zeroizing::default(),
+                new_key: None,
+                decisions: Decisions::default(),
+            }
+        };
+        let expired = |address: &str, scope: &str| {
+            enrolled(address, Some(scope), &none, |n| {
+                let ca = SigningKey::generate();
+                let mut tbs = n.certificate.tbs().clone();
+                tbs.not_after = 500;
+                n.cas[0].public_key = ca.public_key().clone();
+                n.certificate = Certificate::issue(tbs, &ca);
+            })
+        };
+        let summary = |home: &Enrolled, work: &Enrolled| {
+            let config = read(ENROLLED_TWICE, &[("home", home), ("work", work)], 1000)?;
+            let names = config.all_networks().filter(|n| n.enrolled.is_some());
+            let names: Vec<_> = names.filter_map(|n| n.name.clone()).collect();
+            let aside = config.aside.iter();
+            let aside: Vec<_> = aside
+                .map(|a| (a.name.clone().unwrap(), a.reason.clone()))
+                .collect();
+            assert_eq!(config.enrollment_dirs().count(), 2);
+            if !config.no_network {
+                super::super::load_networks(&config).unwrap();
+            }
+            Ok::<_, io::Error>((names, aside, config))
+        };
+        // the second one is over: the first one goes on, alone
+        let (names, aside, config) = summary(&home, &removed()).unwrap();
+        assert_eq!(names, ["home"]);
+        assert!(aside[0].0 == "work" && aside[0].1.contains("removed"));
+        assert_eq!(config.enrollments().count(), 1);
+        assert_eq!(config.routes.len(), 1);
+        // the first one: the second takes its place, with its settings, and
+        // our route through the first is left out
+        let (names, aside, config) = summary(&removed(), &work).unwrap();
+        assert_eq!((names, aside.len()), (vec!["work".to_string()], 1));
+        assert!(!config.allow_icmp && config.networks.is_empty());
+        assert!(config.routes.is_empty());
+        // expired: its server is still asked
+        let (names, aside, config) = summary(&expired("fd0a::2/64", "fd0a::/64"), &work).unwrap();
+        assert_eq!(names, ["work"]);
+        assert!(aside[0].1.contains("expired"), "{aside:?}");
+        assert_eq!(config.enrollments().count(), 2);
+        assert!(!super::super::must_wait(&config));
+        // the same addresses: the first one wins
+        let (names, aside, _) = summary(&home, &make("fd0a::3/64", "fd0a::/64")).unwrap();
+        assert_eq!(names, ["home"]);
+        assert!(aside[0].1.contains("in common"), "{aside:?}");
+        // a CA that signs for anything can't be with others
+        let anywhere = enrolled("fd0c::2/64", None, &none, |_| {});
+        let (names, aside, _) = summary(&home, &anywhere).unwrap();
+        assert_eq!(names, ["home"]);
+        assert!(aside[0].1.contains("any address"), "{aside:?}");
+        // none is left: the node waits, or it's over
+        let (names, aside, config) =
+            summary(&expired("fd0a::2/64", "fd0a::/64"), &removed()).unwrap();
+        assert!(names.is_empty() && aside.len() == 2);
+        assert!(config.no_network && super::super::must_wait(&config));
+        assert_eq!(config.enrollments().count(), 1);
+        let over = summary(&removed(), &removed()).err().unwrap();
+        assert!(over.to_string().contains("all of its networks"), "{over}");
+        // twice the same directory
+        let twice = ENROLLED_TWICE.replace(
+            "= \"work\"\nenrollment = \"work\"",
+            "= \"work\"\nenrollment = \"home\"",
+        );
+        assert!(
+            Config::parse(&twice)
+                .unwrap_err()
+                .contains("have the enrollment")
+        );
+    }
 
     const TWO_NETWORKS: &str = r#"
 name = "home"
@@ -2631,7 +3337,7 @@ ca = ["ca.crt"]
         decisions.decide_route("8.8.8.0/24".parse().unwrap(), true);
         decisions.decide_route("10.1.0.0/16".parse().unwrap(), true);
         decisions.decide_route("0.0.0.0/0".parse().unwrap(), true);
-        config.add_bundle_routes(&bundle, &decisions, &[]);
+        offer(&mut config, &decisions, |n| n.routes = bundle.to_vec());
         let used: Vec<String> = config.routes.iter().map(|r| r.prefix.to_string()).collect();
         assert_eq!(
             used,
@@ -2657,7 +3363,7 @@ ca = ["ca.crt"]
         // where the system can't have it
         config.routes.truncate(1);
         config.no_default_route = Some("not here".into());
-        config.add_bundle_routes(&bundle, &decisions, &[]);
+        offer(&mut config, &decisions, |n| n.routes = bundle.to_vec());
         assert!(config.routes.iter().all(|r| r.prefix.len() > 0));
         assert_eq!(config.offered_routes[4].state, RouteState::LeftOut);
         assert_eq!(config.offered_routes[4].reason.as_deref(), Some("not here"));
@@ -2671,7 +3377,9 @@ ca = ["ca.crt"]
              ca = [\"ca.crt\"]\n",
         )
         .unwrap();
-        config.add_bundle_routes(&bundle[..1], &Decisions::default(), &[]);
+        offer(&mut config, &Decisions::default(), |n| {
+            n.routes = bundle[..1].to_vec();
+        });
         assert!(config.routes.is_empty());
         assert_eq!(config.offered_routes[0].state, RouteState::Undecided);
     }
@@ -2813,8 +3521,8 @@ ca = ["ca.crt"]
         ];
         let mut decisions = Decisions::machine();
         decisions.decide_route("10.78.0.0/16".parse().unwrap(), false);
-        let server = ["203.0.113.5".parse().unwrap()];
-        config.add_bundle_routes(&routes, &decisions, &server);
+        // the server is in one of them (see `offer`)
+        offer(&mut config, &decisions, |n| n.routes = routes.to_vec());
         let states: Vec<RouteState> = config.offered_routes.iter().map(|r| r.state).collect();
         let cut_off = match cfg!(any(target_os = "android", target_os = "ios")) {
             true => RouteState::Accepted,
@@ -2836,7 +3544,7 @@ ca = ["ca.crt"]
         decisions.decide_route("0.0.0.0/0".parse().unwrap(), true);
         decisions.decide_route("203.0.113.0/24".parse().unwrap(), true);
         config.routes.clear();
-        config.add_bundle_routes(&routes, &decisions, &server);
+        offer(&mut config, &decisions, |n| n.routes = routes.to_vec());
         assert_eq!(config.offered_routes[2].state, RouteState::Accepted);
         assert_eq!(config.offered_routes[4].state, RouteState::Accepted);
         let route = &config.device_routes()[1];
@@ -2878,7 +3586,12 @@ ca = ["ca.crt"]
         let used = |config: &Config| -> Vec<Vec<String>> {
             config.dns.forward.iter().map(|f| f.zones.clone()).collect()
         };
-        let ours = [Prefix::new("fd42::2".parse().unwrap(), 64).unwrap()];
+        let ours = "fd42::2/64";
+        let zones_with = |config: &mut Config, forwards: &[Forward], decisions: &_, ours: &str| {
+            let with = |n: &mut Network| n.dns_forward = forwards.to_vec();
+            config.enrolled = Some(enrolled(ours, None, decisions, with));
+            config.add_bundle_zones().unwrap();
+        };
         let bundle = [
             forward(&["internal", "lab"], &["fd42::53"]),
             // not usable here: our own address
@@ -2890,7 +3603,7 @@ ca = ["ca.crt"]
         let mut config = base(
             "[dns]\nresolver = true\n[[dns.forward]]\nzones = [\"lab\"]\nservers = [\"192.0.2.1\"]\n",
         );
-        config.add_bundle_zones(&bundle, &all, &ours);
+        zones_with(&mut config, &bundle, &all, ours);
         assert_eq!(used(&config), [["lab"], ["internal"], ["example.org"]]);
         assert_eq!(states(&config), [Accepted, LeftOut, LeftOut, Accepted]);
         let reason = |i: usize| config.offered_zones[i].reason.as_deref().unwrap();
@@ -2900,14 +3613,14 @@ ca = ["ca.crt"]
         assert_eq!(public, [false, true, true, true]);
         // not decided on: not used, and the resolver stays off
         let mut config = base("");
-        config.add_bundle_zones(&bundle, &Decisions::default(), &ours);
+        zones_with(&mut config, &bundle, &Decisions::default(), ours);
         assert!(config.dns.forward.is_empty() && !config.dns.resolver);
         assert_eq!(states(&config), [Undecided, Undecided, LeftOut, Undecided]);
         // one of an entry's zones: only that one, which turns it on
         let mut decisions = accepting(&["internal"]);
         decisions.decide_zone("lab".parse().unwrap(), false);
         let mut config = base("");
-        config.add_bundle_zones(&bundle, &decisions, &ours);
+        zones_with(&mut config, &bundle, &decisions, ours);
         assert_eq!(used(&config), [["internal"]]);
         assert_eq!(config.dns.forward[0].servers, bundle[0].servers);
         assert!(config.dns.resolver);
@@ -2916,17 +3629,17 @@ ca = ["ca.crt"]
         let mut decisions = Decisions::machine();
         decisions.decide_zone("lab".parse().unwrap(), false);
         let mut config = base("");
-        config.add_bundle_zones(&bundle, &decisions, &ours);
+        zones_with(&mut config, &bundle, &decisions, ours);
         assert_eq!(states(&config), [Accepted, Rejected, LeftOut, Accepted]);
         // where the resolver doesn't run, or can't: nothing
         let mut config = base("");
         config.no_resolver = Some("no DNS".into());
-        config.add_bundle_zones(&bundle, &all, &ours);
+        zones_with(&mut config, &bundle, &all, ours);
         assert!(config.dns.forward.is_empty() && !config.dns.resolver);
         assert_eq!(states(&config), [LeftOut; 4]);
         let mut config = base("");
-        let covering = [Prefix::new("100.100.0.2".parse().unwrap(), 16).unwrap()];
-        config.add_bundle_zones(&bundle, &all, &covering);
+        let covering = "100.100.0.2/16";
+        zones_with(&mut config, &bundle, &all, covering);
         assert!(config.dns.forward.is_empty() && !config.dns.resolver);
         assert_eq!(states(&config), [LeftOut; 4]);
         // another network of ours has one: it keeps it, until the user
@@ -2935,13 +3648,14 @@ ca = ["ca.crt"]
             let mut config = base("[dns]\nresolver = true\n");
             let mut work = base("");
             work.name = Some("work".into());
+            work.enrolled = Some(enrolled("fd0b::2/64", None, &Decisions::default(), |_| {}));
             work.dns.forward = vec![forward(&["internal"], &["fd0b::53"])];
             config.networks = vec![work];
             config
         };
         let mut decisions = accepting(&["internal", "lab"]);
         let mut config = with_work();
-        config.add_bundle_zones(&bundle, &decisions, &ours);
+        zones_with(&mut config, &bundle, &decisions, ours);
         assert_eq!(states(&config), [LeftOut, Accepted, LeftOut, Undecided]);
         let taken = &config.offered_zones[0];
         assert_eq!(taken.reason.as_deref(), Some("the network work has it"));
@@ -2949,13 +3663,13 @@ ca = ["ca.crt"]
         assert_eq!(config.zones(), ["lab", "internal"]);
         decisions.prefer_zone("internal".parse().unwrap());
         let mut config = with_work();
-        config.add_bundle_zones(&bundle, &decisions, &ours);
+        zones_with(&mut config, &bundle, &decisions, ours);
         assert_eq!(states(&config), [Accepted, Accepted, LeftOut, Undecided]);
         assert_eq!(config.offered_zones[0].taken_by, None);
         assert_eq!(config.zones(), ["internal", "lab"]);
         decisions.decide_zone("internal".parse().unwrap(), false);
         let mut config = with_work();
-        config.add_bundle_zones(&bundle, &decisions, &ours);
+        zones_with(&mut config, &bundle, &decisions, ours);
         assert_eq!(states(&config), [Rejected, Accepted, LeftOut, Undecided]);
         // no more than fit, with the configuration's own
         let names: Vec<String> = (0..MAX_ZONES).map(|i| format!("z{i}.internal")).collect();
@@ -2963,7 +3677,12 @@ ca = ["ca.crt"]
         let mut config = base(
             "[dns]\nresolver = true\n[[dns.forward]]\nzones = [\"lab\"]\nservers = [\"192.0.2.1\"]\n",
         );
-        config.add_bundle_zones(&[forward(&names, &["fd42::53"])], &accepting(&names), &ours);
+        zones_with(
+            &mut config,
+            &[forward(&names, &["fd42::53"])],
+            &accepting(&names),
+            ours,
+        );
         assert_eq!(config.dns.forward[1].zones.len(), MAX_ZONES - 1);
         assert_eq!(states(&config).last(), Some(&LeftOut));
     }
