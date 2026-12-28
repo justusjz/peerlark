@@ -13,8 +13,9 @@
 //!   the computer). Only for administrators; naming operators needs
 //!   root itself (`weft service allow`).
 //!
-//! The networks are those of the command line: `/var/lib/peerlark/<name>`, run
-//! as `peerlark@<name>` with systemd, else as processes of the service's. The
+//! The networks are those of the command line, in `/var/lib/peerlark/<name>`.
+//! Connected ones run in one node, if they can (see `nodes`): as the unit
+//! `peerlark@networks.together` with systemd, else as a process of the service's. The
 //! app talks to the service over a socket (`sys::service`), one request
 //! and answer per connection, in lines of JSON like the nodes' local API
 //! (`api`).
@@ -23,6 +24,7 @@ pub mod api;
 mod auth;
 pub mod cli;
 pub(crate) mod network;
+mod nodes;
 mod runner;
 mod server;
 mod store;

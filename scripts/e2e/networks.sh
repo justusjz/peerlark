@@ -2,7 +2,8 @@
 # End-to-end test of a node in several networks at once: two enrollment
 # servers with a CA each (and their own lighthouses), "home" and "work",
 # and a device that enrolls with both, and runs as one node with one TUN
-# device. It joins and leaves them while it runs:
+# device. It joins and leaves them while it runs, by hand and with the desktop
+# app's service:
 #
 #   cargo build --release
 #   cargo build --release --features server --bin peerlark-server
@@ -202,7 +203,105 @@ for i in $(seq 1 50); do kill -0 $DEVICE 2>/dev/null || break; sleep 0.1; done
 kill -0 $DEVICE 2>/dev/null && fail "still running"
 grep -q "removed this device" device.log || fail "no reason: $(tail -3 device.log)"
 
+echo "== the desktop app's service: both in one node"
+# with a /var/lib and /run of its own, so without systemd: the nodes are
+# processes of the service's
+in_ns device unshare -m sleep 1000 &
+sleep 0.3
+APP=$(pgrep -n -f '^sleep 1000$')
+PIDS="$PIDS $! $APP"
+in_app() { nsenter -t "$APP" -n -m -- "$@"; }
+in_app sh -c 'mount -t tmpfs none /var/lib; mount -t tmpfs none /run; mkdir -m 755 /run/weft-service'
+service() {
+  nsenter -t "$APP" -n -m -- "$BIN" service run 2>>service.log &
+  PIDS="$PIDS $!"
+  for i in $(seq 1 100); do in_app [ -S /run/weft-service/service.sock ] && break; sleep 0.1; done
+}
+stop_service() {
+  kill "$(pgrep -f 'peerlark service run')"
+  for i in $(seq 1 100); do pgrep -f 'peerlark service run' >/dev/null || break; sleep 0.1; done
+  in_app rm -f /run/weft-service/service.sock
+}
+# what the service answers, or a Python expression makes of it
+app() { in_app python3 "$DIR/service_request.py" "$@"; }
+do_app() { app "{\"command\": \"$1\", \"network\": \"$2\"}" >app.out || fail "$1 $2: $(cat app.out)"; }
+is() { # what, expression about the networks, want
+  got=
+  for i in $(seq 1 50); do
+    got=$(app '{"command": "networks"}' "$2" 2>&1) || true
+    [ "$got" = "$3" ] && return
+    sleep 0.2
+  done
+  fail "$1: $2 is $got, not $3"
+}
+# the nodes' parents, by the network they were started for
+nodes() { pgrep -a -f 'peerlark run --stop-with-stdin' | sed 's/.*--network //' | sort | xargs; }
+for name in home work; do
+  "$SERVER_BIN" code --admin "$WORK/$name-server.sock" --name device |
+    in_app "$BIN" enroll --network "$name" --yes >"$name-enroll.out" 2>&1 ||
+    fail "enrolling with $name: $(cat "$name-enroll.out")"
+  # as in the other nodes here
+  in_app sed -i "1i lock_memory = false\nsandbox = ${DEV_SANDBOX:-true}" "/var/lib/peerlark/$name/config.toml"
+done
+service
+do_app connect home
+is "home connects" 'n["home"]["state"], n["work"]["state"]' "('connected', 'stopped')"
+in_app ping -c 1 -W 3 $HOME_NODE >/dev/null || fail "home doesn't answer"
+NODE=$(pgrep -f 'network networks.together')
+do_app connect work
+is "both are connected" 'n["home"]["state"], n["work"]["state"]' "('connected', 'connected')"
+[ "$(nodes)" = networks.together ] || fail "the nodes: $(nodes)"
+[ "$(pgrep -f 'network networks.together')" = "$NODE" ] || fail "home was interrupted"
+for node in $HOME_NODE $WORK_NODE; do
+  in_app ping -c 2 -W 3 $node >/dev/null || fail "$node doesn't answer"
+done
+is "their addresses" '[n[x]["addresses"][0].split(".")[1] for x in ("home", "work")]' "['42', '43']"
+app '{"command": "status", "network": "work"}' '[p["address"] for p in r["status"]["peers"]]' >app.out
+[ "$(cat app.out)" = "['$WORK_NODE']" ] || fail "work's peers: $(cat app.out)"
+
+echo "== whose zone it is"
+ZONES='[z["state"] for x in ("home", "work") for z in n[x]["enrollment"]["zones"]]'
+is "home has it" "$ZONES" "['accepted', 'left_out']"
+app '{"command": "decide", "network": "work", "offers": ["internal"], "accept": true}' >app.out ||
+  fail "deciding: $(cat app.out)"
+is "work has it" "$ZONES" "['left_out', 'accepted']"
+
+echo "== the command line finds them there"
+in_app "$BIN" status --network work >app.out 2>&1 || fail "status: $(cat app.out)"
+grep -q "https://10.9.0.2:8443" app.out || fail "status of work: $(cat app.out)"
+in_app "$BIN" refresh --network home 2>&1 | grep -q "nothing new" || fail "refreshing home"
+in_app "$BIN" run --network home >app.out 2>&1 && fail "home runs twice"
+grep -q "runs already" app.out || fail "home twice: $(cat app.out)"
+
+echo "== one leaves, and stays away when the service starts again"
+do_app disconnect home
+is "only work" 'n["home"]["state"], n["work"]["state"]' "('stopped', 'connected')"
+[ "$(pgrep -f 'network networks.together')" = "$NODE" ] || fail "work was interrupted"
+in_app ping -c 1 -W 1 $HOME_NODE >/dev/null 2>&1 && fail "still reaches home"
+stop_service
+[ -z "$(nodes)" ] || fail "still running: $(nodes)"
+service
+is "work is back" 'n["home"]["state"], n["work"]["state"]' "('stopped', 'connected')"
+
+echo "== a network with settings for a whole node gets its own"
+in_app sed -i '1i listen = "0.0.0.0:4300"' /var/lib/peerlark/home/config.toml
+# two nodes can't have the same route
+app '{"command": "decide", "network": "home", "offers": ["10.77.0.0/16"], "accept": false}' \
+  >app.out || fail "rejecting: $(cat app.out)"
+do_app connect home
+is "both again" 'n["home"]["state"], n["work"]["state"]' "('connected', 'connected')"
+[ "$(nodes)" = "home networks.together" ] || fail "the nodes: $(nodes)"
+log_of() { app "{\"command\": \"log\", \"network\": \"$1\"}" 'r["log"]'; }
+in_app ping -c 2 -W 3 $HOME_NODE >/dev/null || fail "home doesn't answer: $(log_of home)"
+in_app ping -c 2 -W 3 $WORK_NODE >/dev/null || fail "work doesn't answer: $(log_of work)"
+do_app delete work
+is "work is gone" 'list(n), n["home"]["state"]' "(['home'], 'connected')"
+[ "$(nodes)" = home ] || fail "the nodes: $(nodes)"
+stop_service
+
 if [ -n "$FAILED" ]; then
+  echo "== service.log"
+  cat service.log
   echo "== device.log"
   cat device.log
   exit 1

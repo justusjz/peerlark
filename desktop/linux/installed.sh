@@ -1,6 +1,6 @@
 #!/bin/sh
 # After the desktop app's package installs or upgrades: the service has to
-# run for the app to work. Networks are units of their own (peerlark@<name>):
+# run for the app to work. The networks' nodes are units of their own (peerlark@...):
 # a restart of the service doesn't interrupt them.
 #
 # The service was called weft-service, which is another name of it now (a

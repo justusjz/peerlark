@@ -140,6 +140,26 @@ pub fn decide(name: &str, offers: &[String], accept: bool) -> io::Result<()> {
         .store(&dir)
 }
 
+/// Have `network` take the DNS zone `zone` from the one that has it, of
+/// those `together` in one node.
+pub fn take_zone(network: &str, zone: &str, together: &[String]) -> io::Result<()> {
+    let change = |name: &str, to: &dyn Fn(&str) -> Result<String, String>| {
+        let (dir, _) = enrollment(name)?;
+        let decisions = state::Decisions::load(&dir)?;
+        let decided = to(&decisions.text()).map_err(invalid)?;
+        let decided = state::Decisions::parse(&decided).map_err(invalid)?;
+        decided.store(&dir)
+    };
+    change(network, &|routes| embedded::take_zone(Some(routes), zone))?;
+    for other in together.iter().filter(|other| *other != network) {
+        // one by hand has nothing to decide
+        if enrollment(other).is_ok() {
+            change(other, &|routes| embedded::yield_zone(routes, zone))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn add_rule(
     name: &str,
     proto: &str,

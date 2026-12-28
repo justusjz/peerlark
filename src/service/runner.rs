@@ -1,6 +1,6 @@
-//! How networks run: as `peerlark@<name>` with systemd, so that they're the
-//! same ones as on the command line, survive the service, and keep their
-//! own sandboxing; elsewhere as processes of the service's (`weft run`),
+//! How nodes run (a network's own, or the one for several, see `nodes`): as
+//! `peerlark@<name>` with systemd, so that they're the same ones as on the
+//! command line, survive the service, and keep their own sandboxing; elsewhere as processes of the service's (`weft run`),
 //! started again when they fail, and stopped with it.
 
 use std::{collections::HashMap, io};
@@ -23,13 +23,23 @@ pub enum Runner {
 }
 
 impl Runner {
-    pub fn new() -> io::Result<Runner> {
+    pub fn new() -> Runner {
         // as sd_booted(3)
         #[cfg(target_os = "linux")]
         if std::path::Path::new("/run/systemd/system").is_dir() {
-            return Ok(Runner::Systemd);
+            return Runner::Systemd;
         }
-        Ok(Runner::Processes(processes::Processes::new()?))
+        Runner::Processes(processes::Processes::default())
+    }
+
+    /// The networks that were connected when the service ended, and have to
+    /// be again. (With systemd, they still are.)
+    pub fn to_start(&self) -> Vec<String> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Runner::Systemd => Vec::new(),
+            Runner::Processes(_) => processes::connected(),
+        }
     }
 
     pub fn states(&self, networks: &[String]) -> io::Result<HashMap<String, Run>> {
@@ -265,6 +275,7 @@ pub mod processes {
     use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 
     use super::{super::store, Run, State, last_error};
+    use crate::node::networks;
 
     /// Before starting a node that failed again, as the systemd unit.
     const RESTART: Duration = Duration::from_secs(5);
@@ -273,6 +284,7 @@ pub mod processes {
     /// Lines of a node's log that are kept.
     const LINES: usize = 500;
 
+    #[derive(Default)]
     pub struct Processes {
         running: Mutex<HashMap<String, Process>>,
     }
@@ -295,28 +307,29 @@ pub mod processes {
         mutex.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    impl Processes {
-        /// Starts the networks that were connected before.
-        pub fn new() -> io::Result<Processes> {
-            let processes = Processes {
-                running: Mutex::default(),
+    /// See `Runner::to_start`: first those that were in one node.
+    pub fn connected() -> Vec<String> {
+        // a list we can't trust (e.g. not ours, see `store`) connects
+        // nothing; the service still starts, so that it can be put right
+        let connected = store::connected().and_then(|mut connected| {
+            let nodes = connected.len();
+            connected.retain(|n| n != networks::TOGETHER);
+            let mut all = match connected.len() < nodes {
+                true => networks::together()?,
+                false => Vec::new(),
             };
-            // a list we can't trust (e.g. not ours, see `store`) connects
-            // nothing; the service still starts, so that it can be put right
-            let connected = store::connected().unwrap_or_else(|e| {
-                log::error!(error:% = e; "can't tell which networks were connected");
-                Vec::new()
-            });
-            for network in connected {
-                if crate::node::networks::exists(&network)
-                    && let Err(e) = processes.start(&network)
-                {
-                    log::error!(network = network.as_str(), error:% = e; "can't start");
-                }
-            }
-            Ok(processes)
-        }
+            all.append(&mut connected);
+            Ok(all)
+        });
+        let mut connected = connected.unwrap_or_else(|e| {
+            log::error!(error:% = e; "can't tell which networks were connected");
+            Vec::new()
+        });
+        connected.retain(|n| networks::exists(n));
+        connected
+    }
 
+    impl Processes {
         fn start(&self, network: &str) -> io::Result<()> {
             let mut running = lock(&self.running);
             if let Some(process) = running.get(network) {

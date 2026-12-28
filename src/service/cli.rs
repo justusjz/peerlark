@@ -4,7 +4,7 @@ use std::{io, sync::Arc};
 
 use clap::Subcommand;
 
-use super::{runner::Runner, server::Server, store};
+use super::{nodes::Nodes, runner::Runner, server::Server, store};
 use crate::{
     node::logging,
     sys::{
@@ -121,7 +121,7 @@ fn serve(stopped: Option<crossbeam_channel::Receiver<()>>) -> io::Result<()> {
         None => Some(Signals::new()?),
     };
     let listener = Listener::bind(DEFAULT)?;
-    let server = Arc::new(Server::new(Runner::new()?));
+    let server = Arc::new(Server::new(Nodes::new(Runner::new())));
     log::info!(version = env!("CARGO_PKG_VERSION"); "the service runs");
     std::thread::Builder::new().name("accept".into()).spawn({
         let server = server.clone();

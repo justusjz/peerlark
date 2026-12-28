@@ -160,7 +160,7 @@ expect bob '{"command": "connect", "network": "e2e-ca"}' 'r["ok"]' True
 connected() { [ "$(ask bob "$NETWORKS" 'n["e2e-ca"]["state"]')" = connected ]; }
 wait_for "it doesn't connect" connected
 wait_for "no lighthouse" ping -c1 -W1 fd00::1
-[ "$(systemctl is-enabled peerlark@e2e-ca)" = enabled ] || fail "it won't start with the computer"
+[ "$(systemctl is-enabled peerlark@networks.together)" = enabled ] || fail "it won't start with the computer"
 expect bob '{"command": "status", "network": "e2e-ca"}' '[p["state"] for p in r["status"]["peers"]]' "['up']"
 expect bob '{"command": "log", "network": "e2e-ca"}' '" INFO started " in r["log"]' True
 expect bob '{"command": "refresh", "network": "e2e-ca"}' 'r["ok"]' True
@@ -189,10 +189,10 @@ for name in ../e2e-ca -x 'a b' e2e-ca/..; do
 done
 
 echo "- the service restarts: the network doesn't"
-pid=$(systemctl show -P MainPID peerlark@e2e-ca)
+pid=$(systemctl show -P MainPID peerlark@networks.together)
 systemctl restart peerlark-service
 wait_for "no socket" ask bob "$NETWORKS"
-[ "$(systemctl show -P MainPID peerlark@e2e-ca)" = "$pid" ] || fail "the network was restarted"
+[ "$(systemctl show -P MainPID peerlark@networks.together)" = "$pid" ] || fail "the network was restarted"
 
 echo "- disconnect, delete"
 expect bob '{"command": "delete", "network": "e2e-ca"}' 'r.get("denied")' True

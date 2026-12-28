@@ -937,7 +937,7 @@ fn suites<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Suite>, D::Error> {
 
 /// What a `[[networks]]` entry can have: everything else is the whole
 /// node's, and in the configuration once.
-const NETWORK_SETTINGS: [&str; 25] = [
+pub const NETWORK_SETTINGS: [&str; 25] = [
     "name",
     "enrollment",
     "certificate",
@@ -1006,6 +1006,11 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Config, String> {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if super::networks::is_together(path) {
+            let text = super::networks::read_together(path).map_err(|e| e.to_string())?;
+            return Config::parse(&text);
+        }
         // may hold inline secrets
         let text = Zeroizing::new(
             std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?,
@@ -2127,6 +2132,17 @@ impl Config {
                 yields: r.yields,
             })
             .collect()
+    }
+
+    /// Whether a node running with `before` can take this configuration by a
+    /// reload, as far as networks bring what it only sets up at the start:
+    /// its enrollment thread, the resolver and WebSocket connections.
+    pub fn comes_by_reload(&self, before: &Config) -> bool {
+        let enrolled = |c: &Config| c.enrollments().next().is_some();
+        (enrolled(before) || !enrolled(self))
+            && (before.runs_resolver() || !self.runs_resolver())
+            && (before.uses_websocket() || !self.opens_websockets())
+            && (before.has_host_names() || !self.has_host_names())
     }
 
     /// Whether the node runs its resolver: with `[dns] resolver`, which

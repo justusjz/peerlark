@@ -1047,6 +1047,7 @@ mod tests {
 
     fn status() -> Status {
         Status {
+            network: None,
             networks: Vec::new(),
             routes: Vec::new(),
             dns: None,

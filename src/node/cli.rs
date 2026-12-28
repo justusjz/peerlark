@@ -77,6 +77,14 @@ impl NodeArgs {
         let config = match (self.config, &self.local_api) {
             (Some(path), _) => Some(path),
             (None, Some(_)) => None,
+            // connected with others by the desktop app
+            (None, None)
+                if network.as_ref().is_some_and(|name| {
+                    networks::valid_name(name) && networks::runs_together(name)
+                }) =>
+            {
+                Some(networks::node_config(networks::TOGETHER)?)
+            }
             // a node of its own, or one of those the node running is in
             (None, None) => match network.take_if(|name| networks::exists(name)) {
                 Some(name) => {
@@ -120,9 +128,12 @@ impl NodeArgs {
         };
         // a network's own local API: its configuration says where its
         // enrollment is
-        let config = networks::of_local_api(&api)
-            .filter(|name| networks::exists(name))
-            .and_then(|name| networks::config(&name).ok());
+        let config = match api == networks::local_api(networks::TOGETHER) {
+            true => networks::node_config(networks::TOGETHER).ok(),
+            false => networks::of_local_api(&api)
+                .filter(|name| networks::exists(name))
+                .and_then(|name| networks::config(&name).ok()),
+        };
         // a wrong name mustn't end up at a node that isn't in that network
         if let (Some(name), Some(path)) = (&network, &config) {
             let config = Config::load(path).map_err(io::Error::other)?;
@@ -898,7 +909,22 @@ pub fn main() -> io::Result<()> {
         } => {
             let config = match (config, network) {
                 (Some(path), _) => crate::node::networks::named(path),
-                (None, Some(name)) => crate::node::networks::config(&name)?,
+                (None, Some(name)) => {
+                    use crate::node::networks;
+                    let path = networks::node_config(&name)?;
+                    // twice would be two nodes with the same key
+                    let api = networks::local_api(networks::TOGETHER);
+                    if name != networks::TOGETHER
+                        && networks::together().is_ok_and(|names| names.contains(&name))
+                        && api::request(&api, &Request::Status).is_ok()
+                    {
+                        return Err(io::Error::other(format!(
+                            "network {name} runs already, together with those the desktop app \
+                             connected: disconnect it there first"
+                        )));
+                    }
+                    path
+                }
                 (None, None) => unreachable!("clap requires one"),
             };
             crate::node::daemon::run(&config, stop_with_stdin)

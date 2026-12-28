@@ -119,12 +119,31 @@ the app.
 
 ## What the Service Does
 
-With systemd, a connected network is the unit `peerlark@<name>`, as on the command line: connecting enables
-and starts it, so it's connected again when the computer starts, before anyone logs in; disconnecting
-stops and disables it. The networks don't depend on the service, and stay connected while it restarts or
-after the app is removed.
+The connected networks run in one node, with one TUN device and one DNS resolver, so that the names of all of
+them resolve (see "Several Networks" in [configuration.md](configuration.md)). Connecting or disconnecting
+one leaves the others alone, except that rarely, the node has to start again for a new one (e.g. the
+first whose lighthouse has a host name), which interrupts them for a moment. If two networks have the
+same DNS zone, the one connected first has it; turning it on for the other one moves it there.
 
-Elsewhere, connected networks are processes of the service's, started again five seconds after they
+A network gets a node of its own instead if it can't be in one with those already connected:
+
+- Its CA, or theirs, isn't restricted to addresses of its own (`peerlark ca --networks`), or they have
+  addresses in common.
+- Its configuration has settings for a whole node, such as `listen` or `mtu` (all but `[[routes]]`,
+  `resolver`, `lock_memory` and `sandbox` if they're the same for all, and what an entry in `[[networks]]` can have).
+
+It works as well, but only one node on a computer can have the DNS resolver.
+
+With systemd, the node for all networks is the unit `peerlark@networks.together`, and one for a single
+network `peerlark@<name>`, as on the command line. Connecting enables and starts it, so the networks
+are connected again when the computer starts, before anyone logs in; disconnecting (the last one) stops and
+disables it. They don't depend on the service, and stay connected while it restarts or after the app is
+removed. A network that runs as `peerlark@<name>` already, started on the command line or with an older
+version of the app, stays that way until it's disconnected and connected again. Which networks are
+together is in `/var/lib/peerlark/networks.together/config.toml`, which the service writes; on the command line,
+`--network <name>` finds them there, too.
+
+Elsewhere, the nodes are processes of the service's, started again five seconds after they
 fail, and when the service starts.
 
 It listens on `/run/weft-service/service.sock` (macOS and FreeBSD: `/var/run/…`), or the named pipe

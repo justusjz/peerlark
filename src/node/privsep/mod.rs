@@ -153,7 +153,10 @@ impl Loaded {
         before_files: impl FnOnce(&Config) -> io::Result<()>,
     ) -> io::Result<(Loaded, Config)> {
         let context = |e: String| invalid(format!("{}: {e}", path.display()));
-        let text = files::read_secret(path)?;
+        let text = match super::networks::is_together(path) {
+            true => super::networks::read_together(path)?,
+            false => files::read_secret(path)?,
+        };
         let mut config = Config::parse(&text).map_err(context)?;
         before_files(&config)?;
         config.set_system_dns(super::resolver::check().err());

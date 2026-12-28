@@ -16,6 +16,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use zeroize::Zeroizing;
+
 /// Where the networks' directories may be: the first is for a new
 /// installation, the others are from before (see `base`).
 #[cfg(not(windows))]
@@ -31,6 +33,13 @@ const BY_HAND: &[&str] = &[];
 
 /// A network's configuration file, in its directory.
 pub const CONFIG_FILE: &str = "config.toml";
+
+/// Several networks in one node: `peerlark run --network networks.together`,
+/// `peerlark@networks.together`. Its "configuration" is the list of them
+/// (`write_together`), which the desktop app's service keeps: those it
+/// connected, as far as they can be in one node (see `together_text`). Not a
+/// name that a network can have.
+pub const TOGETHER: &str = "networks.together";
 
 /// Longest name of a network.
 pub const MAX_NAME: usize = 32;
@@ -154,6 +163,183 @@ pub fn config(name: &str) -> io::Result<PathBuf> {
     let path = find(name, candidates(name))?;
     check_ours(&path)?;
     Ok(path)
+}
+
+/// What `peerlark run --network` runs: a network, or `TOGETHER`.
+pub fn node_config(name: &str) -> io::Result<PathBuf> {
+    if name != TOGETHER {
+        return config(name);
+    }
+    let path = together_path();
+    check_ours(&path)?;
+    Ok(path)
+}
+
+fn together_path() -> PathBuf {
+    dir(TOGETHER).join(CONFIG_FILE)
+}
+
+/// Whether the configuration file `path` is the list of `TOGETHER`.
+pub fn is_together(path: &Path) -> bool {
+    path.parent().and_then(Path::file_name) == Some(TOGETHER.as_ref())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Together {
+    networks: Vec<String>,
+}
+
+/// The networks in one node, in the order they were connected in.
+pub fn together() -> io::Result<Vec<String>> {
+    match std::fs::exists(together_path())? {
+        true => together_in(&together_path()),
+        false => Ok(Vec::new()),
+    }
+}
+
+fn together_in(path: &Path) -> io::Result<Vec<String>> {
+    check_ours(path)?;
+    let error = |e: String| io::Error::other(format!("{}: {e}", path.display()));
+    let text = std::fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
+    let list: Together = toml::from_str(&text).map_err(|e| error(e.to_string()))?;
+    for name in &list.networks {
+        check_name(name)?;
+    }
+    Ok(list.networks)
+}
+
+/// Have these networks run in one node from its next start or reload on.
+pub fn write_together(networks: &[String]) -> io::Result<()> {
+    use std::io::Write;
+    let dir = dir(TOGETHER);
+    crate::sys::system::secure_state(&dir, &[])?;
+    let list = Together {
+        networks: networks.to_vec(),
+    };
+    let text = format!(
+        "# The networks that the desktop app connected, in one node: written by its service.\n{}",
+        toml::to_string(&list).map_err(io::Error::other)?
+    );
+    let path = dir.join(CONFIG_FILE);
+    let temporary = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&temporary);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    crate::sys::system::restrict(&mut options, true);
+    let mut file = options.open(&temporary)?;
+    crate::sys::system::protect(&file, true)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temporary, &path)
+}
+
+/// The configuration that the list at `path` stands for, as if it were
+/// written there (see `together_text`).
+pub fn read_together(path: &Path) -> io::Result<Zeroizing<String>> {
+    let mut texts = Vec::new();
+    for name in together_in(path)? {
+        // deleted by hand: the others go on
+        if !exists(&name) {
+            log::warn!(network = name.as_str(); "there's no such network anymore");
+            continue;
+        }
+        let text = super::files::read_secret(&config(&name)?)?;
+        texts.push((name, text));
+    }
+    together_text(&texts).map_err(io::Error::other)
+}
+
+/// One configuration for the networks with these ones, by name: the first at
+/// the top, the others as `[[networks]]`. A network's own `local_api` doesn't
+/// count, `lock_memory` and `sandbox` must be the same for all, and there may be
+/// nothing else for a whole node but `[[routes]]` and the resolver: such a network needs a node of
+/// its own.
+pub fn together_text(
+    networks: &[(String, Zeroizing<String>)],
+) -> Result<Zeroizing<String>, String> {
+    use super::config::NETWORK_SETTINGS;
+    use toml::Value;
+    let mut all: Option<toml::Table> = None;
+    let mut others = Vec::new();
+    let mut routes = Vec::new();
+    let mut same = std::collections::BTreeMap::new();
+    let mut resolver = false;
+    for (name, text) in networks {
+        let error = |e: String| format!("network {name}: {e}");
+        let mut table: toml::Table =
+            toml::from_str(text).map_err(|e| error(crate::util::text::toml_error(text, &e)))?;
+        table.remove("local_api");
+        if let Some(Value::Array(own)) = table.remove("routes") {
+            routes.extend(own);
+        }
+        for setting in ["lock_memory", "sandbox"] {
+            let value = table.remove(setting).unwrap_or(Value::Boolean(true));
+            if *same.entry(setting).or_insert_with(|| value.clone()) != value {
+                return Err(error(format!("{setting} isn't as in the other networks")));
+            }
+        }
+        if let Some(Value::Table(dns)) = table.get_mut("dns") {
+            resolver |= dns.remove("resolver") == Some(Value::Boolean(true));
+        }
+        let forwards_only = |dns: &Value| {
+            let table = dns.as_table();
+            table.is_some_and(|dns| dns.keys().all(|key| key == "forward"))
+        };
+        let other = table.iter().find(|(key, value)| match key.as_str() {
+            "dns" => !forwards_only(value),
+            key => !NETWORK_SETTINGS.contains(&key),
+        });
+        if let Some((key, _)) = other {
+            return Err(error(format!(
+                "{key} is for a whole node, but it runs together with others: disconnect it, \
+                 and connect it again"
+            )));
+        }
+        table.insert("name".into(), Value::String(name.clone()));
+        match &all {
+            None => all = Some(table),
+            Some(_) => others.push(Value::Table(table)),
+        }
+    }
+    let mut all = all.ok_or("no network is connected")?;
+    all.insert("local_api".into(), Value::String(local_api(TOGETHER)));
+    all.extend(
+        same.into_iter()
+            .map(|(setting, value)| (setting.into(), value)),
+    );
+    if resolver {
+        let dns = all
+            .entry("dns")
+            .or_insert_with(|| Value::Table(toml::Table::new()));
+        if let Value::Table(dns) = dns {
+            dns.insert("resolver".into(), Value::Boolean(true));
+        }
+    }
+    if !routes.is_empty() {
+        all.insert("routes".into(), Value::Array(routes));
+    }
+    if !others.is_empty() {
+        all.insert("networks".into(), Value::Array(others));
+    }
+    toml::to_string(&all)
+        .map(Zeroizing::new)
+        .map_err(|e| e.to_string())
+}
+
+/// Whether the network `name` runs with others, in the node of `TOGETHER`,
+/// rather than in one of its own.
+pub fn runs_together(name: &str) -> bool {
+    if !together().is_ok_and(|names| names.iter().any(|n| n == name)) {
+        return false;
+    }
+    // an administrator may have stopped that one, and started its own
+    #[cfg(not(windows))]
+    return !super::config::Config::load(&config(name).unwrap_or_default())
+        .is_ok_and(|config| std::os::unix::net::UnixStream::connect(config.local_api).is_ok());
+    #[cfg(windows)]
+    true
 }
 
 /// On Windows, a network is one that the administrators made: an older
@@ -521,6 +707,51 @@ mod tests {
         assert_ne!(old, api);
         assert_eq!(of_local_api(&old).as_deref(), Some("home"));
         assert_eq!(of_local_api(&old.replace(".sock", ".txt")), None);
+    }
+
+    #[test]
+    fn several_in_one_node() {
+        use super::super::config::Config;
+        let text = |name: &str, more: &str| {
+            let text = format!("{more}{}", config_text(name, name));
+            (name.to_owned(), Zeroizing::new(text))
+        };
+        let ssh = "inbound = [{ proto = 'tcp', port = 22 }]\n";
+        let home = text("home", ssh);
+        let parsed = |networks: &[_]| Config::parse(&together_text(networks)?);
+        let one = parsed(std::slice::from_ref(&home)).unwrap();
+        assert_eq!(one.name.as_deref(), Some("home"));
+        assert_eq!(one.local_api, local_api(TOGETHER));
+        assert_eq!((one.networks.len(), one.inbound.len()), (0, 1));
+
+        let zone =
+            "[dns]\nresolver = true\n[[dns.forward]]\nzones = ['corp']\nservers = ['fd0b::53']\n";
+        let route = "[[routes]]\nprefix = '10.0.0.0/8'\nvia = 'fd0b::1'\n";
+        let mut work = text("work", "");
+        work.1.push_str(&format!("{zone}{route}"));
+        let both = parsed(&[home.clone(), work]).unwrap();
+        let names: Vec<_> = both.all_networks().map(|n| n.name.as_deref()).collect();
+        assert_eq!(names, [Some("home"), Some("work")]);
+        assert_eq!(both.networks[0].inbound.len(), 0);
+        assert_eq!(both.networks[0].dns.forward.len(), 1);
+        assert!(both.dns.resolver && both.dns.forward.is_empty());
+        assert_eq!(both.networks[0].enrollment.as_ref(), Some(&dir("work")));
+        assert_eq!(both.routes.len(), 1);
+
+        // what is for a node as a whole
+        for more in [
+            "listen = '[::]:4242'\n",
+            "mtu = 1300\n",
+            "lock_memory = false\n",
+        ] {
+            let error = parsed(&[home.clone(), text("work", more)]).err().unwrap();
+            assert!(error.starts_with("network work: "), "{error}");
+        }
+        let unlocked = text("work", "lock_memory = false\n");
+        assert!(!parsed(&[unlocked]).unwrap().lock_memory);
+        assert!(together_text(&[]).is_err());
+        assert!(!valid_name(TOGETHER));
+        assert!(is_together(&together_path()) && !is_together(&dir("home").join(CONFIG_FILE)));
     }
 
     #[cfg(not(windows))]

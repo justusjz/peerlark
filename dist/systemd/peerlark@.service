@@ -9,6 +9,9 @@
 #                                          # again; fails with the reason if
 #                                          # anything is wrong
 #
+# peerlark@networks.together is the desktop app's: one node for all networks
+# that were connected there (see docs/desktop.md).
+#
 # Peerlark was called Weft: weft@home is the same unit (weft@.service is a
 # symlink to this one), and networks in /var/lib/weft and /etc/weft are still
 # found there.

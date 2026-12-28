@@ -13,7 +13,7 @@ use super::{
     api::{Join, MAX_REQUEST, Network, Networks, Request, Response, State},
     auth::{self, Level},
     network,
-    runner::Runner,
+    nodes::{self, Nodes},
     store,
 };
 use crate::{
@@ -22,10 +22,7 @@ use crate::{
         embedded::{self, Enrolling, Progress},
         message::{hex, same_origin},
     },
-    node::{
-        api::{self as node_api, Request as NodeRequest, Response as NodeResponse},
-        networks,
-    },
+    node::{api::Request as NodeRequest, networks},
     sys::service::{Listener, Stream, User},
 };
 
@@ -43,7 +40,7 @@ const JOIN_LIFETIME: Duration = Duration::from_secs(24 * 3600);
 const MAX_LABEL: usize = 64;
 
 pub struct Server {
-    runner: Runner,
+    nodes: Nodes,
     /// Held while changing networks' files, one change at a time.
     changes: Mutex<()>,
     joins: Mutex<HashMap<String, PendingJoin>>,
@@ -86,9 +83,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Server {
-    pub fn new(runner: Runner) -> Server {
+    pub fn new(nodes: Nodes) -> Server {
         Server {
-            runner,
+            nodes,
             changes: Mutex::default(),
             joins: Mutex::default(),
             busy: Mutex::default(),
@@ -159,7 +156,7 @@ impl Server {
 
     /// Stop what stops with the service.
     pub fn stop(&self) {
-        self.runner.stop();
+        self.nodes.stop();
     }
 
     /// `id`: what the request was counted as; ends with it.
@@ -246,7 +243,7 @@ impl Server {
             }),
             Request::Unlock => Ok(Response::ok()),
             Request::Status { network } => {
-                let answer = ask_node(&network, &NodeRequest::Status)?;
+                let answer = nodes::ask(&network, |_| NodeRequest::Status)?;
                 Ok(Response {
                     status: answer.status,
                     ..Response::ok()
@@ -255,24 +252,24 @@ impl Server {
             Request::Log { network } => {
                 known(&network)?;
                 Ok(Response {
-                    log: Some(self.runner.log(&network)?),
+                    log: Some(self.nodes.log(&network)?),
                     ..Response::ok()
                 })
             }
             Request::Connect { network } => {
                 known(&network)?;
                 let _changing = lock(&self.changes);
-                self.runner.connect(&network)?;
+                self.nodes.connect(&network)?;
                 Ok(Response::ok())
             }
             Request::Disconnect { network } => {
                 known(&network)?;
                 let _changing = lock(&self.changes);
-                self.runner.disconnect(&network)?;
+                self.nodes.disconnect(&network)?;
                 Ok(Response::ok())
             }
             Request::Refresh { network } => {
-                let answer = ask_node(&network, &NodeRequest::Refresh { network: None })?;
+                let answer = nodes::ask(&network, |network| NodeRequest::Refresh { network })?;
                 Ok(Response {
                     refreshed: answer.refreshed,
                     ..Response::ok()
@@ -280,7 +277,7 @@ impl Server {
             }
             Request::Reauth { network } => {
                 let (_, server) = network::enrollment(&network)?;
-                let answer = ask_node(&network, &NodeRequest::Reauth { network: None })?;
+                let answer = nodes::ask(&network, |network| NodeRequest::Reauth { network })?;
                 let url = answer.url.unwrap_or_default();
                 // the node may be compromised, and would send the user to a
                 // page of its choice (as `weft reauth`)
@@ -295,13 +292,10 @@ impl Server {
                 })
             }
             Request::ReauthCode { network, code } => {
-                let answer = node_api::request(
-                    &network::local_api(&network)?,
-                    &NodeRequest::ReauthCode {
-                        network: None,
-                        code,
-                    },
-                )?;
+                let answer = nodes::request_node(&network, |network| NodeRequest::ReauthCode {
+                    network,
+                    code,
+                })?;
                 Ok(Response {
                     ok: answer.ok,
                     error: answer.error,
@@ -329,7 +323,14 @@ impl Server {
                 accept,
             } => {
                 let _changing = lock(&self.changes);
+                let taken = match accept {
+                    true => self.taken(&network, &offers),
+                    false => Vec::new(),
+                };
                 network::decide(&network, &offers, accept)?;
+                for zone in taken {
+                    network::take_zone(&network, &zone, &networks::together()?)?;
+                }
                 self.reload(&network)
             }
             Request::AddRule {
@@ -367,7 +368,7 @@ impl Server {
             Request::Delete { network } => {
                 known(&network)?;
                 let _changing = lock(&self.changes);
-                self.runner.disconnect(&network)?;
+                self.nodes.disconnect(&network)?;
                 network::delete(&network)?;
                 store::set_label(&network, None)?;
                 Ok(Response::ok())
@@ -384,7 +385,7 @@ impl Server {
     fn networks(&self) -> io::Result<Vec<Network>> {
         let names = networks::list()?;
         let labels = store::labels()?;
-        let runs = self.runner.states(&names)?;
+        let runs = self.nodes.states(&names)?;
         let describe = |name: &String| {
             let mut network = network::describe(name, labels.get(name), self.no_resolver());
             let Some(run) = runs.get(name) else {
@@ -396,15 +397,20 @@ impl Server {
                 network.error = run.error.clone().or(network.error.take());
             }
             if run.state == State::Connected {
-                match ask_node(name, &NodeRequest::Status) {
+                match nodes::ask(name, |_| NodeRequest::Status) {
                     Ok(answer) => {
                         if let Some(status) = answer.status {
                             running(&mut network, &status);
                         }
                     }
-                    // starting, or waiting for a certificate (which it says)
+                    // starting, or waiting for a certificate (which it
+                    // says), or left out while the node is in others
                     Err(e) => {
-                        network.state = State::Connecting;
+                        let removed = network.enrollment.as_ref().is_some_and(|e| e.removed);
+                        network.state = match removed {
+                            true => State::Failed,
+                            false => State::Connecting,
+                        };
                         if e.kind() == io::ErrorKind::Other {
                             network.error = Some(e.to_string());
                         }
@@ -414,6 +420,18 @@ impl Server {
             network
         };
         Ok(names.iter().map(describe).collect())
+    }
+
+    /// Of `offers`, the DNS zones that another network in the same node has.
+    fn taken(&self, network: &str, offers: &[String]) -> Vec<String> {
+        let status = nodes::ask(network, |_| NodeRequest::Status).ok();
+        let enrollment = status.and_then(|answer| answer.status?.enrollment);
+        let zones = enrollment.map(|e| e.zones).unwrap_or_default();
+        let taken = zones.into_iter().filter(|z| z.taken_by.is_some());
+        taken
+            .map(|z| z.zone)
+            .filter(|z| offers.contains(z))
+            .collect()
     }
 
     fn no_resolver(&self) -> Option<String> {
@@ -431,11 +449,11 @@ impl Server {
 
     /// Have the network's node, if it runs, read what was changed.
     fn reload(&self, network: &str) -> io::Result<Response> {
-        let runs = self.runner.states(&[network.to_owned()])?;
+        let runs = self.nodes.states(&[network.to_owned()])?;
         if runs.get(network).map(|r| r.state) != Some(State::Connected) {
             return Ok(Response::ok());
         }
-        match ask_node(network, &NodeRequest::Reload) {
+        match nodes::ask(network, |_| NodeRequest::Reload) {
             Ok(_) => Ok(Response::ok()),
             Err(e) => Err(io::Error::other(format!(
                 "stored, but the running network couldn't take it: {e}"
@@ -562,15 +580,6 @@ fn running(network: &mut Network, status: &super::api::Status) {
 
 fn known(network: &str) -> io::Result<()> {
     networks::config(network).map(|_| ())
-}
-
-fn ask_node(network: &str, request: &NodeRequest) -> io::Result<NodeResponse> {
-    let answer = node_api::request(&network::local_api(network)?, request)?;
-    if answer.ok {
-        Ok(answer)
-    } else {
-        Err(io::Error::other(answer.error.unwrap_or_default()))
-    }
 }
 
 /// What `request` needs, and whether the user did something for it, so

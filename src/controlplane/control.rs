@@ -5028,6 +5028,7 @@ impl<'n, 'a> Control<'n, 'a> {
         Status {
             version: env!("CARGO_PKG_VERSION").into(),
             uptime: seconds(self.started),
+            network: first.clone(),
             node,
             traffic: traffic.into(),
             counters: self.counters(),

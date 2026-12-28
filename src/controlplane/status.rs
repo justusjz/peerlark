@@ -18,6 +18,9 @@ pub struct Status {
     pub version: String,
     /// Seconds since the node started.
     pub uptime: u64,
+    /// The first network's name, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
     pub node: NodeInfo,
     /// Over all tunnels since the start, including removed ones.
     #[serde(default)]
@@ -52,6 +55,32 @@ pub struct Status {
     /// Every peer we have or want a tunnel with, and our lighthouses and
     /// relays, ordered by address.
     pub peers: Vec<PeerStatus>,
+}
+
+impl Status {
+    /// Only what's about the network `name`, as from a node that is in no
+    /// other; or why it can't be in this one right now.
+    pub fn of_network(mut self, name: &str) -> Result<Status, String> {
+        let enrollments = std::mem::take(&mut self.enrollments);
+        let mut enrollments = self.enrollment.take().into_iter().chain(enrollments);
+        let enrollment = enrollments.find(|e| e.network.as_deref() == Some(name));
+        if let Some(reason) = enrollment.as_ref().and_then(|e| e.left_out.clone()) {
+            return Err(reason);
+        }
+        self.enrollment = enrollment;
+        let networks = std::mem::take(&mut self.networks);
+        if self.network.as_deref() != Some(name) {
+            let network = networks.into_iter().find(|n| n.name == name);
+            let network = network.ok_or("the node isn't in this network")?;
+            (self.node, self.firewall) = (network.node, network.firewall);
+        } else if networks.is_empty() {
+            // the peers don't say which one, then
+            return Ok(self);
+        }
+        self.network = Some(name.to_owned());
+        self.peers.retain(|p| p.network.as_deref() == Some(name));
+        Ok(self)
+    }
 }
 
 /// One of several networks the node is in.
@@ -647,4 +676,62 @@ pub struct RelayConnection {
     pub to: String,
     /// Seconds since a datagram went either way.
     pub idle: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_of_several_networks() {
+        let named = |name: &str| Some(name.to_owned());
+        let node = |name: &str| NodeInfo {
+            name: name.into(),
+            ..NodeInfo::default()
+        };
+        let enrollment = |network: &str, left_out: Option<&str>| EnrollmentStatus {
+            network: named(network),
+            left_out: left_out.map(String::from),
+            ..EnrollmentStatus::default()
+        };
+        let peer = |network: Option<&str>, address: &str| PeerStatus {
+            network: network.map(String::from),
+            address: address.into(),
+            ..PeerStatus::default()
+        };
+        // home by hand, work and school enrolled
+        let status = Status {
+            network: named("home"),
+            node: node("at-home"),
+            networks: vec![NetworkStatus {
+                name: "work".into(),
+                node: node("at-work"),
+                ..NetworkStatus::default()
+            }],
+            enrollments: vec![
+                enrollment("work", None),
+                enrollment("school", Some("expired")),
+            ],
+            peers: vec![peer(Some("home"), "a"), peer(Some("work"), "b")],
+            ..Status::default()
+        };
+        let of = |name: &str| {
+            let status = status.clone().of_network(name)?;
+            assert!(status.networks.is_empty() && status.enrollments.is_empty());
+            assert_eq!(status.network.as_deref(), Some(name));
+            let peers: Vec<_> = status.peers.into_iter().map(|p| p.address).collect();
+            Ok((status.node.name, status.enrollment.is_some(), peers))
+        };
+        assert_eq!(of("home"), Ok(("at-home".into(), false, vec!["a".into()])));
+        assert_eq!(of("work"), Ok(("at-work".into(), true, vec!["b".into()])));
+        assert_eq!(of("school"), Err("expired".to_owned()));
+        assert!(of("other").is_err());
+        // the only one: the peers don't say so
+        let only = Status {
+            network: named("home"),
+            peers: vec![peer(None, "a")],
+            ..Status::default()
+        };
+        assert_eq!(only.of_network("home").unwrap().peers.len(), 1);
+    }
 }
