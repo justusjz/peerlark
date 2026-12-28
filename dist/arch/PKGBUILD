@@ -7,7 +7,7 @@
 
 pkgname=peerlark
 _name=peerlark
-pkgver=0.3.3
+pkgver=0.3.4
 pkgrel=1
 pkgdesc='Post-quantum overlay network: a mesh VPN with certificates, relays and a firewall (formerly Weft)'
 arch=('x86_64' 'aarch64')
@@ -26,7 +26,7 @@ install=$pkgname.install
 # it constant-time (see build()).
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('f272534482c2c36844f1e4c84ded2a10d6b62ce020fe542133bece71b1b0201d')
+sha256sums=('e908f0a0ed75a6aed59d60501517aedab2dee73bb1f2fe2881c543d8eba31d62')
 
 prepare() {
   cd "$_name-$pkgver"
