@@ -37,7 +37,23 @@ function Products {
         Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Peerlark' })
 }
 function Running { (Get-Service PeerlarkService -ErrorAction SilentlyContinue).Status -eq 'Running' }
+# What Windows opens invites with, starts with a session, and names
+# notifications after. In 64-bit PowerShell: not redirected.
+$entries = [ordered]@{
+    'Classes\peerlark\shell\open\command|' = "`"$directory\peerlark-desktop.exe`" `"%1`""
+    'Classes\peerlark|URL Protocol' = ''
+    'Classes\weft\shell\open\command|' = "`"$directory\peerlark-desktop.exe`" `"%1`""
+    'Classes\weft|URL Protocol' = ''
+    'Classes\AppUserModelId\dev.peerlark.Peerlark|DisplayName' = 'Peerlark'
+    'Microsoft\Windows\CurrentVersion\Run|Peerlark' = "`"$directory\peerlark-desktop.exe`" --tray"
+}
+function Entry($entry) {
+    $key, $name = $entry -split '\|'
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("Software\$key")
+    if ($key) { $key.GetValue($name) }
+}
 function Installed($step) {
+    foreach ($entry in $entries.Keys) { Check "${step}: $entry" ((Entry $entry) -ceq $entries[$entry]) }
     Check "${step}: one product" (@(Products).Count -eq 1)
     Check "${step}: the service runs" (Running)
     Check "${step}: from Program Files" ((Get-CimInstance Win32_Service -Filter "Name='PeerlarkService'").PathName -like "*$directory\peerlark.exe*")
@@ -94,13 +110,16 @@ Check 'upgrade: the app was closed' ($app.HasExited)
 Msi 'downgrade' 1603 "/i `"$Old`""
 Installed 'downgrade'
 
-$app = Start-Process (Join-Path $directory 'peerlark-desktop.exe') '--demo --tray' -PassThru
-Start-Sleep 2
+# with its icon and its window
+$tray = Start-Process (Join-Path $directory 'peerlark-desktop.exe') '--demo --tray' -PassThru
+$app = Start-Process (Join-Path $directory 'peerlark-desktop.exe') '--demo' -PassThru
+Start-Sleep 5
 Msi 'uninstall' 0 "/x `"$New`"" '/qb'
 Check 'uninstall: no product' (@(Products).Count -eq 0)
 Check 'uninstall: no service' (-not (Get-Service PeerlarkService -ErrorAction SilentlyContinue))
 Check 'uninstall: no files' (-not (Test-Path $directory))
 Check 'uninstall: not in the Start menu' (-not (Test-Path (Join-Path $menu 'Peerlark.lnk')))
-Check 'uninstall: the app was closed' ($app.HasExited)
+foreach ($entry in $entries.Keys) { Check "uninstall: no $entry" ($null -eq (Entry $entry)) }
+Check 'uninstall: the app was closed' ($app.HasExited -and $tray.HasExited)
 Check 'uninstall: the networks stay' ('Peerlark', 'weft' | Where-Object { Test-Path (Join-Path $env:ProgramData $_) })
 'all fine'

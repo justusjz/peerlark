@@ -97,7 +97,7 @@ impl Menu {
 pub fn run(backend: Arc<dyn Backend>, remember: bool) -> Result<(), String> {
     match instance::claim(Role::Tray, "") {
         Ok(Claim::Told) => return Ok(()),
-        Ok(Claim::First(listener)) => instance::listen(listener, |_| {}),
+        Ok(Claim::First(listener)) => instance::listen(Role::Tray, listener, |_| {}),
         Err(e) => return Err(e.to_string()),
     }
     let (clicks, clicked) = mpsc::channel();

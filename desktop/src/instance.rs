@@ -19,6 +19,9 @@ use interprocess::local_socket::Name;
 use interprocess::local_socket::Stream;
 use interprocess::local_socket::{Listener, ListenerOptions, prelude::*};
 
+/// Asks one to end. No argument of a program, and so no invite, has a NUL.
+const QUIT: &str = "\0quit";
+
 #[derive(Clone, Copy)]
 pub enum Role {
     Window,
@@ -162,9 +165,28 @@ pub fn claim(role: Role, message: &str) -> io::Result<Claim> {
     Ok(Claim::First(options(role)?.create_sync()?))
 }
 
-/// Pass the messages on, on a thread of its own. Each start has another
+/// End the window and the icon, and wait for that, but not forever.
+pub fn quit() {
+    let (ended, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        for role in [Role::Window, Role::Tray] {
+            if let Ok(mut stream) = running(role)
+                && stream.write_all(format!("{QUIT}\n").as_bytes()).is_ok()
+            {
+                // its end closes the connection
+                let _ = stream.read_to_end(&mut Vec::new());
+            }
+        }
+        drop(ended);
+    });
+    let _ = wait.recv_timeout(Duration::from_secs(5));
+    // closed a moment before the process is gone, and its program's file free
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+/// Pass the messages on, on a thread of its own, or end when asked to. Each start has another
 /// one: one that says nothing doesn't keep the next ones waiting.
-pub fn listen(listener: Listener, told: impl FnMut(String) + Send + 'static) {
+pub fn listen(role: Role, listener: Listener, told: impl FnMut(String) + Send + 'static) {
     let told = Arc::new(Mutex::new(told));
     let _ = std::thread::Builder::new()
         .name("instance".into())
@@ -181,6 +203,10 @@ pub fn listen(listener: Listener, told: impl FnMut(String) + Send + 'static) {
                     let read = BufReader::new((&stream).take(16 << 10)).read_line(&mut line);
                     if read.is_ok() {
                         let _ = (&stream).write_all(b"\n");
+                        if line.trim() == QUIT {
+                            release(role);
+                            std::process::exit(0);
+                        }
                         let mut told = told.lock().unwrap_or_else(|e| e.into_inner());
                         told(line.trim().to_owned());
                     }
@@ -216,7 +242,9 @@ mod tests {
             .create_sync()
             .unwrap();
         let (tell, told) = mpsc::channel();
-        listen(listener, move |message| tell.send(message).unwrap());
+        listen(Role::Window, listener, move |message| {
+            tell.send(message).unwrap()
+        });
         let _silent = Stream::connect(name.clone()).unwrap();
         let mut stream = Stream::connect(name).unwrap();
         stream.write_all(b"weft://enroll?x\n").unwrap();
