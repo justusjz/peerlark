@@ -59,12 +59,13 @@
       <ComponentRef Id="Menu"/>
     </Feature>
 
-    <!-- The app, its icon, and their predecessors: their files are in use.
-         Before InstallValidate, which would ask about them. -->
+    <!-- As SYSTEM. First the app, its icon, and their predecessors, whose
+         files are in use, for all users; there, the console programs open no
+         window. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable"/>
     <CustomAction Id="FindTaskkill" Property="TASKKILL" Value="[System64Folder]taskkill.exe"/>
-    <CustomAction Id="CloseApp" Property="TASKKILL" Return="ignore"
+    <CustomAction Id="CloseApp" Property="TASKKILL" Execute="deferred" Impersonate="no" Return="ignore"
                   ExeCommand="/F /IM peerlark-desktop.exe /IM weft-desktop.exe"/>
-    <!-- as SYSTEM -->
     <CustomAction Id="UndoService" FileKey="PeerlarkExe" ExeCommand="service uninstall"
                   Execute="rollback" Impersonate="no" Return="ignore"/>
     <CustomAction Id="InstallService" FileKey="PeerlarkExe" ExeCommand="service install"
@@ -79,9 +80,11 @@
          After as late as it can); package.sh checks the order. -->
     <InstallExecuteSequence>
       <Custom Action="FindTaskkill" Sequence="1010"/>
-      <Custom Action="CloseApp" Sequence="1020"/>
       <!-- in the transaction: if the new version fails, the old one stays -->
+      <!-- (Nothing that changes something may come between the two: error
+           2613. The old version closes its app itself.) -->
       <RemoveExistingProducts Sequence="1510"/>
+      <Custom Action="CloseApp" Sequence="1520"/>
       <Custom Action="UndoService" After="InstallFiles">NOT REMOVE</Custom>
       <Custom Action="InstallService" After="UndoService">NOT REMOVE</Custom>
       <Custom Action="FailForTest" After="InstallService">PEERLARKTESTFAIL</Custom>

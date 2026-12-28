@@ -14,9 +14,15 @@ $menu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
 $logs = Join-Path $env:TEMP 'peerlark-msi'
 New-Item -ItemType Directory -Force $logs | Out-Null
 
-function Msi($step, $expected, $arguments) {
+# With $ui /qb, as with a double click: a question nobody answers fails.
+function Msi($step, $expected, $arguments, $ui = '/qn') {
     $log = Join-Path $logs "$step.log"
-    $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "$arguments /qn /norestart /l*v `"$log`""
+    $process = Start-Process msiexec.exe -PassThru -ArgumentList "$arguments $ui /norestart /l*v `"$log`""
+    $null = $process.Handle
+    if (-not $process.WaitForExit(60000)) {
+        $process.Kill()
+        throw "${step}: msiexec waits for something, see $log"
+    }
     if ($process.ExitCode -notin $expected) {
         Select-String -Path $log -Pattern 'Return value 3' -Context 8, 0 | Select-Object -First 1 | Out-String | Write-Host
         throw "${step}: msiexec exited with $($process.ExitCode), see $log"
@@ -80,7 +86,7 @@ if ((Get-Process -Id $PID).SessionId -ne 0) {
 } else {
     'skipped: the window, without a desktop'
 }
-Msi 'upgrade' 0 "/i `"$New`""
+Msi 'upgrade' 0 "/i `"$New`"" '/qb'
 Installed 'upgrade'
 Check 'upgrade: the new version' (@(Products)[0].DisplayVersion -ne $old_version)
 Check 'upgrade: the app was closed' ($app.HasExited)
@@ -88,10 +94,13 @@ Check 'upgrade: the app was closed' ($app.HasExited)
 Msi 'downgrade' 1603 "/i `"$Old`""
 Installed 'downgrade'
 
-Msi 'uninstall' 0 "/x `"$New`""
+$app = Start-Process (Join-Path $directory 'peerlark-desktop.exe') '--demo --tray' -PassThru
+Start-Sleep 2
+Msi 'uninstall' 0 "/x `"$New`"" '/qb'
 Check 'uninstall: no product' (@(Products).Count -eq 0)
 Check 'uninstall: no service' (-not (Get-Service PeerlarkService -ErrorAction SilentlyContinue))
 Check 'uninstall: no files' (-not (Test-Path $directory))
 Check 'uninstall: not in the Start menu' (-not (Test-Path (Join-Path $menu 'Peerlark.lnk')))
+Check 'uninstall: the app was closed' ($app.HasExited)
 Check 'uninstall: the networks stay' ('Peerlark', 'weft' | Where-Object { Test-Path (Join-Path $env:ProgramData $_) })
 'all fine'
