@@ -56,6 +56,7 @@ TOML.
 | `psk` | none | The network's pre-shared key file, from `peerlark psk` (see "Pre-Shared Keys") |
 | `accepted_psks` | none | Further pre-shared key files accepted from other nodes, e.g. while changing the PSK |
 | `require_psk` | `false` | Never set up a tunnel without a pre-shared key (see "Pre-Shared Keys") |
+| `require_contact_key` | `false` | Only answer handshakes encrypted with this node's contact key, so that only nodes of the network reach it (see "Hidden Handshakes"); not on lighthouses |
 | `lock_memory` | `true` | Lock all memory, so that keys and decrypted packets never end up in swap (see below) |
 | `sandbox` | `true` | Run the node in a separate, sandboxed process (see below); `"log"` only logs forbidden system calls; turn off only for debugging |
 | `windows_firewall_bypass` | `true` | Windows only: let everything inbound on the TUN adapter past Windows Defender Firewall, so that only the `[[inbound]]` rules decide what peers reach; `false` leaves Defender in charge as a second layer, by the network category (see below) |
@@ -268,6 +269,30 @@ new one, then send it, then drop the old one:
 
 Each step can be applied with a reload (see "Reloading"). Finish each step on every node before
 starting the next one: otherwise, some nodes can't set up tunnels with each other.
+
+### Hidden Handshakes
+
+Handshakes can be hidden: encrypted, so that those watching the network don't see the nodes'
+certificates (names, addresses, groups). Each node has a contact key, which it changes every hour,
+reports to the lighthouses and tells the peers it has tunnels with; a node that wants to reach it
+uses that key, and the open (all-zero) key if it has none, e.g. on first contact with a peer at a
+fixed address. There is nothing to set up: nodes use hidden handshakes with every peer that
+supports them (see "Hidden Handshake" in [wire-format.md](wire-format.md)).
+
+A node's own certificate reaches no one but the peer it connects to. The certificate of the node
+it connects to reaches whoever has that node's contact key, i.e. every node of the network,
+since the lighthouses give it out. With the open key, that is everyone, as without hidden
+handshakes, which is what `require_contact_key = true` is for:
+
+```toml
+require_contact_key = true
+```
+
+A node with it answers only handshakes under its contact key: everyone outside the network, and
+everyone without a lighthouse, gets no answer at all. So peers reach it only through the
+lighthouses, or once they had a tunnel with it, not at a fixed address on first contact.
+Lighthouses can't have it, since that is how nodes reach them; Peerlark refuses to start with
+both `am_lighthouse` and `require_contact_key`.
 
 ### Blocking Certificates and Keys
 

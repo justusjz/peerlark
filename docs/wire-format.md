@@ -41,8 +41,8 @@ value are dropped.
 
 ## Handshake Packets
 
-Handshake packets carry the three messages of a handshake between two peers. They are not
-encrypted. Because handshake messages can be large (post-quantum public keys, ciphertexts and
+Handshake packets carry the three messages of a handshake between two peers. The packets
+themselves are not encrypted, though the messages may be (see Hidden Handshake). Because handshake messages can be large (post-quantum public keys, ciphertexts and
 signatures), they are sent through a small reliable transport, described here. The contents of
 the three messages are specified in the next section.
 
@@ -53,12 +53,17 @@ All integers are little-endian. Every handshake packet starts with this header:
 | 0      | 1    | Outer packet type (`HANDSHAKE`)                             |
 | 1      | 1    | Kind: `FRAGMENT` (0), `ACK` (1), `COOKIE` (2), `REJECT` (3) |
 | 2      | 1    | Message number: 1, 2 or 3                                   |
-| 3      | 1    | Reserved, must be zero                                      |
+| 3      | 1    | Form: `PLAIN` (0), `HIDDEN` (1)                             |
 | 4      | 8    | Handshake ID                                                |
 | 12     | 16   | Token                                                       |
 
-Receivers drop packets whose reserved byte isn't zero, so that a later version can give it a
-meaning that older peers don't silently misread.
+The form says how the handshake's messages are encoded: in the clear (`PLAIN`, see Messages), or
+encrypted, with the certificates out of reach of anyone outside the network (`HIDDEN`, see Hidden
+Handshake). Every packet of a handshake has the same form, acknowledgements and cookies included;
+a packet whose form differs from its handshake's is dropped, as is one with any other value, so
+that a later version can give those a meaning that older peers don't silently misread. (Up to
+0.3, this byte was reserved and had to be zero; such versions drop hidden handshakes without an
+answer.)
 
 The handshake ID is chosen randomly by the initiator, and identifies the handshake on both sides.
 Since it can't be guessed, it keeps off-path attackers from injecting packets into a handshake.
@@ -223,7 +228,7 @@ Lighthouses, plus a tunnel's current endpoint on a rekey):
 - The responder's are the endpoints that delivered fragments of message 1, each with its own token
   and amplification limit (see Tokens). It sends message 2 to every one of them that passes the
   cheap checks for that endpoint (for relayed datagrams, that the certificate is for the sender
-  the relay names, see Relayed Handshakes), including endpoints whose first fragment arrives after
+  the relay names, see Relayed Handshakes; a hidden message 1 has no certificate to check), including endpoints whose first fragment arrives after
   message 2 was made. It accepts fragments of message 3 from all of them. The first packet with a
   correct token after message 2 (an acknowledgement or a fragment of message 3) locks it to that
   endpoint: from then on it sends only there.
@@ -259,7 +264,10 @@ addresses from the lighthouse's ReportAck (one per address family, see Second Ad
 the peer's from the Answer. The check can be wrong both ways (many customers share a provider's NAT,
 and a site may have several public addresses): when it says yes, a stranger learns at most a
 certificate, and when it says no, the tunnel starts on another path and moves to the local one with
-Probes (see Path Migration), which strangers can neither read nor answer.
+Probes (see Path Migration), which strangers can neither read nor answer. A hidden message 1 shows strangers nothing, and only
+the peer can sign a message 2 that gets the initiator's certificate in return (see Hidden
+Handshake), but the rule stays: a handshake costs both sides work, and a stranger can still delay
+it.
 
 **One transport each.** Every such address gets a handshake of its own at the transport level: its
 own handshake ID, reassembly and tokens. All other candidates share one, as described above. The
@@ -272,7 +280,8 @@ ends the transport it came in. The initiator only starts over once none are left
 brought a valid message 2 in time.
 
 **At the responder,** the same message 1 may arrive in several handshakes. It recognizes the
-copies (e.g. by a hash) and answers all of them with the same message 2, made once, while the
+copies (e.g. by a hash; of the decrypted message in hidden handshakes, whose copies are encrypted
+with different nonces) and answers all of them with the same message 2, made once, while the
 first is incomplete. The first valid message 3 completes the handshake, whichever transport it
 arrives in, and ends the others. A responder that treats them as separate handshakes (as Peerlark did
 up to 0.3.2) still works: each gets its own message 2, the initiator completes one of them, and
@@ -316,6 +325,24 @@ retransmissions. The initiator proves an endpoint's address with any packet that
 endpoint's token. The responder ignores acknowledgements for message 2 without the correct token,
 so that an attacker spoofing the initiator's address can't trigger retransmissions.
 
+**Endpoints vouched for by a lighthouse.** An endpoint also counts as proven if a lighthouse
+vouched for it recently (recommended: within 10 s): a Punch's `addr` is the endpoint of the
+requester's tunnel to the lighthouse, which the lighthouse has an authenticated tunnel with, in
+both directions (see Hole Punching). That proves the address as well as an echoed token, and it
+arrives without a round trip: the Punch goes out right after the Answer, while the requester's
+message 1 is still on its way. So the responder sends all of message 2 to such an endpoint at once,
+whether the Punch arrived before message 1 or during the handshake, and doesn't demand a token
+from it under load (the limit per source still applies, see Responder Limits). Nothing ties the
+Punch to a particular handshake: a hidden message 1 doesn't say who sent it, so the responder only
+matches the endpoint. Whoever spoofs that endpoint gets message 2 sent to the node that just asked
+the lighthouse for us, no more often than the lighthouse's limit on Punches allows. Only a Punch's
+`addr` counts, never its `addrs`, which are whatever the requester reported. When there is no
+Punch (static addresses, an older lighthouse, a Punch beyond the limit) or the responder sees
+another endpoint (behind a symmetric NAT), the amplification limit applies, and the rest of
+message 2 waits for the token: one more round trip on first contact. Without this, a hidden
+handshake would usually hit the limit, since its message 1 has no certificate in it and is a
+fraction of message 2.
+
 **Cookies.** A responder under load (for example, with too many incomplete handshakes) may refuse
 to start new handshakes for fragments without a correct token, and reply with a packet of kind
 `COOKIE` instead: only the header, with message number 1 and the endpoint's token. It keeps no
@@ -349,7 +376,10 @@ messages don't fit into one packet.
 
 Anyone can send message 1, and each one costs the responder memory for its fragments (up to the
 message size limit), and once complete, an encapsulation and a signature: the certificate in
-message 1 can be any public one, since the initiator only signs in message 3. So a responder
+message 1 can be any public one, since the initiator only signs in message 3. A hidden message 1
+has no certificate, so whoever has the key it is encrypted with can send one (see Hidden
+Handshake): a node that requires its contact key limits that to those who got the key, a network's
+nodes; any other node accepts the all-zero key, i.e. everyone, as for plain handshakes. So a responder
 limits incomplete handshakes (recommended values in parentheses):
 
 - In total (4096), whoever sends. New handshakes beyond that are dropped until others complete
@@ -377,12 +407,14 @@ costs no more than a note of that endpoint, since the handshake has one buffer p
 
 A handshake that fails at the responder after it cost something counts as incomplete until the
 time it would have given up: one whose message 1 fails once the responder has started to verify
-its certificate's signature (e.g. the signature is wrong), and one whose message 3 doesn't verify.
+its certificate's signature (e.g. the signature is wrong), one whose hidden message 1 decrypted
+and passed the checks (the responder then encapsulates and signs), and one whose message 3 doesn't
+verify.
 The responder drops its state and further packets with its ID, but keeps its place in every limit
 above. Otherwise the limits wouldn't bound the responder's work: whoever sent it could make it
 fail, and have the next one at once. A message 1 that is refused before that (e.g. for its
-version, its timestamp or its pre-shared key, or because the responder has no memory for it, see
-above) leaves nothing: no more was spent on it than on receiving it.
+version, its timestamp or its pre-shared key, because a hidden one doesn't decrypt, or because
+the responder has no memory for it, see above) leaves nothing: no more was spent on it than on receiving it.
 
 Dropped fragments get no answer; the initiator's retransmissions get in once there is room. An
 attacker with many addresses can still fill the total limits and delay other handshakes, but
@@ -411,7 +443,9 @@ That bounds what a certified node can make a responder do through a relay. Witho
 it could send message 1 with any public certificate (the initiator only signs in message 3), and
 make the responder encapsulate and sign for each one, which is expensive with the conservative
 algorithms. The responder also checks that the certificate's address matches the sender the
-relay names before it verifies the certificate's signature, so mismatches cost almost nothing.
+relay names before it verifies the certificate's signature, so mismatches cost almost nothing. A
+hidden handshake has the initiator's certificate only in message 3, so the responder makes the
+same check there, and until then has nothing but the limits above.
 
 ### Rejections
 
@@ -425,6 +459,10 @@ single reason byte:
 - 4: not the requested peer (`responder` in message 1 isn't one of the responder's addresses)
 - 5: timestamp too far in the future (the initiator's clock is ahead of the responder's)
 - 6: pre-shared key required (message 1 has no PSK ID, or one the responder doesn't accept)
+
+Hidden handshakes have no rejections: a responder drops what it won't continue without an answer,
+since a rejection would tell whoever sent message 1 that the responder is there and what it wants,
+and initiators ignore `REJECT` packets in them.
 
 Rejections are not authenticated. The initiator only uses them to abort early and to log the
 reason; it must never react to one by retrying with a different suite or other parameters, since
@@ -443,7 +481,8 @@ of three messages, carried by the transport described above:
 ```
 
 The initiator signs last, over everything the responder contributed, so replaying messages is
-useless. Both sides can send data after one and a half round trips: the initiator once it sent
+useless. This is the plain form; the hidden form moves the initiator's certificate into message 3
+and encrypts all three messages (see Hidden Handshake). Both sides can send data after one and a half round trips: the initiator once it sent
 message 3, the responder once it verified it.
 
 ### Algorithms
@@ -672,15 +711,15 @@ are part of the TBS, so they are signed by the CA and part of the certificate's 
 certificate approves them too (`peerlark print` shows them). The outer map (`tbs` and `signature`)
 and `public_key` don't take further fields.
 
-Certificates are public. Handshake packets aren't encrypted, so everyone on the path sees both
+Certificates are not secret. Plain handshakes aren't encrypted, so everyone on the path sees both
 peers' certificates (name, addresses, groups, expiry), and anyone with a valid certificate can
 get a node's certificate by starting a handshake with it, since the responder sends its own
-before the initiator has proven anything. Encrypting only message 2 wouldn't change that, and in a
-network where every node starts handshakes (at least with its lighthouses), message 1 shows
-nearly every certificate anyway. So certificates must not contain anything confidential.
-Encrypting all handshake packets with a key derived from the network's pre-shared key would hide
-them from everyone outside the network (and keep outsiders from injecting into handshakes or
-loading responders); that remains an option for a later version.
+before the initiator has proven anything. Hidden handshakes (see Hidden Handshake) keep both
+certificates from everyone on the path, but the responder's still reaches whoever has the key
+message 1 is encrypted with: every node of the network can learn any node's contact key from a
+lighthouse, and a node that doesn't require its contact key answers anyone. So certificates must
+not contain anything confidential; hidden handshakes only keep them from being collected by
+everyone who sees the traffic.
 
 CAs are not certificates: a CA is a trust anchor, configured locally on every peer, consisting of
 a signature algorithm, a public key, and optionally a name and an expiry time for planned
@@ -1049,6 +1088,197 @@ missing PSK into failed handshakes instead of tunnels without it. With hash-base
 hedge is worth little: what breaks them most likely breaks HMAC too, and with it the PSK's
 protection.
 
+### Hidden Handshake
+
+A plain handshake shows both certificates to everyone on the path: names, addresses, groups and
+expiry of every node that connects anywhere. The hidden form runs the same exchange with the same
+suites (10 to 13 only) and the same key schedule, but encrypts all three messages and moves the
+initiator's certificate from message 1 to message 3:
+
+```
+1. I → R: [version, KEM suite, offered AEADs, ephemeral public key, ...] under R's contact key
+2. R → I: [chosen AEAD, KEM ciphertext, R's certificate, R's signature] under R's contact key
+3. I → R: [I's certificate, I's signature] under a key from the key exchange
+```
+
+Messages 1 and 2 are encrypted with the responder's contact key, which outsiders don't have (see
+Contact Keys), or with the all-zero open key when the initiator has none. Message 3 is encrypted
+with a key derived from the key exchange, and the initiator only sends it once message 2's
+signature has verified: so its certificate reaches no one but the responder, even when the open
+key was used, or when someone who has the contact key (any node of the network) tries to pose as
+the responder.
+
+#### Contact Keys
+
+Every node has a contact key: 32 random bytes, replaced by a new one every hour (recommended). It
+accepts the previous ones for a while longer (recommended: the last two, so a key works for two
+hours after it was replaced). A contact key isn't secret within the network: the node reports it
+to its lighthouses, which give it to everyone who queries for the node (see Lighthouses), and it
+sends it to every peer it has a tunnel with, in a ContactKey message, when the tunnel is
+established and whenever it replaces its key (see Control Messages). It only keeps those outside
+the network from reading handshakes. Nodes should keep their contact keys across restarts, where
+they have somewhere to store them: a node with new keys is out of reach, until their keys expire,
+for peers that have its old ones but no lighthouse to ask.
+
+The open key is 32 zero bytes. Initiators use it for peers they have no contact key for, e.g. on
+first contact with a peer at a static address, such as a lighthouse. Every node accepts it, unless
+it requires its contact key (`require_contact_key`): then only peers that got its key from a
+lighthouse or a tunnel reach it. Lighthouses must accept the open key, since that is how nodes
+reach them first.
+
+An initiator uses the contact key it received last for the peer, from an Answer, a Punch or a
+ContactKey message, for at most an hour after receiving it (recommended: less than the time the
+peer accepts replaced keys), and the open key otherwise. It never turns to the open key because a
+handshake under a contact key failed, which would let an attacker who drops hidden handshakes see
+the responder's certificate: if a handshake gets no answer, the initiator asks the lighthouses
+again, as it does for a peer that seems unreachable (see Lighthouses), and uses the key in the
+Answer.
+
+#### Encrypted Messages
+
+In the hidden form, each of the three messages (as fragmented by the transport) is
+
+```
+nonce (24 bytes) || XChaCha20-Poly1305(key, nonce, ad, plaintext)
+```
+
+with a nonce drawn at random for every encryption, `ad` the ASCII label
+`"peerlark handshake message 1"` (`2`, `3`), and the key:
+
+- for messages 1 and 2, the contact key message 1 was encrypted with (or the open key);
+- for message 3, `k3` (see below).
+
+XChaCha20-Poly1305 is as specified in draft-irtf-cfrg-xchacha-03: HChaCha20 derives a subkey from
+the key and the nonce's first 16 bytes, which encrypts with ChaCha20-Poly1305 (RFC 8439) under the
+nonce `0x00000000 || nonce[16..24]`. Every random nonce makes a new subkey, so nonces need no
+counter, neither across restarts nor between the copies of one message 1 in several transports
+(see Private Addresses), and they don't repeat in practice. It is fast without hardware support,
+unlike AES-GCM, and the subkeys are what the proofs model as a PRF output used once (see
+`verification/cryptoverif`). The label keeps a message from passing as another, e.g. a message 2
+replayed to its sender as a message 1.
+
+The plaintext is the message's CBOR item followed by zero bytes, its padding, up to a multiple of
+64 bytes. Receivers find the end of the item from the item itself, and drop the message if the
+padding contains anything but zeros. They accept any amount of padding (within the message size
+limit), so that a later version can pad more coarsely. Everything else about a message (its
+fields, the transcript, the signatures) refers to the CBOR item alone, without the padding.
+
+A receiver drops a message that doesn't decrypt, as if it had never arrived. That's all the
+responder can do with message 1 anyway, and the initiator thus ignores a message 2 from anyone
+without the key, like one whose signature doesn't verify.
+
+#### Messages
+
+```
+Message 1 (I → R) {
+    version: 1,
+    suite: uint,                // KEM suite, 10 to 13
+    aeads: [uint],              // AEADs the initiator offers
+    timestamp: uint,            // Unix seconds, see Tunnel Selection
+    tunnel_id: uint,            // the initiator's local tunnel ID (32 bits)
+    responder: bstr,            // an address of the node the initiator wants to reach (16 bytes)
+    psk_id: bstr,               // ID of the initiator's pre-shared key (8 bytes), or empty
+    ephemeral_key: bstr,        // the suite's ephemeral public key
+}
+
+Message 2 (R → I) {
+    body: bstr,                 // CBOR-encoded Body2, as in the plain form
+    signature: bstr,
+}
+
+Message 3 (I → R) {
+    body: bstr,                 // CBOR-encoded Body3
+    signature: bstr,
+}
+Body3 {
+    certificate: bstr,          // the initiator's certificate
+}
+```
+
+The fields mean what they mean in the plain form (see Messages). With messages as their CBOR
+items, and `(a, b, ...)` the length-prefixed concatenation of suites 10 to 13:
+
+- The responder signs `(msg1, body)` with the context `"peerlark handshake v4 responder"`.
+- The initiator signs `(msg1, msg2, body3)` with the context `"peerlark handshake v4 initiator"`.
+
+The contexts differ from all of the plain form's, so that no signature counts in both forms. The
+initiator's signature covers its certificate, as the plain form's does through message 1. Message
+1, `Body2` and `Body3` ignore unknown fields as in the plain form (see Extensions); the outer maps
+of messages 2 and 3 don't, and all of them use the deterministic encoding.
+
+#### Processing
+
+The responder, on message 1:
+
+1. Decrypts it with its contact keys, newest first, then with the open key, unless it requires its
+   contact key. If none works, it drops the message. It never has to try more than a few keys
+   (recommended: three contact keys and the open key), so this costs a few AEAD operations per
+   message 1.
+2. Drops it, without an answer, for anything a plain message 1 would be rejected for: an unknown
+   version, a suite it doesn't accept or other than 10 to 13, a `responder` that isn't its own, a
+   timestamp more than 5 minutes ahead, or no accepted pre-shared key when it requires one.
+3. Chooses the AEAD, allocates a tunnel ID, encapsulates to the ephemeral key, signs, and sends
+   message 2 encrypted with the key that decrypted message 1. Until message 3, it doesn't know who
+   the initiator is.
+
+The initiator, on message 2, decrypts it with the key it encrypted message 1 with, and then
+processes it as in the plain form (see Processing); then it derives the keys and `k3`, signs, and
+sends message 3 encrypted with `k3`.
+
+The responder, on message 3, decrypts it with `k3`, checks the initiator's certificate, including
+its own policy (for relayed handshakes, also that it is for the sender the relay names, see
+Relayed Handshakes), then verifies the signature, and creates the tunnel. A message 3 that fails
+any of this ends the handshake like one whose signature doesn't verify, and counts as incomplete
+for the Responder Limits until the time it would have given up. One decapsulation per key holds
+as in the plain form.
+
+#### Key Schedule
+
+The hidden form uses the key schedule of suites 10 to 13, with `t = (msg1, msg2)` over the CBOR
+items, and its own labels:
+
+```
+prk     = HMAC-H(ss_1, 0x01 || t) XOR ... XOR HMAC-H(ss_n, n || t) [XOR HMAC-H(psk, 0xFF || t)]
+k3      = HKDF-Expand(prk, "peerlark v4 message 3", 32)
+key_I→R = HKDF-Expand(prk, "peerlark v4 initiator to responder", 32)
+key_R→I = HKDF-Expand(prk, "peerlark v4 responder to initiator", 32)
+```
+
+`k3` is used for message 3 alone, then deleted. Message 3 stays out of the transcript, as in the
+plain form. Tunnel Selection uses `th = H(msg1, msg2)` over the same CBOR items. The pre-shared key
+works as in the plain form; its ID is in message 1, so only those who have the key message 1 was
+encrypted with see it.
+
+#### What it Hides
+
+From everyone without the key message 1 was encrypted with, a hidden handshake hides everything
+but the messages' lengths (rounded up to 64 bytes), the handshake ID, the underlay addresses and
+the timing: both certificates, the pre-shared key's ID, the suite. The initiator's certificate
+reaches only the responder, whoever else has the key. With the open key, the responder's
+certificate is visible on the path, the initiator's isn't. CryptoVerif proves both for any number
+of nodes and sessions (see `verification/cryptoverif`): whoever doesn't hold the responder's
+contact key learns nothing about which of two nodes is the responder, and nobody but the
+responder learns which of two nodes is the initiator, beyond the messages' lengths.
+
+What it doesn't hide:
+
+- Lengths. Certificates of different lengths can still tell nodes apart, if the observer knows
+  their certificates already; the padding blurs that only a little. What the hidden form protects
+  is the certificates' contents (names, addresses, groups) from those who don't have them, and
+  which node is behind an address it moves to.
+- Underlay addresses, and with them whatever they show (a fixed address is as good as a name), and
+  traffic patterns.
+- A message 1 replayed to another address gets an answer if the node there accepts its key, which
+  tells whoever recorded it whether that's the same node (or one with the open key, if it was
+  encrypted with that). It learns no more than that, since the answer is encrypted with the same
+  key.
+- The contents of messages 1 and 2 from the network's own nodes, which can have any contact key,
+  and from the lighthouses.
+
+Until the breaking releases (see [breaking-changes.md](breaking-changes.md)), initiators use the
+hidden form only with peers whose contact key they have, since having it shows that the peer
+supports the hidden form, and the plain form otherwise.
+
 ### Tunnel Selection
 
 Two peers can have several tunnels at the same time: during a rekey, or when both started a
@@ -1316,13 +1546,14 @@ of unknown types are dropped.
 | 11  | `connect` | `true`; optional, absent means no (see Reverse Connects)                 |
 | 12  | `alt_path` | `true`; optional, absent means no (see Second Address Family)           |
 | 13  | `alt_addr` | bstr, an underlay address like `addr` (18 bytes); optional              |
+| 14  | `contact_key` | bstr, a contact key (32 bytes, see Hidden Handshake); optional, absent means the node has none (versions up to 0.3) |
 
 | Type | Message  | Fields             | Direction           |
 |------|----------|--------------------|---------------------|
-| 1    | Report   | `addrs`, `relays`, `interval` | node → lighthouse |
+| 1    | Report   | `addrs`, `relays`, `interval`, `contact_key` | node → lighthouse |
 | 2    | Query    | `overlay`, `connect` | node → lighthouse |
-| 3    | Answer   | `overlay`, `node`, `addrs`, `relays` | lighthouse → node |
-| 4    | Punch    | `overlay`, `addrs`, `relays`, `connect` | lighthouse → node |
+| 3    | Answer   | `overlay`, `node`, `addrs`, `relays`, `contact_key` | lighthouse → node |
+| 4    | Punch    | `overlay`, `addrs`, `relays`, `connect`, `addr`, `contact_key` | lighthouse → node |
 | 5    | RelayRegister | (none)        | node → relay        |
 | 6    | NotARelay | (none)            | relay → node        |
 | 7    | Close    | (none)             | either              |
@@ -1333,6 +1564,7 @@ of unknown types are dropped.
 | 12   | SegmentQuery | `segment`      | node → lighthouse   |
 | 13   | SegmentAnswer | `segment`, `members` | lighthouse → node |
 | 14   | AltPath  | (none)             | node → lighthouse   |
+| 15   | ContactKey | `contact_key`    | either              |
 
 A Probe asks the other peer to answer right away: it sends an answer back through the same
 tunnel, along the path the Probe arrived on (to its source address, or through the relay that
@@ -1348,7 +1580,10 @@ RelayTooBig tells a node that the relay's tunnel to the node `overlay` takes les
 less than a datagram the node sent through it; `size` is the largest inner datagram the relay can
 deliver to it (see Path MTU).
 
-ReportAck is a lighthouse's answer to a Report it kept (see Lighthouses).
+ReportAck is a lighthouse's answer to a Report it kept (see Lighthouses). ContactKey tells the
+peer of a tunnel the sender's current contact key (see Hidden Handshake): a node sends it when a
+tunnel is established, and through all its tunnels when it replaces its key. A lost one needs no
+repetition: the peer's key stays good for a while, and the next rekey sends it again.
 
 AltPath shows a lighthouse the node's address in the other address family (see Second Address
 Family). Like a Probe, it never moves the endpoint, whoever receives it, and doesn't count as data;
@@ -1398,7 +1633,8 @@ to each lighthouse and sends it a Report as soon as the tunnel is up, then perio
 (recommended: every 10 s; this also keeps the tunnel in use, so it is rekeyed, and the node's NAT
 open towards the lighthouse). The Report lists the node's relays (see Relays), underlay addresses
 the node can be reached at in addition to the one the lighthouse sees (port forwardings, and its
-addresses in local networks), and the seconds until the node's next Report (`interval`). The lighthouse
+addresses in local networks), the seconds until the node's next Report (`interval`), and its
+current contact key (`contact_key`, see Hidden Handshake). The lighthouse
 attributes the Report to the peer of the tunnel it arrived on, so that nodes can only report for
 themselves, and forgets it after three intervals without a new one; it takes the interval as at
 least 1 s and at most 600 s. A node that only reaches out to others (e.g. a phone) needn't report at all: it can
@@ -1419,7 +1655,8 @@ its tunnels. It answers with the address as queried (`overlay`), the peer's over
 (`node`), the endpoint of its tunnel to the peer first (the address the peer's NAT shows; not if the
 tunnel uses a WebSocket path, which nobody else can send to), then the peer's address in the other
 address family (see Second Address Family), then the reported addresses, then any it has configured,
-and the peer's relays, by their overlay addresses; empty lists mean it doesn't know the peer. The
+the peer's relays, by their overlay addresses, and the peer's contact key, if its Report had one;
+empty lists mean it doesn't know the peer. The
 node then handles the peer by its overlay address: it starts the handshake for that address, and
 finds the peer by the other one from then on.
 
@@ -1512,8 +1749,10 @@ the tunnel's endpoint (see Roaming).
 
 A NAT usually only lets packets in from addresses the node behind it has sent packets to. So
 when a lighthouse answers a Query for a node it has a tunnel to, it also sends that node a Punch:
-`overlay` and `addrs` are the requester's overlay address and its addresses (as in an Answer). The
-node then sends a few PUNCH packets to each address (recommended: 3, one second apart). They open
+`overlay` and `addrs` are the requester's overlay address and its addresses (as in an Answer),
+`contact_key` its contact key, if it reported one, and `addr` the endpoint of the requester's
+tunnel to the lighthouse, as the lighthouse sees it (left out if the tunnel is relayed or uses a
+WebSocket path). The node then sends a few PUNCH packets to each address (recommended: 3, one second apart). They open
 its NAT for the requester's handshake, which the requester retransmits in the meantime; the
 requester's own NAT is already open, since it sent message 1 to the node first.
 
@@ -1524,8 +1763,13 @@ direct but not local, the requester is looking for a better path (see Path Migra
 sends Probes to the addresses (the private ones, if the tunnel is direct) instead: they open its NAT
 just the same, and since they are authenticated, they can also move the tunnel to the direct path.
 PUNCH packets are only for when there is no tunnel yet, and thus no keys to authenticate anything
-with. Nodes only accept Punch messages from lighthouses, and limit how many addresses they punch at
-once.
+with.
+
+The node takes `addr` as proven for handshakes for a short while (see Tokens): the requester is
+about to send it message 1 from there, if its NAT keeps the mapping it has towards the lighthouse,
+and the node can answer with all of message 2 at once instead of waiting for a token. Unlike
+`addrs`, the requester doesn't choose it: the lighthouse has an authenticated tunnel to it. Nodes
+only accept Punch messages from lighthouses, and limit how many addresses they punch at once.
 
 A Punch makes its target send to addresses the requester reported, which needn't be its own: so a
 lighthouse limits the Punches each requester may cause, whoever they go to, and those each target
@@ -1552,8 +1796,8 @@ a while (recommended: 10 s), it gives up, as when connecting.
 The lighthouse passes `connect` on in the Punch, together with the relays of the requester's last
 Report (`relays`, omitted if there are none), and without addresses (`addrs` is empty). A node
 that gets a Punch with `connect`, and has neither a tunnel nor a handshake to the requester,
-starts a handshake to it as if it had queried the requester and got the Punch's `relays` as the
-Answer (see Connecting). It ignores `addrs` (lighthouses up to 0.2.2 still send them) and sends no
+starts a handshake to it as if it had queried the requester and got the Punch's `relays` and
+`contact_key` as the Answer (see Connecting). It ignores `addrs` (lighthouses up to 0.2.2 still send them) and sends no
 PUNCH packets: a requester that can't send UDP can't receive it either, so its addresses are of
 no use, and each Punch would otherwise make the node send a whole handshake to addresses the
 requester chose, as an initiator, which nothing limits the way a responder is limited. (This
