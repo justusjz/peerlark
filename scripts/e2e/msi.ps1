@@ -71,8 +71,15 @@ Msi 'failing' 1603 "/i `"$New`" PEERLARKTESTFAIL=1"
 Installed 'failing'
 Check 'failing: the old version stays' (@(Products)[0].DisplayVersion -eq $old_version)
 
-$app = Start-Process (Join-Path $directory 'peerlark-desktop.exe') '--demo --tray' -PassThru
-Start-Sleep 2
+# with its window, which needs no graphics driver, but a desktop: services
+# and SSH have none (session 0)
+$app = Start-Process (Join-Path $directory 'peerlark-desktop.exe') '--demo' -PassThru
+Start-Sleep 5
+if ((Get-Process -Id $PID).SessionId -ne 0) {
+    Check 'the window stays open' (-not $app.HasExited)
+} else {
+    'skipped: the window, without a desktop'
+}
 Msi 'upgrade' 0 "/i `"$New`""
 Installed 'upgrade'
 Check 'upgrade: the new version' (@(Products)[0].DisplayVersion -ne $old_version)
