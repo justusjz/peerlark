@@ -12,7 +12,7 @@ publish = false
 
 [dependencies]
 # with an accessibility tree for screen readers; what draws it is below
-eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wayland", "x11"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wayland", "x11"] }
 interprocess = "2.4.11"
 jiff = "0.2"
 # file dialogs, on Linux through the desktop portal

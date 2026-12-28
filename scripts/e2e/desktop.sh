@@ -1,6 +1,6 @@
 #!/bin/sh
 # The desktop app on a screen (Xvfb's) and a D-Bus, with its imitated
-# service: the window opens, a second start hands its invite to it, and the
+# service: the window opens, copies and pastes, a second start hands its invite to it, and the
 # icon in the panel has a menu that connects networks.
 #
 #   xvfb-run -a dbus-run-session -- scripts/e2e/desktop.sh <peerlark-desktop>
@@ -23,6 +23,19 @@ WINDOW=$!
 wait_for "no window" xdotool search --name '^Peerlark$'
 sleep 2
 kill -0 $WINDOW || fail "the window ended"
+
+# with something that's no invite, the window asks for one: pasted from
+# another program, and copied for others
+timeout 5 "$APP" --demo 'nonsense' || fail "a second start doesn't end"
+sleep 1
+printf 'from outside' | xclip -selection clipboard -in >/dev/null 2>&1
+xdotool search --name '^Peerlark$' windowfocus --sync
+xdotool key --delay 100 ctrl+a ctrl+v
+xdotool type --delay 50 ' and typed'
+xdotool key --delay 100 ctrl+a ctrl+c
+copied() { [ "$(timeout 2 xclip -selection clipboard -out)" = 'from outside and typed' ]; }
+wait_for "copying and pasting don't work" copied
+
 timeout 5 "$APP" --demo 'peerlark://enroll?server=https://friends.example.net' ||
   fail "a second start doesn't end"
 [ "$(xdotool search --name '^Peerlark$' | wc -l)" = 1 ] || fail "a second window"
