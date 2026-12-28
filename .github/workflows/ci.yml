@@ -292,7 +292,7 @@ jobs:
           workspaces: |
             .
             desktop
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0 xvfb xdotool dbus-x11 libglib2.0-bin libegl1 libgl1-mesa-dri
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0 xvfb xdotool xclip dbus-x11 libglib2.0-bin libegl1 libgl1-mesa-dri
       - run: ../.github/scripts/annotate-failure.sh cargo fmt --check
         working-directory: desktop
       - run: ../.github/scripts/annotate-failure.sh cargo clippy --locked --all-targets -- -D warnings
