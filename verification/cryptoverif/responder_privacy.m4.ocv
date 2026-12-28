@@ -27,9 +27,9 @@ changequote(<<<,>>>)dnl
    R0 and R1 run only challenge sessions: anyone who can reach R0 elsewhere
    could replay a captured message 1 to it and see whether R0 answers
    (which links the two addresses while the contact key is in use).
-   Messages 2 and 3 must have the same length for both (Zero(p2) =
-   Z2(rparams), Zero(msg3(c, s)) = Z3; the implementation pads them, as
-   certificates differ in length), and both responders choose the same
+   Messages 2 and 3 have the same length for both (Zero(p2) =
+   Z2(rparams), Zero(msg3(c, s)) = Z3): nothing about the certificate
+   beyond its length is revealed, and the length isn't hidden. Both responders choose the same
    rparams for the same message 1 (rsel, e.g. the same suites). *)
 
 (* ------------------------------------------------------------ Signatures *)

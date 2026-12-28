@@ -192,11 +192,15 @@ on the bit.
 
 The proofs depend on these, which the implementation must meet:
 
-- **Padding.** Messages 2 and 3 have the same length for every identity: the
-  models assume `Zero(p2)` depends only on `rparams`, and `Zero(msg3(·))` is
-  constant (mutants `MUT_LENGTH`). Certificates differ in length, so the
-  implementation must pad both messages (for example to a fixed size per
-  suite).
+- **Length.** The models compare two identities whose messages 2 and 3
+  have the same length (`Zero(p2)` depends only on `rparams`,
+  `Zero(msg3(·))` is constant; mutants `MUT_LENGTH`). So what is proved is
+  that the encrypted messages reveal nothing about a certificate beyond its
+  length: its contents (names, addresses, groups) stay hidden, but an
+  adversary that already knows the candidate certificates may tell them
+  apart by length. Padding (e.g. to a multiple of 128 bytes) only puts
+  certificates into larger groups of equal length; padding message 2 also
+  raises the responder's amplification.
 - **Message types.** Each message's AEAD authenticates its type (the message
   header) as associated data. Otherwise a message 2 could be replayed as a
   message 1 to another session under the same contact key.
@@ -210,6 +214,9 @@ The proofs depend on these, which the implementation must meet:
   them apart.
 
 What stays visible:
+
+- The length of each certificate (see above), and the IP addresses, which
+  often identify a node to an adversary that knows the network anyway.
 
 - Anyone who can reach R0 elsewhere could replay a captured message 1 to
   it and see whether R0 answers. This links the two addresses while the
