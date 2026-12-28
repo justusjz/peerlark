@@ -125,6 +125,18 @@ Set-Content (Join-Path $menu 'Weft.lnk') ''
 if (Get-Service WeftService -ErrorAction SilentlyContinue) { & sc.exe delete WeftService | Out-Null; Start-Sleep 1 }
 New-Service WeftService -BinaryPathName "`"$weft\weft.exe`"" | Out-Null
 
+# a file where the networks are (in the directory from before the renaming,
+# if that's the one there is: another one would hide it)
+$state = 'Peerlark', 'weft' | ForEach-Object { Join-Path $env:ProgramData $_ } |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+$state_is_new = -not $state
+if ($state_is_new) {
+    $state = Join-Path $env:ProgramData 'Peerlark'
+    New-Item -ItemType Directory $state | Out-Null
+}
+$kept = Join-Path $state 'msi-test.txt'
+Set-Content $kept 'a network'
+
 Msi 'install' 0 "/i `"$Old`""
 Installed 'install'
 $old_hash = (Get-FileHash (Join-Path $directory 'peerlark-desktop.exe')).Hash
@@ -169,5 +181,7 @@ Check 'uninstall: no files' (-not (Test-Path $directory))
 Check 'uninstall: not in the Start menu' (-not (Test-Path (Join-Path $menu 'Peerlark.lnk')))
 foreach ($entry in $entries.Keys) { Check "uninstall: no $entry" ($null -eq (Entry $entry)) }
 Check 'uninstall: the app was closed' ($app.HasExited -and $tray.HasExited)
-Check 'uninstall: the networks stay' ('Peerlark', 'weft' | Where-Object { Test-Path (Join-Path $env:ProgramData $_) })
+Check 'uninstall: the networks stay' ((Test-Path $kept) -and (Get-Content $kept) -eq 'a network')
+Remove-Item $kept
+if ($state_is_new -and -not (Get-ChildItem -Force $state)) { Remove-Item $state }
 'all fine'
