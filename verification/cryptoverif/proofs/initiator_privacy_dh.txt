@@ -1,0 +1,28 @@
+proof {
+  remove_assign binder pk; remove_assign binder sk;
+  crypto uf_cma_corrupt(sign) s_1;
+  crypto uf_cma_corrupt(sign) s_2;
+  simplify;
+  (* whether message 1 comes from an honest initiator *)
+  insert after_nth 1 "let msg1(params': bitstring, gx': G, kpk': kpkey) = m1' in" "find jj <= NI suchthat defined(gx[jj]) && gx[jj] = gx' then";
+  insert after_nth 2 "let msg1(params': bitstring, gx': G, kpk': kpkey) = m1' in" "find jj <= NI suchthat defined(gx[jj]) && gx[jj] = gx' then";
+  simplify;
+  crypto prf_odh(hmacDH) [variables: x_1 -> a, y_1 -> b .];
+  simplify;
+  crypto prf_odh(hmacDH) [variables: x_2 -> a, y_2 -> b .];
+  simplify;
+  (* a matched initiator's K is the responder's *)
+  replace at_nth 1 1 "{_}hmacK({_}kk, {_}inK({_}m1, {_}m2)" "hmacK(kk'[u_25, u_26], inK(m1'[u_25, u_26], m2'[u_25, u_26]))";
+  replace at_nth 1 1 "{_}hmacP({_}psk_2, {_}inP({_}m1, {_}m2)" "hmacP(psk_2, inP(m1'[u_25, u_26], m2'[u_25, u_26]))";
+  replace at_nth 2 1 "{_}hmacK({_}kk, {_}inK({_}m1, {_}m2)" "hmacK(kk'[u_5, u_6], inK(m1'[u_5, u_6], m2'[u_5, u_6]))";
+  replace at_nth 1 1 "{_}hmacP({_}psk_1, {_}inP({_}m1, {_}m2)" "hmacP(psk_1, inP(m1'[u_5, u_6], m2'[u_5, u_6]))";
+  crypto remove_xor(xor) *;
+  simplify;
+  crypto prf(hkdf) *;
+  simplify;
+  crypto int_ctxt(enc) *;
+  simplify;
+  crypto ind_cpa(enc) *;
+  simplify;
+  success
+}

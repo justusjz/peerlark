@@ -1,44 +1,49 @@
 # CryptoVerif models of the handshake
 
 Computational proofs of the handshake with
-[CryptoVerif](https://bblanchet.github.io/CryptoVerif/) 2.13. They complement
-the Tamarin model in `../weft.spthy`: Tamarin checks the protocol logic in
-more detail (CA, certificates, PSK modes), while these models check the
-computational assumptions behind key secrecy.
+[CryptoVerif](https://cryptoverif.inria.fr/) 2.13. They complement the
+Tamarin model in `../weft.spthy`: Tamarin checks the protocol logic in more
+detail (CA, certificates, PSK modes), while these models check the
+computational assumptions behind key secrecy and identity hiding.
 
-These models describe the XOR key schedule of suites 10 to 13, and with the
-m4 macro `HASHED` defined, that of suites 6 to 9 (see "Key Schedule" in
-`docs/wire-format.md`). Suites 1 to 5, which use
-`HKDF-Extract("weft v1" [|| psk], ss_1 || ... || ss_n)`, are not covered.
+The models describe the handshake with identity hiding and the XOR key
+schedule of suites 10 to 13 (see "Key Schedule" in `docs/wire-format.md`).
+The earlier handshake, with the initiator's certificate in message 1, and
+the deprecated suites 1 to 9 aren't modelled.
 
-## The key schedule
-
-Suites 10 to 13 sign and MAC the messages themselves, as the length-prefixed
-pair `(a, b) = len(a) || a || len(b) || b`:
+## The handshake
 
 ```
-t  = (m1, m2)
+1. I -> R: salt1, AEAD_{KDF(ck, salt1)}(p1),   p1 = (params, g^x, pk_kem)
+2. R -> I: salt2, AEAD_{KDF(ck, salt2)}(p2),   p2 = (body, sig_R),
+           body = (rparams, g^y, ct_kem, cert_R),
+           sig_R = sign_R(responder || (p1, body))
+3. I -> R: AEAD_{k3}(cert_I, sig_I),
+           sig_I = sign_I(initiator || (p1, p2, cert_I))
+
+t  = (p1, p2)
 K  = HMAC_H(ss_1, 1 || t) xor ... xor HMAC_H(ss_n, n || t) [xor HMAC_H(psk, 0xFF || t)]
-data keys = HKDF-Expand_H(K, label)
+k3 = HKDF-Expand_H(K, "message 3"),   data keys = HKDF-Expand_H(K, label)
 ```
 
-The responder signs `(m1, body)`, the initiator `t`. Suites 6 to 9
-(`HASHED`) use the hash `th = H(m1, m2)` in place of `t`, also in the
-signatures (the responder signs `H(m1, body)`), and Expand over
-`label || th`.
+`(a, b)` is the length-prefixed pair `len(a) || a || len(b) || b`, which the
+models write as data constructors (injective functions).
+
+`ck` is the responder's contact key: one it registered with the lighthouses,
+which hand it to members that may reach it, or the public all-zero key. The
+initiator verifies `sig_R` before decapsulating. The responder only accepts
+after decrypting message 3 under `k3` and verifying `sig_I`.
 
 The three HMACs are separate function symbols in the models, since their
 keys have different types (KEM shared secret, Diffie-Hellman result, PSK).
 CryptoVerif assumes nothing about how such functions relate: the proofs only
 use the assumption on the secure component's function, for its own random
 key, so they also hold when all three are the same `HMAC_H`, as in the
-implementation.
+implementation. HKDF-Expand keyed by `K` is a PRF (for outputs up to the hash
+length, it is a single truncated HMAC call), with distinct labels for `k3`
+and the data keys.
 
-The models stop at `K`. The data keys are one more use of the HMAC PRF, keyed
-by `K` (for outputs up to the hash length, HKDF-Expand is a single truncated
-HMAC call), so this requires that `K` is used for nothing else.
-
-## What is proved
+## Assumptions
 
 For each choice of the one component assumed secure (the m4 macro `GOOD`),
 with the secrets of all other components given to the adversary:
@@ -53,27 +58,11 @@ nnPRF-ODH is the variant without oracles: `HMAC(g^xy, ·)` is a PRF given
 `g^x` and `g^y`. DDH together with HMAC being a PRF under a random group
 element as its key implies it, without a random oracle.
 
-The following are proved:
-
-- **Key secrecy** of the initiator's and of the responder's key, as
-  real-or-random over all fresh sessions at once, including forward secrecy
-  and key-compromise impersonation.
-- **Injective agreement** in both directions. If an initiator accepts with
-  an uncorrupted peer, that peer ran exactly one session with the same
-  message 1 and body (including its parameter choice). If a responder
-  accepts with an uncorrupted peer, that peer accepted exactly once with the
-  same messages and the same key.
-
-The signatures are assumed EUF-CMA (malleable signatures are allowed). For
-suites 10 to 13 that is all: the model has no hash function, the signatures
-and HMACs take the messages as an injective pair (data constructors). For
-suites 6 to 9 (`HASHED`), the hash `H` is also assumed collision resistant
-(a keyed family with a public key; the implementation's unkeyed hash can't
-be collision resistant in the formal sense, so proofs model it this way). As
-in the implementation, their signatures cover hashes: the responder signs
-`H(m1, body)`, the initiator `th`, the same value that goes into the keys.
-The same proof scripts prove both. The usual statistical
-collision bounds hold for fresh exponents, KEM keys and ciphertexts. No proof uses a random oracle; the `pq` library contains no
+In all of them: the signatures are EUF-CMA (malleable signatures are
+allowed), HKDF-Expand is a PRF, and the AEAD is IND-CPA and INT-CTXT for one
+message per key. The contact-key KDF (`KDF(ck, ·)`) is a PRF keyed by `ck`.
+The usual statistical collision bounds hold for fresh exponents, KEM keys
+and ciphertexts. No proof uses a random oracle; the `pq` library contains no
 random oracle, ideal cipher or Diffie-Hellman assumptions (Blanchet and
 Jacomme, CSF 2024).
 
@@ -83,56 +72,153 @@ without a PSK is covered by the runs in which the PSK is given to the
 adversary, as it can then compute that term itself.
 
 **IND-CPA.** Each initiator session generates its own KEM key pair and
-decapsulates at most once, after verifying the responder's signature; the
-implementation guarantees the same (see "One decapsulation per key" in
-`docs/wire-format.md`). That is what makes IND-CPA sufficient.
+decapsulates at most once, after verifying the responder's signature (see
+"One decapsulation per key" in `docs/wire-format.md`). That is what makes
+IND-CPA sufficient.
 
-**Freshness.** The adversary may corrupt any principal's signing key at any
-time. A session's key must stay secret (it is tested) if its peer was not
-corrupted when it accepted, or if it is matched: an honest partner session
-has the same message 1 and body, and the responder got message 1 after the
-initiator sent it (otherwise it would have guessed the initiator's fresh
-`g^x`). The keys of all other sessions are given to the adversary (they are
+## Key secrecy and agreement (`handshake.m4.ocv`)
+
+For key secrecy and agreement, the adversary is given every contact key.
+Then it can encrypt and decrypt messages 1 and 2 itself, and the encryption
+is a public, invertible encoding that it can simulate. So this model has
+`p1` and `p2` in the clear, which covers handshakes under the zero key and
+those of members that got a contact key from a lighthouse alike.
+
+Any number of honest principals run any number of initiator and responder
+sessions (also with themselves), and the adversary plays all other peers.
+The adversary may corrupt any principal's signing key at any time. Proved:
+
+- **Key secrecy** of the initiator's and of the responder's data key, as
+  real-or-random over all fresh sessions at once, with forward secrecy and
+  key-compromise impersonation.
+- **Injective agreement** in both directions. If an initiator accepts with
+  an uncorrupted peer, that peer ran exactly one session with the same
+  message 1 and body (including its parameter choice). If a responder
+  accepts with an uncorrupted peer, that peer accepted exactly once with the
+  same messages, certificate and key.
+
+**Freshness.** A session's key must stay secret (it is tested) if its peer
+wasn't corrupted when it accepted, or if it is matched:
+
+- an initiator session is matched if an honest responder session made this
+  body for this message 1 (the adversary only relayed);
+- a responder session is matched if an honest initiator session accepted
+  this message 1 and this body.
+
+The keys of all other sessions are given to the adversary (they are
 revealed), so every session's key is either tested or revealed.
 
-**Partners.** A responder session whose initiator's key is corrupted can
-accept first, with message 1 from an honest initiator: the adversary forges
-message 3 with the stolen key. The session isn't matched then, so its key is
-revealed. But the honest initiator may accept the same transcript later, and
-then has the same key. So revealing doesn't depend on the order: the
-responder's key is only revealed if no initiator has accepted the transcript
-yet, and an initiator whose responder's key was revealed isn't tested. This
-is the usual partner rule (a session whose partner's key was revealed isn't
-fresh). Mutants that drop either half must fail.
+A responder session whose peer was corrupted, with message 1 from an honest
+initiator, can't accept before that initiator does. Message 3 is encrypted
+under a key only the two can compute, so even an adversary with the
+initiator's signing key can't forge it. So the earlier handshake's partner
+rule (a session whose partner's key was revealed isn't fresh) isn't needed
+anymore. Message 3's AEAD also binds `cert_I` to the key: without it, an
+insider could replace message 3 with its own certificate and signature, and
+the responder would attribute the tunnel to it (mutant `MUT_M3_PLAIN`).
 
-For the Diffie-Hellman proofs, this needs a guess: the initiator of such a
-revealed session may later accept a message 2 from the adversary and use its
-exponent with the adversary's `g^y`, and nnPRF-ODH can't answer that for an
-exponent that is also part of a hidden key. So the scripts guess the tested
-session (and its partner) and apply nnPRF-ODH to their exponents only, which
-loses a factor of the number of sessions in the bound. The KEM secrecy
-scripts guess the tested session too, to apply IND-CPA to its key pair
-alone, with the same loss; the PSK proofs need no guess.
+**Not claimed.** A responder session whose initiator's key is corrupted,
+with message 1 from an honest initiator that accepted a different message 2,
+isn't tested. It can only accept if the adversary computed the key, and
+showing that it can't would need more than IND-CPA and nnPRF-ODH, since the
+initiator may have decapsulated (or exponentiated) the adversary's value
+with the same ephemeral key. To attack one, the adversary holds the
+initiator's signing key anyway, so it could just run its own handshake with
+the responder. Leaked ephemeral keys aren't modelled; as only they enter
+the key, they would give that session's key away (unless the PSK is
+secret).
 
-**Not claimed.** Those revealed responder sessions (initiator's key
-corrupted, message 1 an honest initiator's, not matched) aren't claimed to be
-secret. For the adversary to attack one, it holds the initiator's signing key
-anyway, so it could just run its own handshake with the responder. Testing
-them would be an eCK-style property (a session stays secure as long as the
-peer's long-term key and its ephemeral key aren't both compromised), which
-Weft doesn't aim for. Leaked ephemeral keys aren't modelled; as only they
-enter the key, they would give that session's key away (unless the PSK is
-secret). Testing them would also need IND-CCA2 instead of IND-CPA: the
-initiator may decapsulate once under a responder key the adversary controls
-(with an address collision, see Address Collisions in `docs/wire-format.md`).
-Commit b1428f1 has proofs of it for `GOOD=KEM` and `GOOD=PSK` in an earlier
-two-party model.
+**PSK.** With `GOOD=PSK` an adversary without the PSK learns nothing about
+fresh keys, even with all KEMs and Diffie-Hellman broken, and these proofs
+need no signature assumption. The adversary there is an outsider: a
+compromised node of the same network knows the network-wide PSK, and against
+it only the `KEM` and `DH` results apply.
 
-**PSK.** With `GOOD=PSK` the proofs show that an adversary without the PSK
-learns nothing about fresh keys, even with all KEMs and Diffie-Hellman
-broken; these proofs need no signature assumption. The adversary there is an
-outsider: a compromised node of the same network knows the network-wide PSK,
-and against it only the `KEM` and `DH` results apply.
+The scripts for KEM and Diffie-Hellman secrecy guess the tested session (and
+for the responder, its partner), to apply IND-CPA or nnPRF-ODH to its keys
+alone, which loses a factor of the number of sessions in the bound.
+
+## Initiator identity hiding (`initiator_privacy.m4.ocv`)
+
+A secret bit chooses which of two identities I0 and I1 all challenge
+initiator sessions use. The adversary must not learn it, which is proved as
+bit secrecy (`query secret secret_bit [cv_bit]`, indistinguishability of the
+two worlds). The adversary:
+
+- knows every contact key, so this covers members that got the responder's
+  contact key from a lighthouse, and the lighthouses themselves;
+- plays the network and all other initiators, and may corrupt any
+  responder's signing key at any time;
+- gets the data keys of all sessions, the challenge sessions' included (`k3`
+  is a separate HKDF output).
+
+An initiator necessarily shows its certificate to the peer it authenticates.
+So a challenge session only sends message 3 after a message 2 signed by an
+honest responder that isn't corrupted at that time; otherwise it stops,
+which doesn't depend on the bit. Corrupting that responder later doesn't
+help, as `k3` comes from the session's ephemeral secrets.
+
+Honest responders accept any certificate with a valid signature (whether a
+certificate is authorized is decided above the handshake). I0 and I1 aren't
+corrupted and sign only in the challenge sessions. With a malleated
+`sig_R`, the responder checks `sig_I` against a message 2 other than the one
+the initiator signed. That check must fail for either identity, which needs
+their keys' unforgeability.
+
+## Responder identity hiding (`responder_privacy.m4.ocv`)
+
+This is what the contact key adds: outsiders can't tell who answers. A
+secret bit chooses which of two nodes R0 and R1 is the challenge responder,
+with that node's certificate, signing key and contact key. The responder is
+strict: it drops a message 1 that doesn't decrypt under its contact key.
+Honest initiators know the contact key and expect the responder's
+certificate. The adversary:
+
+- plays the network, without the contact keys of R0 and R1;
+- knows the certificates of R0 and R1 and the honest initiators' signing
+  key;
+- gets the data keys of all sessions, and the secrets of the components
+  that aren't `GOOD`.
+
+Message 3 and the data keys depend on `cert_R` through the transcript, so
+this still needs `K` to be random, that is, the `GOOD` component.
+
+R0's and R1's signing keys stay secret. An initiator that gets a message 2
+replayed from another session must reject it, as the signature is on
+another message 1; with a known key, the outcome of that check could depend
+on the bit.
+
+## Requirements on the implementation
+
+The proofs depend on these, which the implementation must meet:
+
+- **Padding.** Messages 2 and 3 have the same length for every identity: the
+  models assume `Zero(p2)` depends only on `rparams`, and `Zero(msg3(·))` is
+  constant (mutants `MUT_LENGTH`). Certificates differ in length, so the
+  implementation must pad both messages (for example to a fixed size per
+  suite).
+- **Message types.** Each message's AEAD authenticates its type (the message
+  header) as associated data. Otherwise a message 2 could be replayed as a
+  message 1 to another session under the same contact key.
+- **Fresh salts.** Each message 1 and 2 under the contact key has a fresh
+  random salt, so each key `KDF(ck, salt)` encrypts one message.
+- **Strict mode.** A responder in open mode, which also answers messages
+  under the zero key, hands its certificate to anyone who asks (mutant
+  `MUT_OPEN`).
+- **Same choices.** Both responders choose the same `rparams` for the same
+  message 1 (`rsel`): different supported suites or PSK settings would set
+  them apart.
+
+What stays visible:
+
+- Anyone who can reach R0 elsewhere could replay a captured message 1 to
+  it and see whether R0 answers. This links the two addresses while the
+  contact key is in use, which is why R0 and R1 run only challenge
+  sessions in the model.
+- The responder privacy model has one PSK for all. With per-peer PSKs,
+  `psk_id` in message 1 is visible to anyone with the responder's contact
+  key, which the initiator privacy model doesn't cover.
+- Traffic patterns, timing and the data phase.
 
 ## The composite signature
 
@@ -146,27 +232,12 @@ bound; proved automatically with the `pq` library. This is the assumption the
 handshake models make about their one abstract signature scheme. A mutant
 that only checks the other component must fail.
 
-## Model
-
-`handshake.m4.ocv` has any number of honest principals, each running any
-number of initiator and responder sessions (including with itself), and any
-number of adversary-controlled peers. Sessions between different honest
-principals, a principal talking to itself, and responder signatures offered
-as initiator signatures are all covered.
-
-`proofs/` contains the proof scripts that are substituted for `PROOF`. The
-PSK secrecy proofs are found automatically. The scripts use the models' own
-names where they can (e.g. `eo`, the result of the encapsulation, and `hp_1`,
-the responder's principal). Some names can only come from CryptoVerif, such
-as the copies `ks_4` that `guess` and `SArename` create, so changes to a model
-can still require adjusting the scripts.
-
 ## Not modelled
 
 - Certificates and the CA: identities are the signature public keys.
 - The address check: the initiator accepts any responder certificate, not
-  only one that holds the address in message 1 (`responder`). Several
-  certificates can hold the same address (see Address Collisions in
+  only one that holds the address it wants to reach. Several certificates
+  can hold the same address (see Address Collisions in
   `docs/wire-format.md`), so this gives the adversary every collision it
   could arrange.
 - The composite signature inside the handshake: one abstract EUF-CMA
@@ -175,15 +246,14 @@ can still require adjusting the scripts.
   in the implementation guard against them (two equal secrets would
   otherwise give equal terms that cancel); the models' components have
   independent secrets, so they don't need the tags.
-- The PSK's negotiation (`psk_id` in message 1, `psk` in message 2, see
-  "Pre-Shared Keys" in `docs/wire-format.md`): the models' PSK term is
-  always there. So the `GOOD=PSK` results, which need no signature
-  assumption, are those of nodes with `require_psk`. A node without it
-  completes a handshake whose message 2 says `psk` false, and that bit is
-  only protected by the responder's signature (see "Downgrades" there).
+- The PSK's negotiation (`psk_id` in message 1, the `psk` flag in message 2):
+  the models' PSK term is always there. So the `GOOD=PSK` results, which
+  need no signature assumption, are those of nodes that require a PSK.
 - The order of the components and their tags: the implementation's KEMs
   come first (tags 1, 2, ...) and the elliptic curve last, where the models
   write the Diffie-Hellman term first. Nothing in the proofs depends on it.
+- Contact-key rotation and the lighthouse protocol that hands out contact
+  keys.
 - Leakage of ephemeral state, cookies, the data phase and Close.
 
 ## Running
@@ -194,26 +264,23 @@ Build CryptoVerif 2.13 (it needs OCaml), then:
 CRYPTOVERIF_DIR=/path/to/cryptoverif2.13 ./run.sh
 ```
 
-This runs all handshake proofs and mutants for both transcripts (suites 10 to
-13 first, then suites 6 to 9, with `hashed_` in front of the names), and all
-proofs and checks that some variants of the model can't be
-proved:
+This runs all proofs (about three minutes) and checks that some variants of
+the models can't be proved:
 
 - with the secrets of every component given to the adversary (`GOOD=NONE`),
   key secrecy must not be provable;
-- mutants of the handshake model (the `MUT_*` macros) test a key that
-  isn't fresh, count a session as matched by message 1 alone, drop one of
-  the signature checks, or drop either half of the partner rule. Each must
-  make the affected query fail, so that no proof passes because a branch is
-  unreachable or a check is vacuous. One more mutant leaves message 2
-  out of the HMACs' input (`MUT_HMAC_M1`): then two responder sessions
-  for the same message 1 share a key, and secrecy must fail. The definitions they test are the same
-  for every `GOOD`. The partner mutants run with the PSK proofs, which are
-  found automatically. The others run with Diffie-Hellman proofs, on a
-  variant (`HIDE_EXCLUDED`) where the responder sessions of "Partners" are
-  neither tested nor revealed: there the scripts need no guesses and don't
-  depend on the shape of the game. `mut_baseline_*` check that the variant
-  itself is proved.
+- mutants of the models (the `MUT_*` macros, described in each model) each
+  must make the affected query fail, so that no proof passes because a
+  branch is unreachable or a check is vacuous. The freshness, matching and
+  signature mutants of `handshake.m4.ocv` run on a variant (`HIDE_MATCHED`)
+  where matched sessions are neither tested nor revealed: there the
+  signatures alone prove secrecy (`proofs/agreement.txt`), and
+  `mut_baseline_*` check that the variant itself is proved.
 
-A run that ends in an error (e.g. a proof script that no longer matches the
-model) counts as a failure either way.
+`proofs/` contains the proof scripts that are substituted for `PROOF`. They
+use the models' own names where they can, but some names only come from
+CryptoVerif (e.g. the copies `ks_4` that `guess` and `SArename` create, or
+`psk_1` and `psk_2` in the two worlds of a privacy game). So changes to a
+model can require adjusting the scripts. A run that ends in an error (e.g. a
+proof script that no longer matches the model) counts as a failure either
+way.

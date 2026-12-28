@@ -1,0 +1,27 @@
+proof {
+  (* responder_privacy_psk.txt with the index names of the MUT_OPEN game *)
+  crypto uf_cma(sign) s1;
+  crypto uf_cma(sign) s0;
+  crypto prf(kdf) ck1;
+  crypto prf(kdf) ck0;
+  simplify;
+  crypto int_ctxt(enc) *;
+  simplify;
+  crypto prf(hmacP) psk_1;
+  crypto prf(hmacP) psk_2;
+  simplify;
+  (* an initiator that got the responder's message 2 for its own message
+     1 has the responder's K *)
+  replace at_nth 1 1 "kI0: key <- {_}xor" "kR0[u_56]";
+  replace at_nth 1 1 "kI0: key <- {_}xor" "kR0[u_54]";
+  simplify;
+  crypto remove_xor(xor) *;
+  simplify;
+  crypto prf(hkdf) *;
+  simplify;
+  crypto int_ctxt(enc) *;
+  simplify;
+  crypto ind_cpa(enc) *;
+  simplify;
+  success
+}

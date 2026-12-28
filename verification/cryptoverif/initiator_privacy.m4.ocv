@@ -1,0 +1,201 @@
+changequote(<<<,>>>)dnl
+(* Peerlark handshake (see handshake.m4.ocv for the messages, the key
+   schedule and the assumptions per <<<GOOD>>>): initiator identity hiding.
+
+   A challenge initiator session uses the certificate cert_b of one of two
+   identities I0 and I1, chosen by a secret bit b for all challenge
+   sessions; the adversary must not learn b. It knows every contact key
+   (so messages 1 and 2 are in the clear, as in handshake.m4.ocv: this
+   covers members that got the responder's contact key from a
+   lighthouse, and the lighthouses themselves), plays the network and all
+   other initiators, and may corrupt any responder's signing key. An
+   initiator necessarily shows its certificate to the peer it
+   authenticates, so a challenge session only sends message 3 after a
+   message 2 signed by an honest responder that isn't corrupted at that
+   time (otherwise it stops, which doesn't depend on b). Corrupting that
+   responder later doesn't help: k3 is derived from the session's
+   ephemeral secrets. Honest responders accept any certificate with a
+   valid signature (whether a certificate is authorized is decided above
+   the handshake, which isn't modelled), and the adversary gets the data
+   keys of all sessions, the challenge sessions' included: k3 and the data
+   key are separate HKDF outputs.
+
+   I0 and I1 aren't corrupted and sign only in challenge sessions (their
+   signatures on transcripts that the responder didn't see, with a
+   malleated sig_R, must not verify; that needs their keys' UF-CMA).
+   Message 3 must have the same length for both identities
+   (Zero(msg3(c, s)) = Z3): the implementation pads it, as certificates
+   differ in length. Message 1 is the same for all identities; with a
+   PSK, its psk_id (which the adversary sees with the contact key) is not
+   covered here. *)
+
+(* ------------------------------------------------------------ Signatures *)
+
+type skeyseed [large,fixed].
+type spkey [bounded].
+type sskey [bounded].
+type signature [bounded].
+proba Psign. proba Psigncoll.
+expand UF_CMA_proba_signature(skeyseed, spkey, sskey, bitstring, signature, sskgen, spkgen, sign, check, Psign, Psigncoll).
+
+(* --------------------------------------------------------------- Messages *)
+
+type G [large,bounded,nonuniform].
+type Z [large,bounded,nonuniform].
+
+type kseed [large,fixed].
+type kpkey [bounded].
+type kskey [bounded].
+type kct [bounded].
+type kss [large,fixed].
+type keo [bounded].
+proba Pkemcpa. proba Pkemcoll1. proba Pkemcoll2.
+
+fun msg1(bitstring, G, kpkey): bitstring [data].
+fun body(bitstring, G, kct, spkey): bitstring [data].
+fun msg2(bitstring, signature): bitstring [data].
+fun msg3(spkey, signature): bitstring [data].
+
+(* what the two signatures cover, with distinct contexts:
+   context || (p1, body) and context || (p1, p2, cert_I) *)
+fun respSigned(bitstring, bitstring): bitstring [data].
+fun initSigned(bitstring, bitstring, spkey): bitstring [data].
+equation forall a1: bitstring, b1: bitstring, a2: bitstring, b2: bitstring, c2: spkey;
+  respSigned(a1, b1) <> initSigned(a2, b2, c2).
+
+(* HMAC inputs: tag || (p1, p2) *)
+type hin [bounded].
+fun inDH(bitstring, bitstring): hin [data].
+fun inK(bitstring, bitstring): hin [data].
+fun inP(bitstring, bitstring): hin [data].
+
+type key [large,fixed].
+expand Xor(key, xor, zero).
+
+(* HKDF-Expand(K, label): a PRF keyed by K *)
+type label [fixed].
+const l3: label.
+const ld: label.
+proba Pprfe.
+expand PRF(key, label, key, hkdf, Pprfe).
+
+(* message 3's AEAD: one message per key, with a constant nonce *)
+type nonce [fixed].
+const n0: nonce.
+const ad0: bitstring.
+proba Penc. proba Pencctxt.
+expand AEAD_nonce(key, bitstring, bitstring, bitstring, nonce, enc, dec, injbot, Zero, Penc, Pencctxt).
+
+(* ------------------------------------------------------- The two components *)
+
+expand DH_basic(G, Z, g, exp, exp', mult).
+proba PCollKey1. proba PCollKey2.
+expand DH_proba_collision(G, Z, g, exp, exp', mult, PCollKey1, PCollKey2).
+
+type pskey [large,fixed].
+
+ifelse(GOOD,KEM,<<<
+expand IND_CPA_KEM(kseed, kpkey, kskey, kss, kct, keo, kpkgen, kskgen, encap, kpair, decap, kinjbot, Pkemcpa, Pkemcoll1, Pkemcoll2).
+proba Pprf.
+expand PRF(kss, hin, key, hmacK, Pprf).
+>>>,<<<
+expand KEM(kseed, kpkey, kskey, kss, kct, keo, kpkgen, kskgen, encap, kpair, decap, kinjbot, Pkemcoll1, Pkemcoll2).
+fun hmacK(kss, hin): key.
+>>>)
+ifelse(GOOD,DH,<<<
+proba pPRF_ODH.
+expand nnPRF_ODH(G, Z, hin, key, g, exp, exp', mult, hmacDH, pPRF_ODH).
+>>>,<<<
+fun hmacDH(G, hin): key.
+>>>)
+ifelse(GOOD,PSK,<<<
+proba PprfP.
+expand PRF(pskey, hin, key, hmacP, PprfP).
+>>>,<<<
+fun hmacP(pskey, hin): key.
+>>>)
+
+(* message 3 has the same length for every identity *)
+const Z3: bitstring.
+ifdef(<<<MUT_LENGTH>>>,<<<>>>,<<<
+equation forall c: spkey, s3: signature; Zero(msg3(c, s3)) = Z3.>>>)
+
+(* Mutants for run.sh, each of which must make the proof fail:
+     MUT_CORRUPTED: a challenge session also sends message 3 when its
+                    peer's key is corrupted (also covers a dishonest
+                    certificate: one whose key the adversary has)
+     MUT_PLAIN:     message 3 is sent in the clear
+     MUT_LENGTH:    message 3's length may depend on the identity *)
+define(<<<PEER_OK>>>,<<<
+        find hp <= NH suchthat defined(pk[hp]) && pk[hp] = certR then
+        ifdef(<<<MUT_CORRUPTED>>>,<<<>>>,<<<if defined(corrupted[hp]) then yield else>>>)
+          let kinjbot(kk: kss) = decap(ct, kskgen(ks)) in>>>)
+define(<<<SEAL3>>>,<<<ifdef(<<<MUT_PLAIN>>>,<<<msg3(pkI, s3)>>>,<<<enc(msg3(pkI, s3), ad0, kI3, n0)>>>)>>>)
+define(<<<OPEN3>>>,<<<ifdef(<<<MUT_PLAIN>>>,<<<let msg3(certI: spkey, s3': signature) = c3' in>>>,<<<let injbot(msg3(certI: spkey, s3': signature)) = dec(c3', ad0, kR3, n0) in>>>)>>>)
+
+define(<<<ILEAKDH>>>,<<<ifelse(GOOD,DH,,<<<, x>>>)>>>)
+define(<<<ILEAKKEM>>>,<<<ifelse(GOOD,KEM,,<<<, ks>>>)>>>)
+define(<<<RLEAKDH>>>,<<<ifelse(GOOD,DH,,<<<, y>>>)>>>)
+define(<<<RLEAKKEM>>>,<<<ifelse(GOOD,KEM,,<<<, kk'>>>)>>>)
+define(<<<PLEAK>>>,<<<ifelse(GOOD,PSK,,<<<, psk>>>)>>>)
+
+define(<<<KI>>>,<<<xor(xor(hmacDH(exp(gy, x), inDH(m1, m2)), hmacK(kk, inK(m1, m2))), hmacP(psk, inP(m1, m2)))>>>)
+define(<<<KR>>>,<<<xor(xor(hmacDH(exp(gx', y), inDH(m1', m2')), hmacK(kk', inK(m1', m2'))), hmacP(psk, inP(m1', m2')))>>>)
+
+query secret secret_bit [cv_bit].
+
+param NH, NI, NR.
+
+PROOF
+
+process
+  Ostart() :=
+    psk <-R pskey;
+    secret_bit <-R bool;
+    s0 <-R skeyseed; s1 <-R skeyseed;
+    pk0: spkey <- spkgen(s0); pk1: spkey <- spkgen(s1);
+    pkI: spkey <- if secret_bit then pk1 else pk0;
+    skI: sskey <- if secret_bit then sskgen(s1) else sskgen(s0);
+    return(pk0, pk1 PLEAK);
+  ((foreach iI <= NI do
+      OI1(params: bitstring) :=
+        x <-R Z; gx: G <- exp(g, x);
+        ks <-R kseed; kpk: kpkey <- kpkgen(ks);
+        m1: bitstring <- msg1(params, gx, kpk);
+        return(m1 ILEAKDH ILEAKKEM);
+      OI2(m2: bitstring) :=
+        let msg2(bd: bitstring, sR: signature) = m2 in
+        let body(rparams: bitstring, gy: G, ct: kct, certR: spkey) = bd in
+        if check(respSigned(m1, bd), certR, sR) then
+        PEER_OK
+          kI0: key <- KI;
+          kI3: key <- hkdf(kI0, l3);
+          kI: key <- hkdf(kI0, ld);
+          s3: signature <- sign(initSigned(m1, m2, pkI), skI);
+          c3: bitstring <- SEAL3;
+          return(c3);
+          OIkey() := return(kI))
+   |
+   (foreach ih <= NH do
+    Ogen() :=
+      s <-R skeyseed; pk: spkey <- spkgen(s); sk: sskey <- sskgen(s);
+      return(pk);
+    ((foreach iR <= NR do
+      OR1(m1': bitstring, rparams': bitstring) :=
+        let msg1(params': bitstring, gx': G, kpk': kpkey) = m1' in
+        y <-R Z; gy': G <- exp(g, y);
+        eo: keo <- encap(kpk');
+        let kpair(kk': kss, ct': kct) = eo in
+        b': bitstring <- body(rparams', gy', ct', pk);
+        sR' <- sign(respSigned(m1', b'), sk);
+        m2': bitstring <- msg2(b', sR');
+        kR0: key <- KR;
+        kR3: key <- hkdf(kR0, l3);
+        kR: key <- hkdf(kR0, ld);
+        return(m2' RLEAKDH RLEAKKEM);
+      OR3(c3': bitstring) :=
+        OPEN3
+        if check(initSigned(m1', m2', certI), certI, s3') then
+        return(kR))
+     |
+     (Ocorrupt() := corrupted: bool <- true; return(s)))))

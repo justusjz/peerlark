@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs all CryptoVerif proofs (see README.md). Each run is limited to two
-# minutes; all of them together take about two minutes.
+# minutes; all of them together take about three minutes.
 #
 # Usage: CRYPTOVERIF_DIR=/path/to/cryptoverif2.13 ./run.sh
 # (the directory with the cryptoverif binary and its libraries, including
@@ -70,6 +70,26 @@ run $m mut_no_rsig_agr         fails  pq      agreement.txt    -D GOOD=KEM -D AG
 run $m mut_no_isig_agr         fails  pq      agreement.txt    -D GOOD=KEM -D AGREEMENT_RUN -D MUT_NO_ISIG
 run $m mut_m3_plain_psk        fails  pq      psk_secret.txt   -D GOOD=PSK -D SECRET_I -D MUT_M3_PLAIN
 run $m mut_m3_plain_kem        fails  pq      kem_secret_i.txt -D GOOD=KEM -D SECRET_I -D MUT_M3_PLAIN
+
+# initiator identity hiding (see the model): MUT_CORRUPTED needs a
+# component the adversary doesn't get from the corrupted peer, so it runs
+# with KEM; message 3 in the clear runs with PSK, where no other proof step
+# depends on it
+m=initiator_privacy.m4.ocv
+run $m ip_psk                  proved pq      initiator_privacy_psk.txt  -D GOOD=PSK
+run $m ip_kem                  proved pq      initiator_privacy_kem.txt  -D GOOD=KEM
+run $m ip_dh                   proved default initiator_privacy_dh.txt   -D GOOD=DH
+run $m mut_ip_corrupted        fails  pq      initiator_privacy_kem.txt  -D GOOD=KEM -D MUT_CORRUPTED
+run $m mut_ip_plain            fails  pq      initiator_privacy_psk.txt  -D GOOD=PSK -D MUT_PLAIN
+run $m mut_ip_length           fails  pq      initiator_privacy_kem.txt  -D GOOD=KEM -D MUT_LENGTH
+
+# responder identity hiding with contact keys
+m=responder_privacy.m4.ocv
+run $m rp_psk                  proved pq      responder_privacy_psk.txt  -D GOOD=PSK
+run $m rp_kem                  proved pq      responder_privacy_kem.txt  -D GOOD=KEM
+run $m rp_dh                   proved default responder_privacy_dh.txt   -D GOOD=DH
+run $m mut_rp_open             fails  pq      mut_responder_privacy_open.txt -D GOOD=PSK -D MUT_OPEN
+run $m mut_rp_length           fails  pq      responder_privacy_kem.txt  -D GOOD=KEM -D MUT_LENGTH
 
 # the composite signature (e.g. ML-DSA-65 + ECDSA P-384) is EUF-CMA if either
 # component is
