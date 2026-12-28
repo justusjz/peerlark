@@ -14,6 +14,52 @@ $menu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
 $logs = Join-Path $env:TEMP 'peerlark-msi'
 New-Item -ItemType Directory -Force $logs | Out-Null
 
+# Notes the console windows that appear: nothing the installer does may open
+# one. (Seen on a desktop only, not in session 0.)
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+using System.Text; using System.Threading;
+public static class Consoles {
+    delegate bool Each(IntPtr window, IntPtr parameter);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr parameter);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
+    // by window and process: windows' numbers are used again
+    static readonly Dictionary<string, string> seen = new Dictionary<string, string>();
+    static void Look() {
+        EnumWindows((window, _) => {
+            var name = new StringBuilder(100);
+            GetClassName(window, name, 100);
+            var kind = name.ToString();
+            if ((kind != "ConsoleWindowClass" && kind != "CASCADIA_HOSTING_WINDOW_CLASS") || !IsWindowVisible(window)) return true;
+            var text = new StringBuilder(300);
+            GetWindowText(window, text, 300);
+            int process;
+            GetWindowThreadProcessId(window, out process);
+            var key = window + " " + process;
+            lock (seen) if (!seen.ContainsKey(key)) seen[key] = text.ToString();
+            return true;
+        }, IntPtr.Zero);
+    }
+    public static void Watch() {
+        Look();
+        lock (seen) foreach (var key in new List<string>(seen.Keys)) seen[key] = null;
+        new Thread(() => { while (true) { Look(); Thread.Sleep(3); } }) { IsBackground = true }.Start();
+    }
+    public static string[] Opened() {
+        lock (seen) {
+            var all = new List<string>();
+            foreach (var key in new List<string>(seen.Keys))
+                if (seen[key] != null) { all.Add("'" + seen[key] + "'"); seen[key] = null; }
+            return all.ToArray();
+        }
+    }
+}
+'@
+[Consoles]::Watch()
+
 # With $ui /qb, as with a double click: a question nobody answers fails.
 function Msi($step, $expected, $arguments, $ui = '/qn') {
     $log = Join-Path $logs "$step.log"
@@ -23,6 +69,8 @@ function Msi($step, $expected, $arguments, $ui = '/qn') {
         $process.Kill()
         throw "${step}: msiexec waits for something, see $log"
     }
+    $consoles = [Consoles]::Opened()
+    if ($consoles) { throw "${step}: opened $($consoles.Count) console windows: $($consoles -join ', ')" }
     if ($process.ExitCode -notin $expected) {
         Select-String -Path $log -Pattern 'Return value 3' -Context 8, 0 | Select-Object -First 1 | Out-String | Write-Host
         throw "${step}: msiexec exited with $($process.ExitCode), see $log"
