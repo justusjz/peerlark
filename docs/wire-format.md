@@ -1205,8 +1205,7 @@ Body3 {
 
 The fields mean what they mean in the plain form (see Messages). An initiator whose suite is
 one of 2 to 9 uses suite 10 to 13 with the same components here (e.g. 13 for 5 and 9); one with
-suite 1 makes plain handshakes only. A responder accepts suite 10 to 13 here if it accepts
-any suite with the same components. With messages as their CBOR
+suite 1 makes plain handshakes only. With messages as their CBOR
 items, and `(a, b, ...)` the length-prefixed concatenation of suites 10 to 13:
 
 - The responder signs `(msg1, body)` with the context `"peerlark handshake v4 responder"`.

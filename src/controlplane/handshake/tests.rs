@@ -1303,16 +1303,6 @@ fn hidden_handshakes_only_use_v3_suites() {
         Some(Suite::Sntrup1277Hqc192P384V3)
     );
     assert_eq!(Suite::MlKem768X25519.hidden(), None);
-    // a responder that accepts suite 3 accepts its v3 version here, but
-    // not another suite's
-    let mut p = pair_with(Suite::MlKem1024P384);
-    p.a.suite = HIDDEN_SUITE;
-    assert!(hidden_handshake(&p, &key, &[key]).is_ok());
-    p.b.accepted_suites = vec![Suite::EFrodo976P384];
-    assert_eq!(
-        hidden_handshake(&p, &key, &[key]).err(),
-        Some(HandshakeError::SuiteNotAccepted)
-    );
 }
 
 #[test]

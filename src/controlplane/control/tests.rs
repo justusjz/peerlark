@@ -2520,11 +2520,11 @@ fn hidden_tunnels(sim: &Sim, i: usize, j: usize) -> Vec<bool> {
         .map_or(Vec::new(), |p| p.tunnels.iter().map(|t| t.hidden).collect())
 }
 
-/// Suite 3 everywhere: hidden handshakes use its v3 version, suite 11,
-/// accepted with it.
+/// Suite 3 everywhere, and its v3 version, suite 11, for hidden
+/// handshakes.
 fn hiding(s: &mut NodeSpec) {
     s.suite = Suite::MlKem1024P384;
-    s.accepted_suites = vec![Suite::MlKem1024P384];
+    s.accepted_suites = vec![Suite::MlKem1024P384, Suite::MlKem1024P384V3];
 }
 
 /// Peers found through the lighthouse use hidden handshakes, with the

@@ -587,13 +587,15 @@ fn trust_check(
 /// change is aimed at wouldn't answer a rekey. Which PSK a tunnel used
 /// isn't known here: one that was dropped goes with the tunnel's lifetime.
 fn unmet_policy(identity: &Identity, info: &TunnelInfo) -> Option<&'static str> {
-    // our own suite needn't be one we accept from others
-    let ours = match info.hidden {
-        false => Some(identity.suite),
-        true => identity.suite.hidden(),
+    // our own suite needn't be one we accept from others (for a hidden
+    // handshake we started, its v3 version)
+    let ours = if info.hidden {
+        identity.suite.hidden()
+    } else {
+        Some(identity.suite)
     };
-    let suite =
-        identity.accepts(info.suite, info.hidden) || (info.initiator && ours == Some(info.suite));
+    let suite = identity.accepted_suites.contains(&info.suite)
+        || (info.initiator && ours == Some(info.suite));
     if identity.psk.require && !info.psk {
         Some("set up without a pre-shared key, which is required now")
     } else if !suite {
