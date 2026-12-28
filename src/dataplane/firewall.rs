@@ -29,6 +29,7 @@ use std::{
 use arrayvec::ArrayVec;
 
 use crate::dataplane::addressing::{Ours, Sources};
+use crate::dataplane::translate::Translations;
 use crate::util::prefix::{Prefix, PrefixSet};
 
 const NEXT_HOP_BY_HOP: u8 = 0;
@@ -971,6 +972,8 @@ pub struct Conntrack {
     max_per_peer: usize,
     /// Packets dropped because the table was full.
     pub full: AtomicU64,
+    /// The flows that go through a gateway from another address of ours.
+    pub translations: Translations,
 }
 
 /// Packets dropped because the table was full, since the last `expire`.
@@ -992,6 +995,7 @@ impl Conntrack {
             per_peer: papaya::HashMap::new(),
             max_per_peer,
             full: AtomicU64::new(0),
+            translations: Translations::default(),
         }
     }
 
@@ -1192,6 +1196,7 @@ impl Conntrack {
     /// Remove connections that timed out. Returns the peers whose packets
     /// were dropped because the table was full since the last call.
     pub fn expire(&self, tick: u64) -> Vec<Dropped> {
+        self.translations.expire(tick);
         let now = (tick / TICKS_PER_SECOND) as u32;
         let mut removed = 0;
         self.map.pin().retain(|key, entry| {

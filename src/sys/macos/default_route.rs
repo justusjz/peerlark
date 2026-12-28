@@ -34,7 +34,6 @@ pub fn add(name: &str, family: Family) -> io::Result<()> {
         let route = Route {
             prefix,
             yields: false,
-            source: None,
         };
         // says nothing if the route is another interface's: look
         add_route(name, route)?;
@@ -66,7 +65,6 @@ pub fn delete(name: &str, family: Family) -> io::Result<()> {
         let route = Route {
             prefix,
             yields: false,
-            source: None,
         };
         delete_route(name, route)?;
     }

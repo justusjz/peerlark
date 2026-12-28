@@ -510,6 +510,54 @@ fn networks_come_and_go() {
     assert_eq!(members, [vec![peer_b], vec![peer_a]]);
 }
 
+/// The system can't know which network a gateway is in: whichever of our
+/// addresses it chooses, the packet gets the one there, and the application
+/// gets the reply.
+#[test]
+fn gateways_work_in_any_network() {
+    let lan = "2001:db8:5::/64";
+    let mut sim = two_networks(|i, s| match i {
+        BOTH => s.routes = vec![(lan, "fd0b::3")],
+        IN_B => {
+            s.rules = Rules {
+                inbound: vec![Rule {
+                    protocol: Protocol::Any,
+                    port: None,
+                    peers: Peers::All,
+                    local: Some(vec![lan.parse().unwrap()]),
+                }],
+                ..Rules::default()
+            };
+        }
+        _ => {}
+    });
+    sim.advance(Duration::from_secs(6));
+    let (a, b) = (sim.nodes[BOTH].overlay, both_in_b());
+    let host: Ipv6Addr = "2001:db8:5::9".parse().unwrap();
+    let addresses = |sim: &mut Sim, i: usize| {
+        let delivered = std::mem::take(&mut sim.nodes[i].delivered);
+        let at = |p: &[u8], i: usize| Ipv6Addr::from(<[u8; 16]>::try_from(&p[i..i + 16]).unwrap());
+        let ends = delivered.iter().map(|p| (at(p, 8), at(p, 24)));
+        ends.collect::<Vec<_>>()
+    };
+    // the first one waits for the tunnel
+    for us in [a, a, b] {
+        send_from(&mut sim, BOTH, us, host, b"to the LAN");
+        sim.advance(Duration::from_secs(2));
+        assert_eq!(addresses(&mut sim, IN_B), [(b, host)]);
+        send_from(&mut sim, IN_B, host, b, b"answer");
+        sim.advance(Duration::from_secs(1));
+        assert_eq!(addresses(&mut sim, BOTH), [(host, us)]);
+    }
+    assert_eq!(sim.nodes[BOTH].tx.bad_source, 0);
+    // but not to a peer itself: applications have the right address there
+    let peer = sim.nodes[IN_B].overlay;
+    send_from(&mut sim, BOTH, a, peer, b"no");
+    sim.advance(Duration::from_secs(1));
+    assert!(addresses(&mut sim, IN_B).is_empty());
+    assert_eq!(sim.nodes[BOTH].tx.bad_source, 1);
+}
+
 /// A new certificate with another address is like another network: the
 /// peers hear that the old address is gone, and find the new one.
 #[test]

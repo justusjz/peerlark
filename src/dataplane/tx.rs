@@ -16,6 +16,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::dataplane::addressing::Addressing;
+use crate::dataplane::translate;
 use crate::dataplane::{
     endpoint::{Direct, Endpoint, StreamId, UdpEndpoint},
     firewall::{Conntrack, RuleHits, Sides, Verdict, multicast_hit, outbound_hit},
@@ -168,7 +169,7 @@ crate::util::counters::counters! {
         /// Invalid virtio-net header or IP packet.
         pub malformed: u64,
         /// Source address isn't one of ours, or in another of our networks
-        /// than the peer.
+        /// than the peer (but see `translate`).
         pub bad_source: u64,
         /// Neither IPv4 nor IPv6.
         pub unsupported: u64,
@@ -559,12 +560,35 @@ pub fn process_tun_message_to(
     let routes = ctx.addressing.routes();
     let mut send = |tunnel: &DataTunnel| {
         let sources = tunnel.sources();
-        // from our address in another network than the peer's, or to such
-        // an address, by a route through the peer
-        if sources.is_foreign(src) || !multicast && sources.is_foreign(dst) {
+        // to another network than the peer's, by a route through the peer
+        if !multicast && sources.is_foreign(dst) {
             stats.bad_source += 1;
             return;
         }
+        // our own packet to a network behind the peer
+        let translations = &conntrack.translations;
+        let routed = !multicast && own.contains(src) && !tunnel.addresses().contains(&dst);
+        let partial = hdr.flags & VIRTIO_NET_HDR_F_NEEDS_CSUM != 0;
+        // the address we took from it, if another one is right there
+        let mut original = None;
+        if sources.is_foreign(src) {
+            // from our address in another network than the peer's: only the
+            // system chose it, which can't know better
+            let ours = own.first_like(src, &sources).filter(|_| routed);
+            if !ours.is_some_and(|ours| translations.out(packet, partial, ours, tick)) {
+                stats.bad_source += 1;
+                return;
+            }
+            original = Some(src);
+        } else if routed {
+            translations.as_is(packet);
+        }
+        // before telling the application about its packet
+        let restore = |packet: &mut [u8]| {
+            if let Some(original) = original {
+                translate::undo(packet, original, partial);
+            }
+        };
         // a superpacket is a single flow, so its first header is enough
         let rules = tunnel.rules();
         let sides = Sides {
@@ -593,6 +617,7 @@ pub fn process_tun_message_to(
                 // tell the application right away, as if from the
                 // destination
                 if verdict == Verdict::Reject && tunnel.may_answer(tick) {
+                    restore(packet);
                     let answer = icmp::prohibited(packet);
                     if push_to_tun(side, pool, &answer) {
                         stats.rejected += 1;
@@ -622,6 +647,7 @@ pub fn process_tun_message_to(
                         || cap <= fragment::HEADER_LEN + MIN_FRAGMENT_DATA
                     {
                         stats.too_big += 1;
+                        restore(packet);
                         let answer = icmp::too_big(packet, IPV6_MIN_MTU);
                         push_to_tun(side, pool, &answer);
                         return None;
@@ -633,6 +659,7 @@ pub fn process_tun_message_to(
                     // tell the kernel the smaller MTU towards this peer,
                     // which makes TCP send smaller segments
                     stats.too_big += 1;
+                    restore(packet);
                     let answer = icmp::too_big(packet, cap);
                     push_to_tun(side, pool, &answer);
                     return None;

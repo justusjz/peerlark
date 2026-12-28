@@ -205,21 +205,22 @@ fn load_networks(config: &Config) -> io::Result<Vec<NetworkSettings>> {
     if let Some(e) = networks_error(named) {
         return Err(invalid(e));
     }
-    // gateways only work in the first network yet
-    let elsewhere = |addr: IpAddr| {
-        let mut further = networks.iter().skip(1);
-        further.any(|n| {
+    // a route's packets have our address in its gateways' network
+    let network_of = |addr: IpAddr| {
+        networks.iter().position(|n| {
             let scope = n.identity.anchors.networks();
             scope.is_some_and(|s| s.iter().any(|p| p.contains(addr)))
         })
     };
-    let mut gateways = config.routes.iter().flat_map(|r| &r.via);
-    if let Some(via) = gateways.find(|via| elsewhere(via.to_canonical())) {
-        return Err(invalid(format!(
-            "[[routes]]: the gateway {} is in one of the [[networks]], but only nodes of the \
-             first network can be gateways yet",
-            via.to_canonical()
-        )));
+    for route in config.routes.iter().filter(|_| networks.len() > 1) {
+        let mut gateways = route.via.iter().map(|via| network_of(via.to_canonical()));
+        let first = gateways.next().flatten();
+        if gateways.any(|other| other != first) {
+            return Err(invalid(format!(
+                "[[routes]]: the gateways of {} are in different networks",
+                route.prefix
+            )));
+        }
     }
     Ok(networks)
 }

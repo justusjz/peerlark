@@ -152,7 +152,7 @@ impl Wanted {
     pub(super) fn with(config: &Config, addresses: Vec<Prefix>) -> Wanted {
         Wanted {
             mtu: config.mtu,
-            routes: config.device_routes(&addresses),
+            routes: config.device_routes(),
             addresses,
         }
     }
@@ -255,8 +255,8 @@ fn change_device(current: &mut Wanted, wanted: Wanted, device: &impl Device) -> 
             current.routes.retain(|&r| r != route);
         }
     }
-    // the same prefix, but it yields now (or no longer), or packets there
-    // come from another address: not every system can have both
+    // the same prefix, but it yields now (or no longer): not every system
+    // can have both
     add(&mut current.routes)?;
     let old: Vec<Prefix> = current.addresses.clone();
     let mut deleted = false;
@@ -271,14 +271,11 @@ fn change_device(current: &mut Wanted, wanted: Wanted, device: &impl Device) -> 
     }
     if deleted {
         // Linux takes others along with an address: those in the same IPv4
-        // network that came later, and the routes from them
+        // network that came later
         for &address in &wanted.addresses {
             device
                 .add_address(address)
                 .map_err(|e| failed("addresses", e))?;
-        }
-        for &route in &wanted.routes {
-            device.add_route(route).map_err(|e| failed("routes", e))?;
         }
     }
     *current = wanted;
@@ -622,7 +619,7 @@ fn reload(path: &Path) -> io::Result<Config> {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, net::IpAddr};
+    use std::cell::RefCell;
 
     use super::*;
 
@@ -643,10 +640,9 @@ mod tests {
             Ok(())
         }
 
-        /// Also those in the same IPv4 network that came later, and the
-        /// routes from any of them.
+        /// Also those in the same IPv4 network that came later.
         fn delete_address(&self, address: Prefix) -> io::Result<()> {
-            let (addresses, routes) = &mut *self.0.borrow_mut();
+            let (addresses, _) = &mut *self.0.borrow_mut();
             let Some(at) = addresses.iter().position(|&a| a == address) else {
                 return Ok(());
             };
@@ -655,17 +651,11 @@ mod tests {
                 *a == address || a.addr().is_ipv4() && a.network() == address.network()
             };
             addresses.extend(after.into_iter().filter(|a| !same(a)));
-            routes.retain(|r| {
-                r.source
-                    .is_none_or(|s| addresses.iter().any(|a| a.addr() == s))
-            });
             Ok(())
         }
 
         fn add_route(&self, route: Route) -> io::Result<()> {
-            let (addresses, routes) = &mut *self.0.borrow_mut();
-            let ours = |s: IpAddr| addresses.iter().any(|a| a.addr() == s);
-            assert!(route.source.is_none_or(ours), "{route:?}");
+            let (_, routes) = &mut *self.0.borrow_mut();
             if !routes.iter().any(|r| r.prefix == route.prefix) {
                 routes.push(route);
             }
@@ -678,16 +668,15 @@ mod tests {
         }
     }
 
-    fn wanted(addresses: &[&str], routes: &[(&str, Option<&str>)]) -> Wanted {
+    fn wanted(addresses: &[&str], routes: &[(&str, bool)]) -> Wanted {
         Wanted {
             mtu: 1280,
             addresses: addresses.iter().map(|a| a.parse().unwrap()).collect(),
             routes: routes
                 .iter()
-                .map(|(prefix, source)| Route {
+                .map(|&(prefix, yields)| Route {
                     prefix: prefix.parse().unwrap(),
-                    yields: false,
-                    source: source.map(|s| s.parse().unwrap()),
+                    yields,
                 })
                 .collect(),
         }
@@ -698,22 +687,19 @@ mod tests {
         let device = Linux::default();
         let mut current = wanted(&[], &[]);
         for next in [
-            wanted(&["fd0a::2/64", "10.1.0.2/24"], &[("192.168.1.0/24", None)]),
-            // another network, whose routes say where packets come from
+            wanted(&["fd0a::2/64", "10.1.0.2/24"], &[("192.168.1.0/24", false)]),
+            // another network, and the route yields now
             wanted(
                 &["fd0a::2/64", "10.1.0.2/24", "10.2.0.2/24"],
-                &[("192.168.1.0/24", Some("10.1.0.2"))],
+                &[("192.168.1.0/24", true)],
             ),
             // another address in the same IPv4 network
             wanted(
                 &["fd0a::2/64", "10.1.0.3/24", "10.2.0.2/24"],
-                &[
-                    ("192.168.1.0/24", Some("10.1.0.3")),
-                    ("192.168.2.0/24", Some("10.1.0.3")),
-                ],
+                &[("192.168.1.0/24", true), ("192.168.2.0/24", false)],
             ),
             // the first network goes
-            wanted(&["10.2.0.2/24"], &[("192.168.2.0/24", None)]),
+            wanted(&["10.2.0.2/24"], &[("192.168.2.0/24", false)]),
         ] {
             change_device(&mut current, next.clone(), &device).unwrap();
             assert_eq!(current, next);

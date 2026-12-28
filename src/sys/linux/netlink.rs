@@ -135,11 +135,6 @@ fn route_body(if_index: u32, route: Route) -> Vec<u8> {
     if route.yields {
         body.extend(attr(libc::RTA_PRIORITY, &YIELDING_METRIC.to_ne_bytes()));
     }
-    match route.source {
-        Some(IpAddr::V4(a)) => body.extend(attr(libc::RTA_PREFSRC, &a.octets())),
-        Some(IpAddr::V6(a)) => body.extend(attr(libc::RTA_PREFSRC, &a.octets())),
-        None => {}
-    }
     body
 }
 
@@ -489,7 +484,6 @@ mod tests {
         let mut route = Route {
             prefix: "192.168.100.0/24".parse().unwrap(),
             yields: false,
-            source: None,
         };
         let m = new_route_request(7, route, 3);
         // header, rtmsg, RTA_DST (4 + 4), RTA_OIF (4 + 4)
@@ -519,18 +513,10 @@ mod tests {
         assert_eq!(y.len(), m.len() + 8);
         assert_eq!(u16::from_ne_bytes([y[46], y[47]]), libc::RTA_PRIORITY);
         assert_eq!(u32::from_ne_bytes(y[48..52].try_into().unwrap()), 4096);
-        // one with a source: also RTA_PREFSRC (4 + 4)
-        route.yields = false;
-        route.source = Some("10.0.0.1".parse().unwrap());
-        let s = new_route_request(7, route, 3);
-        assert_eq!(s[16..m.len()], m[16..]);
-        assert_eq!(u16::from_ne_bytes([s[46], s[47]]), libc::RTA_PREFSRC);
-        assert_eq!(&s[48..], &[10, 0, 0, 1]);
         // IPv6: a 16-byte destination
         let route = Route {
             prefix: "2001:db8::/32".parse().unwrap(),
             yields: false,
-            source: None,
         };
         let m = new_route_request(7, route, 3);
         assert_eq!(m.len(), 16 + 12 + 20 + 8);
@@ -542,7 +528,6 @@ mod tests {
         let route = Route {
             prefix: "192.168.100.0/24".parse().unwrap(),
             yields: true,
-            source: None,
         };
         let add = new_route_request(7, route, 3);
         let delete = delete_route_request(7, route, 3);

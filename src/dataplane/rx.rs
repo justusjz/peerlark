@@ -661,6 +661,11 @@ fn deliver_checked(
             return;
         }
     }
+    // through a gateway, to an address of ours in its network that isn't the
+    // application's
+    if multicast.is_none() {
+        ctx.conntrack.translations.back(packet, ctx.tick);
+    }
     // replies to Weft's own resolver (never multicast)
     if let Some(tap) = ctx.zone_tap
         && let Some(taken) = tap.take(packet, &peer.own)

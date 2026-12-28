@@ -98,12 +98,14 @@ pub struct ZoneNetwork<'a> {
 }
 
 impl Zones {
-    /// The zones of `networks`, the first one first, whose nodes `routes`
-    /// lead to. A zone several networks have is the first one's among
-    /// them. A network can't send the names' queries into another one: its
-    /// zones whose servers are there are left out. An error if a server is
-    /// our own address, or we have no address of its family to ask it from.
-    pub fn new(networks: &[ZoneNetwork], routes: &[Prefix]) -> Result<Zones, String> {
+    /// The zones of `networks`, the first one first, with our `routes` and
+    /// a gateway of each. A zone several networks have is the first one's
+    /// among them. A network can't send the names' queries into another
+    /// one: its zones whose servers are there, or behind a gateway there,
+    /// are left out (but for a default route, which all else goes through,
+    /// too). An error if a server is our own address, or we have no address
+    /// of its family to ask it from.
+    pub fn new(networks: &[ZoneNetwork], routes: &[(Prefix, IpAddr)]) -> Result<Zones, String> {
         let mut zones = Zones {
             addresses: networks.iter().map(|n| n.addresses.to_vec()).collect(),
             ..Zones::default()
@@ -111,18 +113,32 @@ impl Zones {
         let several = networks.len() > 1;
         let name = |i: usize| networks[i].name.unwrap_or("at the top").to_string();
         let contains = |i: usize, server| networks[i].addresses.iter().any(|a| a.contains(server));
+        let gateway = |server| {
+            let routes = routes.iter().filter(|(r, _)| r.contains(server));
+            let (route, via) = routes.max_by_key(|(r, _)| r.len())?;
+            (route.len() > 0).then_some(*via)
+        };
+        let prefixes: Vec<Prefix> = routes.iter().map(|&(r, _)| r).collect();
+        let ours: Vec<Prefix> = networks.iter().flat_map(|n| n.addresses).copied().collect();
         let mut taken: HashMap<&String, usize> = HashMap::new();
         for (i, network) in networks.iter().enumerate() {
             for forward in network.forwards {
                 let elsewhere = forward.servers.iter().find_map(|&server| {
-                    let other = (0..networks.len()).find(|&j| j != i && contains(j, server))?;
-                    Some((server, other))
+                    if contains(i, server) {
+                        return None;
+                    }
+                    let find = |addr| (0..networks.len()).find(|&j| contains(j, addr));
+                    if let Some(other) = find(server) {
+                        return Some((format!("{server} is"), other));
+                    }
+                    let other = find(gateway(server)?).filter(|&other| other != i)?;
+                    Some((format!("{server} is behind a gateway"), other))
                 });
                 let mut used = Vec::new();
                 for zone in &forward.zones {
-                    let reason = match (elsewhere, taken.get(zone)) {
+                    let reason = match (&elsewhere, taken.get(zone)) {
                         (Some((server, other)), _) => {
-                            format!("its server {server} is in the network {}", name(other))
+                            format!("its server {server} in the network {}", name(*other))
                         }
                         (None, Some(&other)) => format!("the network {} has it", name(other)),
                         (None, None) => {
@@ -141,8 +157,7 @@ impl Zones {
                     continue;
                 }
                 for &server in &forward.servers {
-                    let first = networks[0].addresses;
-                    if in_overlay(server, network.addresses, first, routes)?
+                    if in_overlay(server, network.addresses, &ours, &prefixes)?
                         && !zones.overlay_servers.contains(&server)
                     {
                         zones.overlay_servers.push(server);
@@ -183,13 +198,13 @@ pub fn check_servers(
 }
 
 /// Whether a zone's `server` is asked through the overlay: it's in a
-/// network of `addresses`, ours in the zone's, or in one of `routes`, whose
-/// gateways we reach from our addresses in the `first` network. An error if
-/// it's our own address, or there's none of its family to ask it from.
+/// network of `addresses`, ours in the zone's, or in one of `routes`. An
+/// error if it's our own address, or there's none of its family among
+/// `all` of ours to ask it from.
 fn in_overlay(
     server: IpAddr,
     addresses: &[Prefix],
-    first: &[Prefix],
+    all: &[Prefix],
     routes: &[Prefix],
 ) -> Result<bool, String> {
     if addresses.iter().any(|a| a.addr() == server) {
@@ -203,8 +218,8 @@ fn in_overlay(
     let Some(route) = routes.iter().find(|r| r.contains(server)) else {
         return Ok(false);
     };
-    let mut first = first.iter().map(|a| a.addr());
-    if !first.any(|a| a.is_ipv6() == server.is_ipv6()) {
+    let mut all = all.iter().map(|a| a.addr());
+    if !all.any(|a| a.is_ipv6() == server.is_ipv6()) {
         return Err(format!(
             "[[dns.forward]] server {server} is in {route}, which goes to the overlay, but we \
              have no address of its family to ask it from"
@@ -1739,7 +1754,9 @@ mod tests {
                 forwards,
                 addresses: ours,
             };
-            Zones::new(&[network], routes)
+            let via: IpAddr = "fd42::1".parse().unwrap();
+            let routes: Vec<_> = routes.iter().map(|&r| (r, via)).collect();
+            Zones::new(&[network], &routes)
         };
         let used = zones(&ours, &forwards, &routes).unwrap();
         let expected: Vec<IpAddr> = vec!["fd42::53".parse().unwrap(), "10.0.0.53".parse().unwrap()];
@@ -1764,8 +1781,9 @@ mod tests {
             prefixes(&["fd0a::2/64"]),
             prefixes(&["fd0b::2/64", "10.2.0.2/16"]),
         );
-        let routes = prefixes(&["192.168.0.0/16"]);
-        let zones = |first: &[Forward], second: &[Forward]| {
+        let routes = [("192.168.0.0/16", "fd0a::1"), ("0.0.0.0/0", "fd0a::1")]
+            .map(|(r, via)| (r.parse().unwrap(), via.parse().unwrap()));
+        let zones_with = |first: &[Forward], second: &[Forward], routes: &[_]| {
             let network = |name, forwards, addresses| ZoneNetwork {
                 name: Some(name),
                 forwards,
@@ -1775,8 +1793,9 @@ mod tests {
                 network("home", first, &home),
                 network("work", second, &work),
             ];
-            Zones::new(&networks, &routes)
+            Zones::new(&networks, routes)
         };
+        let zones = |first: &[Forward], second: &[Forward]| zones_with(first, second, &routes[..1]);
         let first = [forward(&["internal", "lan"], &["fd0a::53"], true)];
         let second = [
             forward(&["internal", "corp"], &["fd0b::53", "192.0.2.53"], false),
@@ -1821,10 +1840,20 @@ mod tests {
             let expected = format!("internal of home: its server {server} is in the network work");
             assert_eq!(left_out(&swapped), [expected]);
         }
-        // behind a gateway, which is in the first network: there's no IPv4
-        // address of ours to ask from
+        // behind a gateway in the other network, too, but not where all else
+        // goes
         let behind = [forward(&["corp"], &["192.168.1.53"], true)];
-        assert!(zones(&[], &behind).is_err());
+        let left = zones(&[], &behind).unwrap();
+        let expected =
+            "corp of work: its server 192.168.1.53 is behind a gateway in the network home";
+        assert_eq!(left_out(&left), [expected]);
+        let public = [forward(&["corp"], &["192.0.2.53"], true)];
+        let used = zones_with(&[], &public, &routes).unwrap();
+        assert_eq!(used.overlay_servers.len(), 1);
+        assert!(used.left_out.is_empty());
+        // our own
+        let used = zones(&behind, &[]).unwrap();
+        assert_eq!(used.overlay_servers.len(), 1);
     }
 
     #[test]

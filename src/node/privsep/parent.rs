@@ -117,7 +117,7 @@ pub fn run(config_path: &Path) -> io::Result<()> {
     // checks that the certificate, key and CAs fit, before anything is
     // created; the device gets the certificate's addresses
     let addresses = all_addresses(&load_networks(&config)?);
-    let routes = config.device_routes(&addresses);
+    let routes = config.device_routes();
     let tun = sys::tun::create(
         config.tun_name.as_deref(),
         &addresses,

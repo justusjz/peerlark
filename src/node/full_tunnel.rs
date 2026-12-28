@@ -195,7 +195,7 @@ mod tests {
             }
             let config = Config::parse(&text).unwrap();
             // the others go to the TUN device itself
-            let others = config.device_routes(&[]).len();
+            let others = config.device_routes().len();
             let families = FullTunnel::wanted(&config);
             assert_eq!(others + families.len(), routes.len());
             families

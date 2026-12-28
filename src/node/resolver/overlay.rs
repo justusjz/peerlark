@@ -157,13 +157,18 @@ impl Clients {
         }
     }
 
-    /// The one that asks `server`: its network's, or the first network's,
-    /// whose gateways lead to everything else.
+    /// The one that asks `server`: its network's. Behind a gateway, any does
+    /// where we have an address of its family: the packets get the right
+    /// one on their way (see `dataplane::translate`).
     fn of(&mut self, server: IpAddr) -> Option<&mut Client> {
         let mut networks = self.clients.iter();
         let i = networks.position(|(addresses, _)| addresses.iter().any(|a| a.contains(server)));
-        let i = i.unwrap_or(0);
-        self.clients.get_mut(i).map(|(_, client)| client)
+        let mut clients = self.clients.iter();
+        let i = i.or_else(|| {
+            let same = |a: &Prefix| a.addr().is_ipv6() == server.is_ipv6();
+            clients.position(|(addresses, _)| addresses.iter().any(same))
+        })?;
+        Some(&mut self.clients[i].1)
     }
 
     /// Take a packet from the receive path; `false` if it's dropped: too

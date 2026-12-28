@@ -1322,12 +1322,6 @@ impl Config {
         secrets: bool,
         mut read: impl FnMut(&Path) -> io::Result<Zeroizing<String>>,
     ) -> io::Result<()> {
-        // its packets need our address in the first network, which the
-        // system wouldn't know
-        if !self.networks.is_empty() && self.no_default_route.is_none() {
-            let reason = "not yet possible for a node in several networks ([[networks]])";
-            self.no_default_route = Some(reason.into());
-        }
         // the network's are left out instead (see `add_bundle_routes`)
         if let Some(reason) = &self.no_default_route
             && let Some(route) = self.routes.iter().find(|r| r.prefix.len() == 0)
@@ -1711,23 +1705,15 @@ impl Config {
     }
 
     /// The routes to the TUN device, but default routes, which take more
-    /// than that (see `node::full_tunnel`). With several networks, the
-    /// system has to be told which of our addresses (`ours`, the first
-    /// network's first) their packets come from: the gateways are in the
-    /// first network, and take no others.
-    pub fn device_routes(&self, ours: &[Prefix]) -> Vec<crate::sys::tun::Route> {
-        let source = |prefix: Prefix| {
-            let mut ours = ours.iter().map(Prefix::addr);
-            ours.find(|a| a.is_ipv4() == prefix.addr().is_ipv4())
-                .filter(|_| !self.networks.is_empty())
-        };
+    /// than that (see `node::full_tunnel`). Which of our addresses packets
+    /// there come from is the system's choice (see `dataplane::translate`).
+    pub fn device_routes(&self) -> Vec<crate::sys::tun::Route> {
         self.routes
             .iter()
             .filter(|r| r.prefix.len() > 0)
             .map(|r| crate::sys::tun::Route {
                 prefix: r.prefix,
                 yields: r.yields,
-                source: source(r.prefix),
             })
             .collect()
     }
@@ -2154,28 +2140,6 @@ local_cidrs = ["192.168.7.0/24"]
             let e = zones(&format!("[networks.dns]\n{setting}\n"), "").unwrap_err();
             assert!(e.contains("only [[networks.dns.forward]]"), "{e}");
         }
-    }
-
-    #[test]
-    fn default_routes_need_a_single_network() {
-        let route = "[[routes]]\nprefix = \"::/0\"\nvia = \"fd0a::1\"\n";
-        let mut config = Config::parse(&format!("{TWO_NETWORKS}{route}")).unwrap();
-        let e = config.read_files(|_| Ok(Zeroizing::default())).unwrap_err();
-        assert!(e.to_string().contains("several networks"), "{e}");
-    }
-
-    #[test]
-    fn routes_have_a_source_with_several_networks() {
-        let route = "[[routes]]\nprefix = \"192.168.1.0/24\"\nvia = \"fd0a::1\"\n";
-        let ours: Vec<Prefix> = ["fd0a::2/64", "10.1.0.2/24", "10.2.0.2/24"]
-            .map(|a| a.parse().unwrap())
-            .into();
-        let mut config = Config::parse(&format!("{TWO_NETWORKS}{route}")).unwrap();
-        let source = |config: &Config| config.device_routes(&ours)[0].source;
-        assert_eq!(source(&config), Some("10.1.0.2".parse().unwrap()));
-        // with one, the system finds it itself
-        config.networks.clear();
-        assert_eq!(source(&config), None);
     }
 
     const EXAMPLE: &str = r#"
@@ -2867,7 +2831,7 @@ ca = ["ca.crt"]
                 cut_off,
             ]
         );
-        assert!(config.device_routes(&[]).iter().all(|r| r.yields));
+        assert!(config.device_routes().iter().all(|r| r.yields));
         // decided here: used, and before others
         decisions.decide_route("0.0.0.0/0".parse().unwrap(), true);
         decisions.decide_route("203.0.113.0/24".parse().unwrap(), true);
@@ -2875,7 +2839,7 @@ ca = ["ca.crt"]
         config.add_bundle_routes(&routes, &decisions, &server);
         assert_eq!(config.offered_routes[2].state, RouteState::Accepted);
         assert_eq!(config.offered_routes[4].state, RouteState::Accepted);
-        let route = &config.device_routes(&[])[1];
+        let route = &config.device_routes()[1];
         assert_eq!(
             (route.prefix.to_string().as_str(), route.yields),
             ("203.0.113.0/24", false)

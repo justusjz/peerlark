@@ -159,7 +159,10 @@ fn resolver_zones(config: &Config, per_network: &[Vec<Prefix>]) -> io::Result<re
             addresses,
         })
         .collect();
-    let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
+    let routes = config.routes.iter();
+    let routes: Vec<_> = routes
+        .map(|r| (r.prefix, r.via[0].to_canonical()))
+        .collect();
     resolver::Zones::new(&networks, &routes).map_err(invalid)
 }
 
@@ -322,7 +325,7 @@ impl Prepared {
             Tun::Create => crate::dataplane::tun::create_device(
                 config.tun_name.as_deref(),
                 &addresses,
-                &config.device_routes(&addresses),
+                &config.device_routes(),
                 config.mtu,
                 config.tun_queues,
             )?,
@@ -1516,11 +1519,12 @@ mod tests {
             e.contains("network work") && e.contains("larger than"),
             "{e}"
         );
-        // gateways: only in the first one yet
-        let route = |via| format!("[[routes]]\nprefix = \"192.168.1.0/24\"\nvia = \"{via}\"\n");
-        inspect(&two_networks("fd0b::/64", &route("fd0a::1"))).unwrap();
-        let e = error("fd0b::/64", &route("fd0b::1"));
-        assert!(e.contains("the gateway fd0b::1"), "{e}");
+        // gateways can be in any of them, but a route's in one only
+        let route = |via| format!("[[routes]]\nprefix = \"192.168.1.0/24\"\nvia = {via}\n");
+        inspect(&two_networks("fd0b::/64", &route("\"fd0a::1\""))).unwrap();
+        inspect(&two_networks("fd0b::/64", &route("\"fd0b::1\""))).unwrap();
+        let e = error("fd0b::/64", &route("[\"fd0a::1\", \"fd0b::1\"]"));
+        assert!(e.contains("in different networks"), "{e}");
     }
 
     #[test]

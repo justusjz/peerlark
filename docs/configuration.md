@@ -651,7 +651,8 @@ servers = ["fd0b::1"]
 ```
 
 - Servers in the overlay are asked from the node's address in their network. A zone with a server in
-  another of the node's networks is left out: a network has no say in what goes to the others.
+  another of the node's networks, or behind a gateway there, is left out: a network has no say in
+  what goes to the others.
 - If several networks have the same zone, only one can answer for it: the first one of them in the
   configuration. The zone of the others is left out; `peerlark status dns` lists it, with the reason,
   and the log has a warning. To swap them, remove the zone from the one that has it, and reload.
@@ -661,14 +662,17 @@ servers = ["fd0b::1"]
   and `peerlark reject <zone>` gives it back.
 - The limits on entries and zones are for all networks together.
 
+`[[routes]]` are at the top, too, for all networks: the gateways in `via` can be in any of them, but
+those of one route must be in the same one. The gateway's network only takes packets from the node's
+address there, while the system may choose another one for an application. Peerlark then puts the
+right address in, and the application's into the replies: the gateway, and what's behind it, never
+see the node's addresses in other networks. (Two applications that use the same local port for the
+same server, each from another of the node's addresses, get in each other's way.)
+
 Some things only work in the first network for now:
 
 - `enrollment`: the further networks have certificates from files.
 - `[dns.serve]`: a lighthouse in several networks only answers for the first one's nodes.
-- Gateways: the nodes in `via` of `[[routes]]` must be in the first network, and a default route isn't
-  possible with several networks. On Linux, the routes tell the system to send from the node's address
-  in the first network. Other systems choose the address themselves: if they pick another network's,
-  the packets are dropped (counted as `bad_source`, see `peerlark status counters`).
 
 ### Finding Peers
 
@@ -924,10 +928,9 @@ outside its zone with only the CNAME, so applications can't resolve that name (e
 Servers can be in the overlay, or anywhere else. A server goes through the overlay like an
 application's packets would: if it's in one of the overlay's networks or the profile's routes
 (a default route included), Peerlark asks it from its own overlay address of the server's family
-(the first one in the certificate; with several networks, the one of the server's network), through the tunnels, with the firewall rules applying as
+(the first one in the certificate; with several networks, the one of the server's or its gateway's network), through the tunnels, with the firewall rules applying as
 for any other packet; a server there without an address of ours of its family is an error. For
-this, Peerlark reserves ports on that address (one for UDP, 64 for TCP, 16 in each of the
-`[[networks]]`, which limits queries over TCP to as many at once, each port free again 10 seconds after its connection), so that no
+this, Peerlark reserves ports on its addresses (one for UDP, 64 for TCP, which limits queries over TCP to as many at once, each port free again 10 seconds after its connection), so that no
 application gets them, and takes the replies to them out of the tunnels. Replies split into
 IPv4 fragments aren't taken: their servers seem silent. Other servers are asked from Peerlark's
 own sockets, which use the underlying network, also with a full tunnel (see "Full Tunnel"; on

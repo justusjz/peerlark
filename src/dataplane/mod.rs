@@ -18,6 +18,7 @@ pub mod segment;
 #[allow(dead_code)]
 pub mod stream;
 pub mod table;
+pub mod translate;
 pub mod tun;
 pub mod tunnel;
 pub mod tx;
