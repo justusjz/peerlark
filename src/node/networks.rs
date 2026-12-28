@@ -283,12 +283,12 @@ pub fn together_text(
         if let Some(Value::Table(dns)) = table.get_mut("dns") {
             resolver |= dns.remove("resolver") == Some(Value::Boolean(true));
         }
-        let forwards_only = |dns: &Value| {
+        let networks_own = |dns: &Value| {
             let table = dns.as_table();
-            table.is_some_and(|dns| dns.keys().all(|key| key == "forward"))
+            table.is_some_and(|dns| dns.keys().all(|key| key == "forward" || key == "serve"))
         };
         let other = table.iter().find(|(key, value)| match key.as_str() {
-            "dns" => !forwards_only(value),
+            "dns" => !networks_own(value),
             key => !NETWORK_SETTINGS.contains(&key),
         });
         if let Some((key, _)) = other {

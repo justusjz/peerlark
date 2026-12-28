@@ -3,7 +3,9 @@
 # in this shell's network namespace, and nodes A and B in child namespaces.
 # A asks L for the hostnames in the certificates, over UDP and TCP, IPv4 and
 # IPv6; a shared name loses B once B stops, and the zone changes with a
-# reload. Needs no root, only user namespaces:
+# reload. Then L joins a second network by a reload, with the same zone, and a
+# node C of that has the name of A's: each gets its own network's.
+# Needs no root, only user namespaces:
 #
 #   cargo build --release
 #   unshare -Urn scripts/e2e/hostnames.sh target/release/peerlark
@@ -12,7 +14,9 @@ BIN=$(realpath "$1")
 HERE=$(dirname "$(realpath "$0")")
 WORK=$(mktemp -d)
 cd "$WORK"
-"$BIN" ca --unencrypted --name "e2e CA" >/dev/null
+"$BIN" ca --unencrypted --name "e2e CA" --networks fd00::/64,10.42.0.0/24 >/dev/null
+"$BIN" ca --unencrypted --name "work CA" --networks fd01::/64,10.43.0.0/24 \
+  --out work-ca >/dev/null
 node() { # name, number, hostnames
   "$BIN" keygen --out "$1" >/dev/null
   "$BIN" sign --ca-key ca.key --valid-for 1d --public-key "$1.pub" --name "$1" \
@@ -54,9 +58,11 @@ APID=$!
 unshare -n sleep 1000 &
 BPID=$!
 # also when something fails: the namespaces' processes hold our output open
-trap 'kill $APID $BPID $L $A $B 2>/dev/null || true' EXIT
+trap 'kill $APID $BPID $L $A $B $C 2>/dev/null || true' EXIT
 sleep 0.2
 ns() { pid=$1; shift; nsenter -t "$pid" -n -- "$@"; }
+# for `&`: `$!` is the program then, not a shell around it
+exec_ns() { pid=$1; shift; exec nsenter -t "$pid" -n -- "$@"; }
 ip link set lo up
 i=1
 for pid in $APID $BPID; do
@@ -70,9 +76,9 @@ for pid in $APID $BPID; do
 done
 "$BIN" run --config l.toml 2>l.log &
 L=$!
-ns $APID "$BIN" run --config a.toml 2>a.log &
+exec_ns $APID "$BIN" run --config a.toml 2>a.log &
 A=$!
-ns $BPID "$BIN" run --config b.toml 2>b.log &
+exec_ns $BPID "$BIN" run --config b.toml 2>b.log &
 B=$!
 
 fail() { echo "FAIL: $*"; tail -n 20 ./*.log; exit 1; }
@@ -106,4 +112,42 @@ sed -i 's/^zone = .*/zone = "home.arpa"/' l.toml
 kill -HUP $L
 expect "10.42.0.2" 10.42.0.1 web.home.arpa
 expect "REFUSED" 10.42.0.1 web.internal
+
+echo "== a second network, with the same zone and name"
+for n in lw c; do "$BIN" keygen --out $n >/dev/null; done
+work() { # name, number, hostnames
+  "$BIN" sign --ca-key work-ca.key --valid-for 1d --public-key "$1.pub" --name "$1" \
+    --addresses "fd01::$2/64,10.43.0.$2/24" --hostnames "$3" >/dev/null
+}
+work lw 1 dns
+work c 2 c,web
+sed "s/\/a\./\/c./; s/\/ca\.crt/\/work-ca.crt/; s/fd00::1/fd01::1/; s/10\.9\.1\.1/10.9.2.1/" a.toml > c.toml
+cat >> l.toml <<CONF
+
+[[networks]]
+name = "work"
+certificate = "$WORK/lw.crt"
+key = "$WORK/lw.key"
+ca = ["$WORK/work-ca.crt"]
+am_lighthouse = true
+
+[networks.dns.serve]
+zone = "home.arpa"
+CONF
+kill -HUP $L
+exec_ns $BPID "$BIN" run --config c.toml 2>c.log &
+C=$!
+ask() { ns $BPID python3 -I "$HERE/dnsq.py" "$@" || true; }
+for how in "10.43.0.1" "--tcp 10.43.0.1"; do
+  # shellcheck disable=SC2086
+  expect "10.43.0.2" $how web.home.arpa
+done
+expect "fd01::2" --aaaa fd01::1 web.home.arpa
+expect "REFUSED" 10.43.0.1 a.home.arpa
+ask() { ns $APID python3 -I "$HERE/dnsq.py" "$@" || true; }
+expect "10.42.0.2" 10.42.0.1 web.home.arpa
+expect "10.42.0.2" --tcp 10.42.0.1 web.home.arpa
+expect "REFUSED" 10.42.0.1 c.home.arpa
+[ "$(ask 10.43.0.1 web.home.arpa)" = "10.43.0.2" ] && fail "A gets the other network's names"
+kill -0 $L || fail "the lighthouse stopped"
 echo PASS

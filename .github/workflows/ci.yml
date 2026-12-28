@@ -116,6 +116,7 @@ jobs:
       - run: .github/scripts/annotate-failure.sh sudo scripts/e2e/service.sh target/release/peerlark
       # a node enrolled in two networks, which joins and leaves them
       - run: .github/scripts/annotate-failure.sh unshare -Urn scripts/e2e/networks.sh target/release/peerlark
+      - run: .github/scripts/annotate-failure.sh unshare -Urn scripts/e2e/hostnames.sh target/release/peerlark
       - run: .github/scripts/install-tools.sh nfpm
       - run: .github/scripts/package-linux.sh 0.0.0-ci target/release/peerlark amd64
       - run: |

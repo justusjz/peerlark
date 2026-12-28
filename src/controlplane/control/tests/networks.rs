@@ -252,11 +252,28 @@ fn a_lighthouse_of_both_introduces_nobody_across() {
             s.hosts = vec![(both, vec!["10.0.0.3:4242"])];
             s.lighthouse.lighthouses = vec![both.parse().unwrap()];
             s.relay.relays = vec![both.parse().unwrap()];
+            s.hostnames = vec!["web"];
         }
         _ => {}
     });
+    let published = hostnames::Published::default();
+    let control = &mut sim.nodes[BOTH].control;
+    control.publish_hostnames(published.clone());
     sim.advance(Duration::from_secs(6));
     let peers = [IN_A, IN_B].map(|i| sim.nodes[i].overlay);
+    // both nodes have the name `web`: each network has its own
+    let web = |n: usize| {
+        let names = published.load();
+        let names = &names[n];
+        assert_eq!(
+            names.own,
+            [["fd0a::2", "fd0b::2"][n].parse::<IpAddr>().unwrap()]
+        );
+        names.nodes.get("web").cloned()
+    };
+    for (n, peer) in peers.into_iter().enumerate() {
+        assert_eq!(web(n), Some(vec![IpAddr::from(peer)]));
+    }
     let control = &sim.nodes[BOTH].control;
     for peer in peers {
         assert!(control.records.contains_key(&peer));
@@ -287,6 +304,9 @@ fn a_lighthouse_of_both_introduces_nobody_across() {
         s.further[0].lighthouse.am_lighthouse = false;
         s.further[0].relay.am_relay = false;
     });
+    // and answers no queries there anymore
+    assert_eq!(published.load().len(), 1);
+    assert_eq!(web(0), Some(vec![IpAddr::from(peers[0])]));
     let control = &sim.nodes[BOTH].control;
     assert!(control.records.contains_key(&peers[0]));
     assert!(control.registrations.contains_key(&peers[0]));

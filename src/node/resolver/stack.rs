@@ -79,6 +79,8 @@ pub enum From {
 pub struct Incoming {
     pub msg: Vec<u8>,
     pub from: From,
+    /// The address it was sent to.
+    pub to: Option<IpAddr>,
 }
 
 /// A TCP connection (or a socket listening for one).
@@ -221,6 +223,7 @@ impl Stack {
             queries.push(Incoming {
                 msg: msg.to_vec(),
                 from: From::Udp(meta),
+                to: meta.local_address.map(IpAddr::from),
             });
         }
         self.tcp_queries(now, &mut queries);
@@ -307,6 +310,7 @@ impl Stack {
                     queries.push(Incoming {
                         msg,
                         from: From::Tcp(c.id),
+                        to: socket.local_endpoint().map(|e| e.addr.into()),
                     });
                     continue;
                 }

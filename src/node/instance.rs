@@ -569,7 +569,7 @@ impl Prepared {
         // and with zones' servers in the overlay, the resolver
         let overlay = overlay_ports.is_some();
         // and so is a lighthouse's DNS server
-        let serve = config.dns.serve.is_some();
+        let serve = config.serves_dns();
         let inputs = config.udp_sockets
             + config.tun_queues
             + usize::from(doorbell.is_some())
@@ -630,9 +630,10 @@ impl Prepared {
             .map(|ports| ZoneTap::new(ports.ports(), zone_tap_tx));
         // peers' DNS queries, from the workers to our server
         let (serve_tx, serve_rx) = bounded(crate::dataplane::resolver::QUEUE);
-        let first = networks[0].identity.certificate.tbs();
-        let first = PrefixSet::new(first.ips().map(Prefix::host));
-        let serve_tap = serve.then(|| ServeTap::new(serve_tx, first));
+        let serving = networks.iter().filter(|n| n.dns_zone.is_some());
+        let serving = serving.flat_map(|n| n.identity.certificate.tbs().ips());
+        let serving = PrefixSet::new(serving.map(Prefix::host));
+        let serve_tap = serve.then(|| ServeTap::new(serve_tx, serving));
         // packets to the networks we serve, from the workers to the
         // gateway proxy
         let (gateway_tx, gateway_rx) =
@@ -1224,10 +1225,7 @@ impl Node {
                     false => config.dns.resolver && self.zones.is_none(),
                 },
             ),
-            (
-                "[dns.serve]",
-                config.dns.serve.is_some() != running.dns.serve.is_some(),
-            ),
+            ("[dns.serve]", config.serves_dns() != running.serves_dns()),
             (
                 "routes",
                 self.fixed_device && config.routes != running.routes,

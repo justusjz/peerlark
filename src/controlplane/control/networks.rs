@@ -30,12 +30,22 @@ pub struct NetworkSettings {
     pub rules: Rules,
     /// The configured segments and what they forward.
     pub segments: Vec<Configured>,
+    /// With `[dns.serve]`: the zone of the hostnames we answer for (see
+    /// `hostnames`).
+    pub dns_zone: Option<String>,
 }
 
 /// The addresses that are `identity`'s network's: those its CAs may sign
 /// for. Nothing if one of the CAs may sign for any address.
 fn scope(identity: &Identity) -> Option<Vec<Prefix>> {
     identity.anchors.networks()
+}
+
+/// Our addresses in the networks where we answer DNS queries.
+fn serving(networks: &[Network]) -> PrefixSet {
+    let serving = networks.iter().filter(|n| n.dns_zone.is_some());
+    let ours = serving.flat_map(|n| n.identity.certificate.tbs().ips());
+    PrefixSet::new(ours.map(Prefix::host))
 }
 
 /// `networks_error` with what a node is in each of its networks.
@@ -126,6 +136,8 @@ pub(super) struct Network {
     pub(super) contact_keys: ContactKeys,
     /// Our segments, and as a lighthouse, everyone's.
     pub(super) segments: SegmentState,
+    /// See `NetworkSettings`.
+    pub(super) dns_zone: Option<String>,
     /// Counts our certificate's changes on reloads. A handshake keeps the
     /// certificate it started with, so one that was running during a
     /// reload brings up a tunnel with the old one, which is rekeyed at once
@@ -151,6 +163,7 @@ impl Network {
             relay,
             rules,
             segments,
+            dns_zone,
         } = settings;
         let network = Network {
             id,
@@ -166,6 +179,7 @@ impl Network {
             claims: Claims::default(),
             contact_keys: ContactKeys::new(now),
             segments: SegmentState::default(),
+            dns_zone,
             certificate_generation: 0,
             // connect to the lighthouses and relays right away
             next_report: now,
@@ -184,8 +198,10 @@ impl Network {
             relay,
             rules,
             segments,
+            dns_zone,
         } = settings;
         self.name = name;
+        self.dns_zone = dns_zone;
         let recertified = identity.certificate.as_bytes() != self.identity.certificate.as_bytes();
         if recertified {
             self.certificate_generation += 1;
@@ -319,9 +335,9 @@ impl Control<'_, '_> {
             let networks = self.networks.iter();
             let ours: Vec<Prefix> = networks.flat_map(|n| ours(&n.identity)).collect();
             self.shared.addressing.set_own(Own::new(&ours));
-            if let Some(tap) = &self.shared.serve_tap {
-                tap.set_own(self.networks[0].own.clone());
-            }
+        }
+        if let Some(tap) = &self.shared.serve_tap {
+            tap.set_own(serving(&self.networks));
         }
         (segments, recertified)
     }

@@ -205,6 +205,7 @@ fn load_networks(config: &Config) -> io::Result<Vec<NetworkSettings>> {
                 },
                 rules: network.rules(),
                 segments: network.segments(),
+                dns_zone: network.dns.serve.as_ref().map(|s| s.zone.clone()),
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -453,7 +454,6 @@ fn settings(config: &Config) -> Settings {
         timers: Timers::with_lifetime(Duration::from_secs(config.tunnel_lifetime)),
         max_ciphertext_len: usize::from(config.mtu) + TAG_LEN,
         routes: config.routes(),
-        dns_zone: config.dns.serve.as_ref().map(|s| s.zone.clone()),
         enrollments: enrollments(config),
     }
 }

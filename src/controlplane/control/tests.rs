@@ -440,7 +440,6 @@ fn make_settings(spec: &NodeSpec) -> Settings {
         timers: spec.timers.clone(),
         max_ciphertext_len: spec.mtu + TAG_LEN,
         routes: spec_routes(spec),
-        dns_zone: spec.lighthouse.am_lighthouse.then(|| "internal".into()),
         enrollments: Vec::new(),
     }
 }
@@ -462,6 +461,7 @@ fn make_network(spec: &NodeSpec, identity: Identity) -> NetworkSettings {
                 open: false,
             })
             .collect(),
+        dns_zone: spec.lighthouse.am_lighthouse.then(|| "internal".into()),
     }
 }
 
@@ -2164,6 +2164,7 @@ fn lighthouse_publishes_the_hostnames_of_who_reports() {
     sim.nodes[0].control.publish_hostnames(published.clone());
     let find = |name: &str| -> Vec<String> {
         let names = published.load();
+        let [names] = &names[..] else { panic!() };
         assert_eq!(names.zone, "internal");
         let nodes = names.nodes.get(name).into_iter().flatten();
         nodes.map(|a| a.to_string()).collect()

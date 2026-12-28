@@ -796,7 +796,7 @@ impl Resolver {
 
     /// A query that came in: to its zone's servers or upstream, or an
     /// answer of our own.
-    fn ask(&mut self, stack: &mut Stack, Incoming { msg, from }: Incoming, now: Instant) {
+    fn ask(&mut self, stack: &mut Stack, Incoming { msg, from, .. }: Incoming, now: Instant) {
         let query = match Query::parse(&msg) {
             Ok(query) => query,
             Err(NotForwarded::Reply(reply)) => {
@@ -1687,6 +1687,7 @@ mod tests {
         let incoming = |msg: &[u8]| Incoming {
             msg: msg.to_vec(),
             from: From::Tcp(1),
+            to: None,
         };
         r.ask(&mut stack, incoming(&q), now);
         let first = r.zone_out.remove(0);

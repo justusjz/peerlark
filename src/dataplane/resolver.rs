@@ -151,8 +151,8 @@ pub struct ServeTap {
     /// Plain IP packets, as they came (checksums possibly partial: they
     /// were authenticated).
     packets: Sender<Vec<u8>>,
-    /// Our addresses in the network whose names it knows: peers of our other
-    /// networks don't get to these.
+    /// Our addresses in the networks whose names it knows: which one a query
+    /// is for tells it the network, whose peers alone get there.
     own: ArcSwap<PrefixSet>,
 }
 
@@ -164,7 +164,7 @@ impl ServeTap {
         }
     }
 
-    /// Control thread only: our addresses in the network from now on.
+    /// Control thread only: those addresses from now on.
     pub fn set_own(&self, own: PrefixSet) {
         self.own.store(own.into());
     }

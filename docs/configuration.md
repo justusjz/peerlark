@@ -625,7 +625,7 @@ The networks have nothing to do with each other:
 An entry has a `name` (required), `enrollment` or `certificate`, `key`, `ca`, `trusted`, `blocked`, `lighthouses`,
 `am_lighthouse`, `report_interval`, `relays`, `am_relay`, `advertise`, `segments`, `psk`,
 `accepted_psks`, `require_psk`, `require_contact_key`, `hosts`, `inbound`, `outbound`, `allow_icmp`,
-`inbound_action`, `outbound_action` and `[[networks.dns.forward]]`, with the same meaning and defaults
+`inbound_action`, `outbound_action`, `[[networks.dns.forward]]` and `[networks.dns.serve]`, with the same meaning and defaults
 as at the top. All other settings are the whole node's.
 
 Changes apply on reload, also adding, removing and reordering networks: the others' tunnels stay up.
@@ -670,8 +670,9 @@ right address in, and the application's into the replies: the gateway, and what'
 see the node's addresses in other networks. (Two applications that use the same local port for the
 same server, each from another of the node's addresses, get in each other's way.)
 
-`[dns.serve]` only works in the first network for now: a lighthouse in several networks only answers
-for the first one's nodes.
+A lighthouse in several networks can answer for the names in each of them (see "Names for Nodes"):
+`[networks.dns.serve]` in the entry of a network where it has `am_lighthouse = true`. Peers get the
+names of their own network only, also where several have the same zone.
 
 #### Several Enrollments
 
@@ -716,7 +717,7 @@ sandbox let the node connect to enrollment servers.
 |-----|---------|---------|
 | `dns_servers` | the `nameserver`s in `/etc/resolv.conf` | DNS servers for host names in `[hosts]`: IP addresses, with port 53 unless given (`"192.0.2.53"`, `"[2001:db8::53]:5353"`). Changes need a restart |
 | `resolver` in `[dns]` | `false` | Run Peerlark's DNS resolver, for the whole system (Android) or the zones; see "DNS Resolver". An enrolled node's accepted zones turn it on. Changes need a restart, except turning it off, and on again, on computers |
-| `zone` in `[dns.serve]` | none | Lighthouses only: answer peers' DNS queries for the nodes' hostnames, which end in this zone (e.g. `"internal"`); see "Names for Nodes". A reload changes the zone; adding or removing `[dns.serve]` needs a restart |
+| `zone` in `[dns.serve]` | none | Lighthouses only: answer peers' DNS queries for the nodes' hostnames, which end in this zone (e.g. `"internal"`); see "Names for Nodes". A reload changes the zone; turning it on or off (in several networks: in the first, or the last, that has it) needs a restart |
 | `[[dns.forward]]` | none | Zones with servers of their own: `zones`, `servers` (IP addresses), `fallback` (default `true`); see "Split DNS". A reload applies changes to the running resolver: queries waiting for a zone's server start over under the new zones |
 | `[hosts]` | none | Fixed underlay addresses of peers, by any of their addresses (see below): IP addresses or host names, each with a port: `"fd00::2" = ["198.51.100.7:4242", "[2001:db8::7]:4242", "weft.example.org:4242"]`. All addresses of a peer are tried at once |
 | `lighthouses` | none | Addresses of the lighthouses. Each needs an entry in `[hosts]` |

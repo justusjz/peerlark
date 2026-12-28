@@ -668,7 +668,7 @@ mod tests {
         assert!(!c.send_udp("10.0.0.53:53".parse().unwrap(), b"query"));
         let (events, queries) = pump(&mut c, &mut s, now);
         assert!(events.is_empty());
-        let [Incoming { msg, from }] = &queries[..] else {
+        let [Incoming { msg, from, .. }] = &queries[..] else {
             panic!("{}", queries.len())
         };
         assert_eq!(msg, b"query");
@@ -692,7 +692,7 @@ mod tests {
         assert!(!c.send_tcp(job(53, b"again", until), std::time::Instant::now()));
         let (events, queries) = pump(&mut c, &mut s, start);
         assert!(events.is_empty());
-        let [Incoming { msg, from }] = &queries[..] else {
+        let [Incoming { msg, from, .. }] = &queries[..] else {
             panic!("{}", queries.len())
         };
         assert_eq!(msg, b"query");

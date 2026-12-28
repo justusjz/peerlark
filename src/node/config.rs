@@ -1101,10 +1101,10 @@ impl Config {
             network.suite = self.suite;
             network.accepted_suites = self.accepted_suites.clone();
             network.aeads = self.aeads.clone();
-            if network.dns.resolver || network.dns.serve.is_some() {
+            if network.dns.resolver {
                 return Err(format!(
-                    "network {name}: only [[networks.dns.forward]] can be in [[networks]]: \
-                     resolver and [dns.serve] are for the top of the configuration"
+                    "network {name}: only [[networks.dns.forward]] and [networks.dns.serve] \
+                     can be in [[networks]]: resolver is for the top of the configuration"
                 ));
             }
             network.dns.resolver = self.dns.resolver;
@@ -1813,8 +1813,6 @@ impl Config {
                 0 => {
                     let mut next = self.networks.remove(0);
                     self.swap_network(&mut next);
-                    // the zone was the first network's
-                    self.dns.serve = None;
                     next
                 }
                 _ => self.networks.remove(at - 1),
@@ -1884,6 +1882,7 @@ impl Config {
             inbound_action,
             outbound_action,
             dns.forward,
+            dns.serve,
         );
     }
 
@@ -2141,6 +2140,7 @@ impl Config {
         let enrolled = |c: &Config| c.enrollments().next().is_some();
         (enrolled(before) || !enrolled(self))
             && (before.runs_resolver() || !self.runs_resolver())
+            && before.serves_dns() == self.serves_dns()
             && (before.uses_websocket() || !self.opens_websockets())
             && (before.has_host_names() || !self.has_host_names())
     }
@@ -2154,6 +2154,11 @@ impl Config {
             && self.enrollment_dirs().next().is_some()
             && self.no_resolver.is_none();
         self.dns.resolver || standby
+    }
+
+    /// Whether the node answers its peers' DNS queries, in any network.
+    pub fn serves_dns(&self) -> bool {
+        self.all_networks().any(|n| n.dns.serve.is_some())
     }
 
     /// Whether we set up the system's DNS ourselves.
@@ -2911,10 +2916,34 @@ local_cidrs = ["192.168.7.0/24"]
         let e = zones(&format!("[[networks.dns.forward]]\n{many}"), &top).unwrap_err();
         assert!(e.contains("in all networks together"), "{e}");
         // the rest of [dns] is the whole node's
-        for setting in ["resolver = true", "serve = { zone = \"internal\" }"] {
-            let e = zones(&format!("[networks.dns]\n{setting}\n"), "").unwrap_err();
-            assert!(e.contains("only [[networks.dns.forward]]"), "{e}");
-        }
+        let e = zones("[networks.dns]\nresolver = true\n", "").unwrap_err();
+        assert!(e.contains("only [[networks.dns.forward]]"), "{e}");
+    }
+
+    /// Each network can have names of its own, if we're a lighthouse there.
+    #[test]
+    fn serving_dns_in_networks() {
+        let serve = "[networks.dns.serve]\nzone = \"internal\"\n";
+        let lighthouse =
+            TWO_NETWORKS.replace("lighthouses = [\"fd0b::1\"]", "am_lighthouse = true");
+        let config = Config::parse(&(lighthouse + serve));
+        let config = config.unwrap();
+        assert!(config.serves_dns() && config.dns.serve.is_none());
+        // the port is open in that network only
+        let opens = |c: &Config| {
+            let rules = c.rules().inbound;
+            rules.iter().any(|r| r.port == Some(53.into()))
+        };
+        assert!(opens(&config.networks[0]) && !opens(&config));
+        // its thread is there from the start, or not at all
+        let without = Config::parse(TWO_NETWORKS).unwrap();
+        assert!(!without.serves_dns());
+        assert!(!config.comes_by_reload(&without) && config.comes_by_reload(&config));
+        let e = Config::parse(&format!("{TWO_NETWORKS}{serve}")).unwrap_err();
+        assert!(
+            e.contains("network work: [dns.serve] is for lighthouses"),
+            "{e}"
+        );
     }
 
     const EXAMPLE: &str = r#"

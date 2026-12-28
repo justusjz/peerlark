@@ -52,7 +52,7 @@ pub fn run(
             let mut order = [0; 4 * MAX_ANSWERS];
             // without randomness, always the same order
             let _ = random.fill(&mut order);
-            match answer(&names.load(), &query.msg, &order) {
+            match answer(&names.load(), query.to, &query.msg, &order) {
                 Some(reply) => {
                     stack.reply(&reply, query.from);
                 }
@@ -95,14 +95,22 @@ pub fn run(
     }
 }
 
-/// The reply to `msg`, if it's a query. `order`: random, to shuffle by.
-fn answer(names: &Hostnames, msg: &[u8], order: &[u8; 4 * MAX_ANSWERS]) -> Option<Vec<u8>> {
+/// The reply to `msg`, if it's a query, with the names of the network where
+/// we have the address `to` that it was sent to: only peers there reach it.
+/// `order`: random, to shuffle by.
+fn answer(
+    networks: &[Hostnames],
+    to: Option<IpAddr>,
+    msg: &[u8],
+    order: &[u8; 4 * MAX_ANSWERS],
+) -> Option<Vec<u8>> {
     let query = match Query::parse(msg) {
         Ok(query) => query,
         Err(NotForwarded::Reply(reply)) => return Some(reply),
         Err(NotForwarded::Drop) => return None,
     };
-    let Some(nodes) = lookup(names, &query) else {
+    let names = to.and_then(|to| networks.iter().find(|n| n.own.contains(&to)));
+    let Some(nodes) = names.and_then(|names| lookup(names, &query)) else {
         return Some(query.error(RCODE_REFUSED));
     };
     // other types: the name exists, but has no such records
@@ -149,6 +157,7 @@ mod tests {
     fn names() -> Hostnames {
         let ips = |list: &[&str]| list.iter().map(|a| a.parse().unwrap()).collect();
         Hostnames {
+            own: ips(&["10.42.0.1", "fd00::1"]),
             zone: "weft.internal".into(),
             nodes: [
                 ("web".into(), ips(&["10.42.0.2", "10.42.0.3", "fd00::2"])),
@@ -160,7 +169,12 @@ mod tests {
 
     /// The reply's code, and its answers' data.
     fn ask(msg: &[u8]) -> (u16, Vec<IpAddr>) {
-        let reply = answer(&names(), msg, &ORDER).unwrap();
+        ask_at("fd00::1", &[names()], msg)
+    }
+
+    /// `ask`, at the address `to` of a node with `networks`.
+    fn ask_at(to: &str, networks: &[Hostnames], msg: &[u8]) -> (u16, Vec<IpAddr>) {
+        let reply = answer(networks, to.parse().ok(), msg, &ORDER).unwrap();
         let header = Header::parse(&reply).unwrap();
         assert!(header.is_reply());
         assert_eq!(reply[..2], msg[..2]);
@@ -223,7 +237,33 @@ mod tests {
         // not a query
         let mut reply = query(1, "web.weft.internal", None);
         reply[2] |= 0x80;
-        assert_eq!(answer(&names(), &reply, &ORDER), None);
+        assert_eq!(
+            answer(&[names()], "fd00::1".parse().ok(), &reply, &ORDER),
+            None
+        );
+    }
+
+    /// The same name and zone in two networks: each gets its own.
+    #[test]
+    fn answers_by_network() {
+        let other: IpAddr = "fd0b::7".parse().unwrap();
+        let work = Hostnames {
+            own: vec!["fd0b::1".parse().unwrap()],
+            zone: "weft.internal".into(),
+            nodes: [("six".into(), vec![other]), ("db".into(), vec![other])].into(),
+        };
+        let both = [names(), work];
+        let six = typed("six.weft.internal", 28);
+        let ours: IpAddr = "fd00::6".parse().unwrap();
+        for to in ["fd00::1", "10.42.0.1"] {
+            assert_eq!(ask_at(to, &both, &six), (0, vec![ours]));
+        }
+        assert_eq!(ask_at("fd0b::1", &both, &six), (0, vec![other]));
+        // a name of the other network's doesn't exist here
+        let db = typed("db.weft.internal", 28);
+        assert_eq!(ask_at("fd0b::1", &both, &db), (0, vec![other]));
+        assert_eq!(ask_at("fd00::1", &both, &db), (5, vec![]));
+        assert_eq!(ask_at("fd0c::1", &both, &six), (5, vec![]));
     }
 
     #[test]

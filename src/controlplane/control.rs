@@ -271,9 +271,6 @@ pub struct Settings {
     pub max_ciphertext_len: usize,
     /// The networks behind other nodes.
     pub routes: Routes,
-    /// With `[dns.serve]`: the zone of the hostnames we answer for, those
-    /// of the first network (see `hostnames`).
-    pub dns_zone: Option<String>,
     /// The networks' enrollments, for `status`: also of networks left out.
     pub enrollments: Vec<EnrollmentStatus>,
 }
@@ -1040,8 +1037,7 @@ pub struct Control<'n, 'a> {
     websocket_stats: Option<Arc<SharedWebSocketStats>>,
     /// The gateways of routes with several.
     gateways: Gateways,
-    /// With `[dns.serve]`: its zone, and where the names go.
-    dns_zone: Option<String>,
+    /// With `[dns.serve]`: where the names go.
     hostnames: Option<hostnames::Published>,
     enrollments: Vec<EnrollmentStatus>,
 }
@@ -1064,7 +1060,6 @@ impl<'n, 'a> Control<'n, 'a> {
             max_ciphertext_len,
             // in `shared.addressing` from the start
             routes: _,
-            dns_zone,
             enrollments,
         } = settings;
         let mut names = Names::new(lookups, hosts.names, now);
@@ -1135,7 +1130,6 @@ impl<'n, 'a> Control<'n, 'a> {
             tun_sinks: Vec::new(),
             websocket_stats: None,
             gateways: Gateways::default(),
-            dns_zone,
             hostnames: None,
             enrollments: Vec::new(),
         };
@@ -1409,7 +1403,6 @@ impl<'n, 'a> Control<'n, 'a> {
             timers,
             max_ciphertext_len,
             routes,
-            dns_zone,
             enrollments,
         } = settings;
         self.set_enrollments(enrollments);
@@ -1441,7 +1434,7 @@ impl<'n, 'a> Control<'n, 'a> {
         self.update_accepted_relays();
         // also with a new certificate, which may list other segments
         self.configure_segments(segments);
-        self.dns_zone = dns_zone;
+        self.update_hostnames();
 
         // handshakes that failed may work now (e.g. with new pins, CAs or
         // PSKs): don't wait for the retry time
