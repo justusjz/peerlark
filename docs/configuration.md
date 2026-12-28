@@ -199,7 +199,9 @@ A tunnel uses the suite of the node that started its handshake, and both peers s
 same tunnel, whichever started it. So a node that only wants to use `efrodo976-p384` (see
 `wire-format.md`, "Algorithms") must also set `accepted_suites = ["efrodo976-p384"]`. Nodes that
 use another suite can then no longer start handshakes with it: there is no negotiation and no
-fallback. In practice, the whole network should switch.
+fallback. In practice, the whole network should switch. Hidden handshakes (see "Hidden
+Handshakes") always use a v3 suite, so such a node should also accept `efrodo976-p384-v3`, or nodes
+that find it through lighthouses can't reach it.
 
 The cipher for data packets is negotiated: the node that starts a handshake offers its `aeads` in
 order, and the other node picks the first one it lists as well. AES-256-GCM is much faster than

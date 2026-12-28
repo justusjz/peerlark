@@ -480,24 +480,6 @@ pub struct Identity {
     pub psk: PskConfig,
 }
 
-impl Identity {
-    /// Whether we accept `suite` as responder; in a hidden handshake, the
-    /// v3 version of an accepted suite counts as accepted, since it has the
-    /// same components (see `Suite::hidden`).
-    pub fn accepts(&self, suite: Suite, hidden: bool) -> bool {
-        match hidden {
-            false => self.accepted_suites.contains(&suite),
-            true => {
-                suite.direct_transcript()
-                    && self
-                        .accepted_suites
-                        .iter()
-                        .any(|a| a.hidden() == Some(suite))
-            }
-        }
-    }
-}
-
 /// The parameters of an established tunnel.
 pub struct Established {
     /// The peer's certificate, already verified.
@@ -914,7 +896,7 @@ fn respond_with(
     }
     let m1: Message1 = decode_deterministic(message_1)?;
     let suite = match Suite::from_id(m1.suite) {
-        Some(suite) if identity.accepts(suite, false) => suite,
+        Some(suite) if identity.accepted_suites.contains(&suite) => suite,
         _ => return Err(HandshakeError::SuiteNotAccepted),
     };
     // the cheap checks come before any expensive work
@@ -1003,7 +985,9 @@ pub fn respond_hidden(
     }
     let m1: HiddenMessage1 = decode_deterministic(&message_1)?;
     let suite = match Suite::from_id(m1.suite) {
-        Some(suite) if identity.accepts(suite, true) => suite,
+        Some(suite) if suite.direct_transcript() && identity.accepted_suites.contains(&suite) => {
+            suite
+        }
         _ => return Err(HandshakeError::SuiteNotAccepted),
     };
     match address(&m1.responder) {
