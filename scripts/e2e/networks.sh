@@ -212,6 +212,10 @@ APP=$(pgrep -n -f '^sleep 1000$')
 PIDS="$PIDS $! $APP"
 in_app() { nsenter -t "$APP" -n -m -- "$@"; }
 in_app sh -c 'mount -t tmpfs none /var/lib; mount -t tmpfs none /run; mkdir -m 755 /run/weft-service'
+# there, programs ask systemd-resolved (the fake one), whatever the host has
+in_app sh -c 'mkdir -p /run/systemd/resolve && cd /run/systemd/resolve &&
+  echo "nameserver 127.0.0.53" >stub-resolv.conf && echo "nameserver 10.9.0.1" >resolv.conf &&
+  mount --bind stub-resolv.conf /etc/resolv.conf'
 service() {
   nsenter -t "$APP" -n -m -- "$BIN" service run 2>>service.log &
   PIDS="$PIDS $!"
