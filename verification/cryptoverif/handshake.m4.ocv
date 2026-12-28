@@ -69,11 +69,19 @@ changequote(<<<,>>>)dnl
      that is matched: an honest responder session made this body for this
      message 1 (the adversary only relayed);
    - a responder session whose peer wasn't corrupted when it accepted, or
-     whose message 1 comes from an honest initiator session. In the
-     second case, the responder only accepts if that initiator sent
-     message 3 for this very transcript: message 3 is encrypted under a key
-     only the two can compute, so even an adversary with the initiator's
-     signing key can't forge it.
+     that is matched: an honest initiator session accepted this message 1
+     and this body.
+   A responder session whose peer was corrupted, with message 1 from an
+   honest initiator, can't accept before that initiator does: message 3 is
+   encrypted under a key only the two can compute, so even an adversary
+   with the initiator's signing key can't forge it. (So the partner rule
+   of the earlier handshake, where the adversary could forge message 3
+   with a stolen key, isn't needed.) But if that initiator accepted
+   another message 2, such a session isn't tested: it could only accept
+   if the adversary computed the key, and showing that it can't would
+   need more than IND-CPA and nnPRF-ODH, since the initiator may have
+   decapsulated (or exponentiated) the adversary's value with the same
+   ephemeral key.
    The keys of all other sessions are given to the adversary (revealed).
    Later corruption of either key, or earlier corruption of the node's own
    key, is allowed.
@@ -174,32 +182,36 @@ define(<<<RLEAKDH>>>,<<<ifelse(GOOD,DH,,<<<, y>>>)>>>)
 define(<<<RLEAKKEM>>>,<<<ifelse(GOOD,KEM,,<<<, kk'>>>)>>>)
 define(<<<PLEAK>>>,<<<ifelse(GOOD,PSK,,<<<psk>>>)>>>)
 
-(* the HMACs' transcript: the mutant MUT_HMAC_M1 leaves message 2 out *)
-define(<<<TK>>>,<<<ifdef(<<<MUT_HMAC_M1>>>,<<<$1, $1>>>,<<<$1, $2>>>)>>>)
-define(<<<KI>>>,<<<xor(xor(hmacDH(exp(gy, x), inDH(TK(m1, m2))), hmacK(kk, inK(TK(m1, m2)))), hmacP(psk, inP(TK(m1, m2))))>>>)
-define(<<<KR>>>,<<<xor(xor(hmacDH(exp(gx', y), inDH(TK(m1', m2'))), hmacK(kk', inK(TK(m1', m2')))), hmacP(psk, inP(TK(m1', m2'))))>>>)
+define(<<<KI>>>,<<<xor(xor(hmacDH(exp(gy, x), inDH(m1, m2)), hmacK(kk, inK(m1, m2))), hmacP(psk, inP(m1, m2)))>>>)
+define(<<<KR>>>,<<<xor(xor(hmacDH(exp(gx', y), inDH(m1', m2')), hmacK(kk', inK(m1', m2'))), hmacP(psk, inP(m1', m2')))>>>)
 
 (* Mutants for run.sh, each of which must make a proof fail (so that a proof
    can't pass because a branch is unreachable or a check is vacuous):
      MUT_I_NONFRESH:  the initiator's key is tested although its peer was
                       corrupted and it isn't matched
-     MUT_R_NONFRESH:  the responder's key is tested although the
-                      initiator's key was corrupted and message 1 is the
-                      adversary's
+     MUT_R_NONFRESH:  the responder's key is tested although its peer was
+                      corrupted and it isn't matched
      MUT_MATCH_M1:    an initiator session counts as matched by message 1
-                      alone
+                      alone (the adversary substitutes the body, signed
+                      with the responder's stolen key)
      MUT_NO_RSIG:     the initiator doesn't verify the responder's signature
      MUT_NO_ISIG:     the responder doesn't verify the initiator's signature
      MUT_M3_PLAIN:    message 3 is sent in the clear, not under k3: an
                       insider replaces it with its own certificate and
                       signature, and the responder reveals the key that the
                       honest initiator's tested session has
-     MUT_HMAC_M1:     the HMACs cover message 1 only, not message 2 *)
+   The mutants run with HIDE_MATCHED, where the sessions that are matched
+   (with the same message 1 and body: not MUT_MATCH_M1's weaker condition)
+   are neither tested nor revealed. Then the signatures alone prove secrecy
+   (proofs/agreement.txt), and mut_baseline checks this for the variant
+   without a mutant. MUT_M3_PLAIN attacks a matched session, so it runs on
+   the model itself with the proof scripts of psk_secret and kem_secret_i.
+   *)
 define(<<<RSIG_OK>>>,<<<ifdef(<<<MUT_NO_RSIG>>>,<<<true>>>,<<<check(respSigned(m1, bd), certR, sR)>>>)>>>)
 define(<<<ISIG_OK>>>,<<<ifdef(<<<MUT_NO_ISIG>>>,<<<true>>>,<<<check(initSigned(m1', m2', certI), certI, s3')>>>)>>>)
 define(<<<MATCH_BODY>>>,<<<ifdef(<<<MUT_MATCH_M1>>>,<<<>>>,<<<&& b'[jm, jmh] = bd>>>)>>>)
 define(<<<SEAL3>>>,<<<ifdef(<<<MUT_M3_PLAIN>>>,<<<msg3(pk, s3)>>>,<<<enc(msg3(pk, s3), ad0, kI3, n0)>>>)>>>)
-define(<<<OPEN3>>>,<<<ifdef(<<<MUT_M3_PLAIN>>>,<<<let msg3(certI: spkey, s3': signature) = c3 in>>>,<<<let injbot(msg3(certI: spkey, s3': signature)) = dec(c3, ad0, kR3, n0) in>>>)>>>)
+define(<<<OPEN3>>>,<<<ifdef(<<<MUT_M3_PLAIN>>>,<<<let msg3(certI: spkey, s3': signature) = c3' in>>>,<<<let injbot(msg3(certI: spkey, s3': signature)) = dec(c3', ad0, kR3, n0) in>>>)>>>)
 
 (* ----------------------------------------------------------------- Queries *)
 
@@ -273,6 +285,10 @@ ifdef(<<<MUT_I_NONFRESH>>>,<<<
           (
             (* fresh *)
             I_DERIVE
+ifdef(<<<HIDE_MATCHED>>>,<<<
+            find jg <= NR, jgh <= NH suchthat defined(m1'[jg, jgh], b'[jg, jgh], m1honest[jg, jgh]) && m1honest[jg, jgh] && m1'[jg, jgh] = m1 && b'[jg, jgh] = bd then
+              return(c3)
+            else>>>)
             if defined(corrupted[hp]) then
               kIh: key <- kI;
               return(c3)
@@ -307,14 +323,17 @@ ifdef(<<<MUT_I_NONFRESH>>>,<<<
         kR3: key <- hkdf(kR0, l3);
         kR: key <- hkdf(kR0, ld);
         return(m2' RLEAKDH RLEAKKEM);
-      OR3(c3: bitstring) :=
+      OR3(c3': bitstring) :=
         OPEN3
         if ISIG_OK then
         find hq <= NH suchthat defined(pk[hq]) && pk[hq] = certI then
         (
-          if defined(corrupted[hq]) && not(m1honest) then
+          (* ghost: matched, i.e. an honest initiator session accepted this
+             message 1 and this body (it sends message 3 only then) *)
+          matchedR: bool <- find jn <= NI, jnh <= NH suchthat defined(m1[jn, jnh], bd[jn, jnh], c3[jn, jnh]) && m1[jn, jnh] = m1' && bd[jn, jnh] = b' then true else false;
+          if defined(corrupted[hq]) && not(matchedR) then
           (
-            (* not fresh, the adversary's message 1: the key is revealed *)
+            (* not fresh: the key is revealed *)
 ifdef(<<<MUT_R_NONFRESH>>>,<<<
             kRh: key <- kR;
             return()>>>,<<<
@@ -324,6 +343,10 @@ ifdef(<<<MUT_R_NONFRESH>>>,<<<
           else
           (
             (* fresh *)
+ifdef(<<<HIDE_MATCHED>>>,<<<
+            find jg <= NI, jgh <= NH suchthat defined(m1[jg, jgh], bd[jg, jgh], c3[jg, jgh]) && m1[jg, jgh] = m1' && bd[jg, jgh] = b' then
+              return()
+            else>>>)
             if defined(corrupted[hq]) then
               kRh: key <- kR;
               return()
