@@ -117,7 +117,8 @@ pub fn bind_sockets(addr: SocketAddr, count: usize) -> io::Result<Vec<UdpSocket>
         ));
     }
     let mut addr = to_socket(addr);
-    let first = sys_udp::bind(addr)?;
+    let first = sys_udp::bind(addr)
+        .map_err(|e| io::Error::new(e.kind(), format!("can't listen on UDP {addr}: {e}")))?;
     let port = first.local_addr()?.port();
     addr.set_port(port);
     let mut sockets = vec![first];

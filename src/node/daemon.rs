@@ -71,7 +71,7 @@ pub(super) fn warn_if_readable(_path: &Path, _config: &Config) {}
 /// off explicitly, so that a configuration never claims what doesn't
 /// happen.
 #[cfg(not(target_os = "linux"))]
-fn check_supported(config: &Config) -> io::Result<()> {
+pub(crate) fn check_supported(config: &Config) -> io::Result<()> {
     #[cfg(windows)]
     const NO_LOCK: &str = "lock_memory = true isn't supported on Windows yet: Peerlark can't keep its \
                            keys out of the page file here. Only if that's acceptable on this \
@@ -258,7 +258,7 @@ fn run_node(config_path: &Path) -> io::Result<()> {
     let agent = config.enrolled.as_ref().map(Agent::new).transpose()?;
     let roots = match agent {
         Some(_) => https::system_roots()?,
-        None => Vec::new(),
+        None => https::no_roots(),
     };
     let proxy = config.enrollment_proxy();
     let system = SystemInfo::read(&config)?;

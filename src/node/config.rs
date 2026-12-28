@@ -29,7 +29,9 @@ use crate::{
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Underlay address to listen on.
+    /// Underlay address to listen on. By default any free port, which the
+    /// lighthouses learn; they and relays need one that others know.
+    #[serde(default = "any_port")]
     pub listen: SocketAddr,
     /// Both required, unless `enrollment` provides them.
     pub certificate: Option<Source>,
@@ -755,6 +757,10 @@ fn default_local_api() -> String {
     String::new()
 }
 
+fn any_port() -> SocketAddr {
+    (Ipv6Addr::UNSPECIFIED, 0).into()
+}
+
 fn yes() -> bool {
     true
 }
@@ -857,6 +863,13 @@ impl Config {
             }
         } else if self.certificate.is_none() || self.key.is_none() {
             return Err("certificate and key are required (or an enrollment)".into());
+        }
+        if self.listen.port() == 0 && (self.am_lighthouse || self.am_relay) {
+            return Err(
+                "a lighthouse or relay needs a port that others know: set listen, e.g. \
+                 listen = \"[::]:4242\""
+                    .into(),
+            );
         }
         // the system has the last word on a device's name (its length,
         // above all); this is what no system takes, and what Weft's own
@@ -1877,6 +1890,23 @@ proto = "tcp"
 port = 5432
 groups = ["databases"]
 "#;
+
+    /// Without `listen`, any free port, but not for those whose port others
+    /// have to know.
+    #[test]
+    fn listens_on_any_port_unless_others_need_it() {
+        let base = "certificate = \"a.crt\"\nkey = \"a.key\"\nca = [\"ca.crt\"]\n";
+        let config = Config::parse(base).unwrap();
+        assert_eq!(config.listen, "[::]:0".parse().unwrap());
+        for role in ["am_lighthouse", "am_relay"] {
+            for listen in ["", "listen = \"[::]:0\"\n"] {
+                let e = Config::parse(&format!("{base}{listen}{role} = true\n")).unwrap_err();
+                assert!(e.contains("needs a port"), "{e}");
+            }
+            let listen = "listen = \"[::]:4242\"\n";
+            Config::parse(&format!("{base}{listen}{role} = true\n")).unwrap();
+        }
+    }
 
     #[test]
     fn host_addresses() {

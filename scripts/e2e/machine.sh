@@ -196,7 +196,7 @@ echo "the rule took effect after $(($(date +%s) - START)) s"
 ns "$P" "$BIN" refresh --local-api "$WORK/p.sock" > refresh.log 2>&1 || fail "weft refresh"
 # (the node may still be taking the new configuration)
 for _ in $(seq 20); do
-  ns "$P" "$BIN" accept 192.168.77.0/24 --local-api "$WORK/p.sock" > accept.log 2>&1 && break
+  ns "$P" "$BIN" accept 192.168.77.0/24 --config "$WORK/p.toml" > accept.log 2>&1 && break
   sleep 0.2
 done
 for _ in $(seq 20); do [ "$(ask "$P" 192.168.77.2 80)" = lan ] && break; sleep 0.5; done

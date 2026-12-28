@@ -5,6 +5,9 @@
 # macOS only opens it after its quarantine attribute is removed
 # (xattr -d com.apple.quarantine <file>).
 #
+# Both programs are universal, as package-desktop-macos.sh (in .github/scripts)
+# builds them.
+#
 #   package.sh <version> <peerlark> <peerlark-desktop>
 set -euo pipefail
 version=$1 peerlark=$(realpath "$2") desktop=$(realpath "$3")
@@ -63,5 +66,16 @@ pkgbuild --analyze --root "$work/root" "$work/components.plist" >/dev/null
 plutil -replace 0.BundleIsRelocatable -bool false "$work/components.plist"
 pkgbuild --root "$work/root" --component-plist "$work/components.plist" \
     --scripts "$work/scripts" --identifier dev.peerlark.Peerlark --version "$numbers" \
-    --ownership recommended "assets/peerlark-desktop-$version-macos.pkg"
+    --ownership recommended "$work/component.pkg"
+# around it, that it's for both: without, Apple silicon asks for Rosetta
+cat > "$work/requirements.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>arch</key><array><string>x86_64</string><string>arm64</string></array>
+  <key>os</key><array><string>12.0</string></array>
+</dict></plist>
+PLIST
+productbuild --product "$work/requirements.plist" --package "$work/component.pkg" \
+    "assets/peerlark-desktop-$version-macos.pkg"
 rm -r "$work"

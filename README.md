@@ -100,7 +100,8 @@ sudo dnf install ./peerlark-1.2.3-1.x86_64.rpm     # arm64: peerlark-1.2.3-1.aar
 
 The desktop app for Linux (beta, x86-64) is a package of its own, `peerlark-desktop`, installed
 together with this one, see [docs/desktop.md](docs/desktop.md). Both take the place of `weft-vpn` and
-`weft-vpn-desktop`, as they were called until 0.3.3; networks stay as they are.
+`weft-vpn-desktop`, as they were called until 0.3.3; networks stay as they are. For Windows and macOS, the
+desktop app has installers (beta, not signed), which include `peerlark`.
 
 On Arch Linux, the AUR has it as `peerlark`, and the enrollment server as `peerlark-server`. There's no package repository for the others (yet):
 updates are installed the same way. Releases
@@ -242,7 +243,8 @@ cargo build --release
 unshare -Urn scripts/e2e/nodes.sh target/release/peerlark 4 5   # two nodes, 4 threads, 5 s of TCP
 ```
 
-`lighthouse.sh`, `nat.sh` (hole punching through real NATs), `lan.sh` (nodes in one local network), `relay.sh` (symmetric NATs),
+`lighthouse.sh`, `nat.sh` (hole punching through real NATs), `lan.sh` (nodes in one local network),
+`dual-stack.sh` (an IPv4-only node and one that prefers IPv6), `relay.sh` (symmetric NATs),
 `pmtu.sh` (path MTU discovery), `routes.sh` (external routes), `segments.sh` (multicast and
 broadcast in segments), `hostnames.sh` (a lighthouse's DNS server),
 `machine.sh` (firewall rules and routes from the enrollment server), `reload.sh`, `restart.sh` (clean shutdown) and `names.sh` (host names in

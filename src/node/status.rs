@@ -350,7 +350,8 @@ fn reports(status: &Status) -> Option<String> {
     );
     let mut seen: Vec<SocketAddr> = lighthouses
         .iter()
-        .filter_map(|p| p.seen_as.as_deref()?.parse().ok())
+        .flat_map(|p| [&p.seen_as, &p.also_seen_as])
+        .filter_map(|a| a.as_deref()?.parse().ok())
         .collect();
     seen.sort();
     seen.dedup();
@@ -469,10 +470,14 @@ pub fn peer(peer: &PeerStatus, now: u64) -> String {
     add(
         "report",
         peer.report_acknowledged.map(|secs| {
-            let seen = peer
-                .seen_as
-                .as_ref()
-                .map_or(String::new(), |a| format!(", seen as {a}"));
+            let seen: Vec<&str> = [&peer.seen_as, &peer.also_seen_as]
+                .into_iter()
+                .filter_map(|a| a.as_deref())
+                .collect();
+            let seen = match seen.is_empty() {
+                true => String::new(),
+                false => format!(", seen as {}", seen.join(" and ")),
+            };
             format!("acknowledged {}{seen}", ago(secs))
         }),
     );
@@ -1271,6 +1276,15 @@ reports:     acknowledged by 0 of 2 lighthouses
             peer.contains("report:    acknowledged 3s ago, seen as 198.51.100.7:4242\n"),
             "{peer}"
         );
+        status.peers[0].also_seen_as = Some("[2001:db8::7]:4242".into());
+        let peer = super::peer(&status.peers[0], 0);
+        assert!(
+            peer.contains("seen as 198.51.100.7:4242 and [2001:db8::7]:4242\n"),
+            "{peer}"
+        );
+        assert!(text(&status).contains(
+            "seen as 198.51.100.7:4242, 198.51.100.7:61000, [2001:db8::7]:4242 (the NAT"
+        ));
         // without Reports, no line
         status.node.report_interval = None;
         assert!(!text(&status).contains("reports:"));

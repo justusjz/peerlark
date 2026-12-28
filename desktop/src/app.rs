@@ -1,7 +1,7 @@
 //! The window: the networks on the left, the chosen one on the right, and
 //! dialogs for what takes more than a click. Requests to the service run on
-//! threads of their own, because some take long; the state is asked for
-//! again every two seconds.
+//! threads of their own, because some take long; another one asks for the
+//! state again and again (`poll`).
 
 use std::{
     collections::HashSet,
@@ -18,8 +18,7 @@ use eframe::egui::{
     ScrollArea, Sense, Stroke, Ui,
 };
 use weft::desktop::{
-    Enrollment, Network, Networks, PeerState, PeerStatus, Request, Response, RouteState, State,
-    Status,
+    Enrollment, Network, Networks, PeerState, Request, Response, RouteState, State,
 };
 
 use crate::{
@@ -27,11 +26,11 @@ use crate::{
     dialogs::Dialog,
     elevate::{self, Task},
     format,
+    poll::{Peer, Polled, Poller, Tunnels},
     theme::{Colors, colors, set_up, strong},
     widgets::{banner, card, copyable, dot, field, muted, primary, small, split, switch},
 };
 
-const REFRESH: Duration = Duration::from_secs(2);
 const TOAST: Duration = Duration::from_secs(6);
 /// How much further than the fingers on a touchpad the content moves on
 /// Linux, as in GTK's apps.
@@ -40,8 +39,6 @@ const TOUCHPAD_SPEED: f32 = 2.5;
 
 /// What an answer from the service is for.
 pub enum Purpose {
-    Networks,
-    Status(String),
     /// Connecting or disconnecting it.
     Switch(String),
     /// Nothing to do but to say this, and to show failures.
@@ -53,6 +50,7 @@ pub enum Purpose {
 
 enum Event {
     Answer(Purpose, io::Result<Box<Response>>),
+    Polled(Polled),
     /// Another start of the app: come to the front, maybe with an invite.
     Raise(Option<String>),
     /// A program that ran as an administrator has ended.
@@ -95,13 +93,14 @@ pub struct App {
     /// Why the service doesn't answer.
     unreachable: Option<String>,
     selected: Option<String>,
-    status: Option<(String, Box<Status>)>,
+    /// And its tunnels, if it's connected.
+    tunnels: Option<(String, Tunnels)>,
     dialog: Option<Dialog>,
     /// Networks whose switch waits for the service.
     switching: HashSet<String>,
     toast: Option<(String, bool, Instant)>,
-    asked: Option<Instant>,
-    asking: usize,
+    /// None: it can't run.
+    poller: Option<Poller>,
     /// An administrator's password may be asked for right now.
     elevating: bool,
 }
@@ -110,24 +109,32 @@ impl App {
     pub fn new(ctx: &Context, backend: Arc<dyn Backend>, invite: Option<String>) -> App {
         set_up(ctx);
         let (sender, events) = channel();
-        App {
+        let inbox = Inbox {
+            events: sender,
+            ctx: ctx.clone(),
+        };
+        let polled = inbox.clone();
+        let poller = Poller::start(backend.clone(), move |new| polled.send(Event::Polled(new)));
+        let (poller, unreachable) = match poller {
+            Ok(poller) => (Some(poller), None),
+            Err(e) => (None, Some(format::sentence(&e.to_string()))),
+        };
+        let app = App {
             backend,
-            inbox: Inbox {
-                events: sender,
-                ctx: ctx.clone(),
-            },
+            inbox,
             events,
             networks: None,
-            unreachable: None,
+            unreachable,
             selected: None,
-            status: None,
+            tunnels: None,
             dialog: invite.map(Dialog::join),
             switching: HashSet::new(),
             toast: None,
-            asked: None,
-            asking: 0,
+            poller,
             elevating: false,
-        }
+        };
+        app.update();
+        app
     }
 
     pub fn inbox(&self) -> Inbox {
@@ -135,9 +142,6 @@ impl App {
     }
 
     fn ask(&mut self, purpose: Purpose, request: Request) {
-        if matches!(purpose, Purpose::Networks | Purpose::Status(_)) {
-            self.asking += 1;
-        }
         let backend = self.backend.clone();
         let inbox = self.inbox.clone();
         let started = std::thread::Builder::new()
@@ -156,17 +160,9 @@ impl App {
     }
 
     /// Ask for the state again, now.
-    fn update(&mut self) {
-        self.asked = Some(Instant::now());
-        self.ask(Purpose::Networks, Request::Networks);
-        let connected = self.networks.iter().flat_map(|n| &n.networks);
-        let mut connected = connected.filter(|n| n.state == State::Connected);
-        if let Some(network) = connected.find(|n| Some(&n.name) == self.selected.as_ref()) {
-            let network = network.name.clone();
-            self.ask(
-                Purpose::Status(network.clone()),
-                Request::Status { network },
-            );
+    fn update(&self) {
+        if let Some(poller) = &self.poller {
+            poller.ask(self.selected.clone());
         }
     }
 
@@ -174,6 +170,17 @@ impl App {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Answer(purpose, answer) => self.answered(purpose, answer.map(|r| *r)),
+                Event::Polled(Polled::Networks(Ok(networks))) => {
+                    self.unreachable = None;
+                    self.show(networks);
+                }
+                Event::Polled(Polled::Networks(Err(why))) => {
+                    self.unreachable = Some(why);
+                    self.networks = None;
+                }
+                Event::Polled(Polled::Tunnels(network, tunnels)) => {
+                    self.tunnels = tunnels.map(|tunnels| (network, tunnels));
+                }
                 Event::Raise(invite) => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -197,9 +204,6 @@ impl App {
     }
 
     fn answered(&mut self, purpose: Purpose, answer: io::Result<Response>) {
-        if matches!(purpose, Purpose::Networks | Purpose::Status(_)) {
-            self.asking = self.asking.saturating_sub(1);
-        }
         let failure = match &answer {
             Ok(response) if response.ok => None,
             Ok(response) => Some(format::sentence(
@@ -209,20 +213,6 @@ impl App {
         };
         let response = answer.unwrap_or_default();
         match purpose {
-            Purpose::Networks => match (failure, response.networks) {
-                (None, Some(networks)) => {
-                    self.unreachable = None;
-                    self.show(networks);
-                }
-                (failure, _) => {
-                    self.unreachable = Some(failure.unwrap_or_default());
-                    self.networks = None;
-                }
-            },
-            Purpose::Status(network) => {
-                // a failure: it disconnects or connects
-                self.status = response.status.map(|status| (network, status));
-            }
             Purpose::Switch(network) => {
                 self.switching.remove(&network);
                 if let Some(failure) = failure {
@@ -272,10 +262,11 @@ impl App {
                 .iter()
                 .find(|n| n.state == State::Connected);
             let first = connected.or(networks.networks.first());
-            self.selected = first.map(|n| n.name.clone());
-            if connected.is_some() {
+            let first = first.map(|n| n.name.clone());
+            if first != self.selected {
+                self.selected = first;
                 // its peers, right away
-                self.asked = None;
+                self.update();
             }
         }
         self.networks = Some(networks);
@@ -303,7 +294,7 @@ impl App {
             Action::Select(network) => {
                 self.dialog = None;
                 self.selected = Some(network);
-                self.status = None;
+                self.tunnels = None;
                 self.update();
             }
             Action::Elevate(task) => {
@@ -343,11 +334,6 @@ impl eframe::App for App {
 
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.events(ctx);
-        // no new questions while the service still thinks about the last ones
-        if self.asking == 0 && self.asked.is_none_or(|asked| asked.elapsed() >= REFRESH) {
-            self.update();
-        }
-        ctx.request_repaint_after(REFRESH);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -612,9 +598,9 @@ impl App {
                 ui.spacing_mut().interact_size.y = 18.0;
                 ui.horizontal(|ui| {
                     dot(ui, color);
-                    let text = match (&self.status, network.state) {
-                        (Some((of, status)), State::Connected) if of == name => {
-                            format!("{text} for {}", format::duration(status.uptime))
+                    let text = match (&self.tunnels, network.state) {
+                        (Some((of, tunnels)), State::Connected) if of == name => {
+                            format!("{text} for {}", tunnels.uptime)
                         }
                         _ => text.to_owned(),
                     };
@@ -702,7 +688,13 @@ impl App {
                 field(ui, "Server", &enrollment.server);
             }
             if let Some(expires) = network.expires {
-                let text = match expires > format::now() {
+                let left = expires.saturating_sub(format::now());
+                // drawn again when it says something else
+                let soon = Duration::from_secs(left.clamp(1, 86400));
+                if left > 0 {
+                    ui.ctx().request_repaint_after(soon);
+                }
+                let text = match left > 0 {
                     true => format::time(expires),
                     false => format!("{} (expired)", format::time(expires)),
                 };
@@ -718,24 +710,24 @@ impl App {
     }
 
     fn peers(&self, ui: &mut Ui, network: &Network) {
-        let Some((of, status)) = &self.status else {
+        let Some((of, tunnels)) = &self.tunnels else {
             return;
         };
         if *of != network.name {
             return;
         }
         card(ui, "Other devices", |ui| {
-            if status.peers.is_empty() {
+            if tunnels.peers.is_empty() {
                 muted(
                     ui,
                     "No tunnels to other devices yet: they open with the first packet.",
                 );
             }
-            for (i, peer) in status.peers.iter().enumerate() {
+            for (i, peer) in tunnels.peers.iter().enumerate() {
                 if i > 0 {
                     ui.separator();
                 }
-                peer_line(ui, peer, &status.peers);
+                peer_line(ui, peer);
             }
         });
     }
@@ -1036,7 +1028,7 @@ fn firewall(ui: &mut Ui, network: &Network, actions: &mut Vec<Action>) {
     });
 }
 
-fn peer_line(ui: &mut Ui, peer: &PeerStatus, all: &[PeerStatus]) {
+fn peer_line(ui: &mut Ui, peer: &Peer) {
     let c = colors(ui);
     let color = match peer.state {
         PeerState::Up => c.good,
@@ -1050,27 +1042,17 @@ fn peer_line(ui: &mut Ui, peer: &PeerStatus, all: &[PeerStatus]) {
                 dot(ui, color);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    let name = peer.name.as_deref().unwrap_or(&peer.address);
-                    ui.add(Label::new(RichText::new(name).font(strong(14.0))).truncate());
-                    small(ui, format::path(peer, all));
+                    ui.add(Label::new(RichText::new(&peer.name).font(strong(14.0))).truncate());
+                    small(ui, &peer.path);
                 });
             });
         },
         |ui| {
             ui.with_layout(Layout::top_down(Align::Max), |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                // the one that's easier to type
-                let v4 = peer.addresses.iter().find(|a| a.contains('.'));
-                copyable(ui, v4.unwrap_or(&peer.address));
+                copyable(ui, &peer.address);
                 if let Some(traffic) = &peer.traffic {
-                    small(
-                        ui,
-                        format!(
-                            "{} in, {} out",
-                            format::bytes(traffic.received_bytes),
-                            format::bytes(traffic.sent_bytes)
-                        ),
-                    );
+                    small(ui, traffic);
                 }
             });
         },

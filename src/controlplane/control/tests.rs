@@ -8,6 +8,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 #[cfg(test)]
+mod alt_path;
 mod lan;
 #[cfg(fuzzing)]
 pub(crate) mod sim_fuzz;
@@ -128,6 +129,22 @@ struct Node {
     reassembly: Box<Reassembly>,
     /// Host name lookups the node sent.
     lookups: SentLookups,
+}
+
+impl Node {
+    /// The node's address in the family of `to`: its main one, or an alias.
+    fn addr_towards(&self, to: SocketAddr) -> Option<SocketAddr> {
+        std::iter::once(self.addr)
+            .chain(self.aliases.iter().copied())
+            .find(|a| a.is_ipv4() == to.is_ipv4())
+    }
+
+    /// What its NAT (for one address family) makes of `inside`.
+    fn outside(&self, inside: SocketAddr) -> SocketAddr {
+        self.public
+            .filter(|p| p.is_ipv4() == inside.is_ipv4())
+            .unwrap_or(inside)
+    }
 }
 
 #[derive(Debug)]
@@ -636,9 +653,13 @@ impl Sim {
                 let addr = own.into_iter().find(|a| a.ip() == ip);
                 addr.expect("sending from an address the node doesn't have")
             }
-            None => sender.addr,
+            // no address of the family: no route
+            None => match sender.addr_towards(to_addr) {
+                Some(addr) => addr,
+                None => return,
+            },
         };
-        let src = sender.public.unwrap_or(src);
+        let src = sender.outside(src);
         if self.udp_off.contains(&from)
             || self.drop.as_mut().is_some_and(|f| f(from, &wire, elapsed))
         {
@@ -676,17 +697,17 @@ impl Sim {
             let neighbors = self.lan.contains(&from) && self.lan.contains(&to);
             let public = node.public == Some(to_addr);
             if (public && neighbors && !self.hairpin)
-                || (!public && node.public.is_some() && !neighbors)
+                || (!public && node.outside(to_addr) != to_addr && !neighbors)
             {
                 return;
             }
             let inside = neighbors && !public;
             let src = match inside {
-                true => self.nodes[from].addr,
+                true => self.nodes[from].addr_towards(to_addr).unwrap(),
                 false => src,
             };
             let local = if node.public == Some(to_addr) {
-                node.addr.ip()
+                node.addr_towards(to_addr).unwrap().ip()
             } else {
                 to_addr.ip()
             };
@@ -3331,6 +3352,9 @@ fn lighthouse_survives_nodes_that_relay_for_each_other() {
                 addrs: vec![addr(at)],
                 relays: vec![relay],
                 contact_key: None,
+                seen: None,
+                alt: None,
+                lasts: Duration::from_secs(60),
                 expires,
             },
         );

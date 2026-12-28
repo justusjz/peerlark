@@ -14,9 +14,10 @@ mod elevate;
 mod format;
 mod icon;
 mod instance;
-#[cfg(windows)]
-mod integrate;
 mod news;
+mod poll;
+#[cfg(windows)]
+mod setup;
 mod theme;
 mod tray;
 mod widgets;
@@ -33,9 +34,11 @@ pub const APP_ID: &str = "dev.peerlark.Peerlark";
 
 const USAGE: &str = "\
 Usage: peerlark-desktop [--demo] [--tray | <invite>]
+       peerlark-desktop --quit
 
   <invite>  Join a network: weft://enroll?... or a join link
   --tray    Only the icon in the panel, and notifications
+  --quit    End the window and the icon that run
   --demo    Imitate Peerlark's service, with a few networks";
 
 fn main() -> ExitCode {
@@ -49,12 +52,21 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    // the installer's
+    #[cfg(windows)]
+    if let Some(what) = std::env::args().skip_while(|a| a != "--setup").nth(1) {
+        return setup::run(&what);
+    }
     let (mut demo, mut only_tray, mut invite) = (false, false, None);
     for arg in std::env::args_os().skip(1) {
         let arg = arg.into_string().map_err(|_| USAGE)?;
         match arg.as_str() {
             "--demo" => demo = true,
             "--tray" => only_tray = true,
+            "--quit" => {
+                instance::quit();
+                return Ok(());
+            }
             "--version" => {
                 println!("peerlark-desktop {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
@@ -71,10 +83,6 @@ fn run() -> Result<(), String> {
         true => Arc::new(Demo::new(true)),
         false => Arc::new(Service),
     };
-    #[cfg(windows)]
-    if let Err(e) = integrate::set_up() {
-        eprintln!("peerlark-desktop: {e}");
-    }
     if only_tray {
         return tray::run(backend, !demo);
     }
@@ -105,6 +113,8 @@ fn run() -> Result<(), String> {
         });
     let options = eframe::NativeOptions {
         viewport: window,
+        #[cfg(windows)]
+        wgpu_options: direct3d(),
         ..eframe::NativeOptions::default()
     };
     let ran = eframe::run_native(
@@ -114,7 +124,7 @@ fn run() -> Result<(), String> {
             let app = App::new(&cc.egui_ctx, backend, invite);
             if let Some(listener) = listener {
                 let inbox = app.inbox();
-                instance::listen(listener, move |invite| {
+                instance::listen(Role::Window, listener, move |invite| {
                     inbox.raise(Some(invite).filter(|i| !i.is_empty()));
                 });
             }
@@ -123,4 +133,23 @@ fn run() -> Result<(), String> {
     );
     instance::release(Role::Window);
     ran.map_err(|e| e.to_string())
+}
+
+/// Direct3D 12, on the graphics card that needs less power, if there's one,
+/// and with the shader compiler that is part of Windows.
+#[cfg(windows)]
+fn direct3d() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = wgpu::Backends::DX12;
+    setup
+        .instance_descriptor
+        .backend_options
+        .dx12
+        .shader_compiler = wgpu::Dx12Compiler::Fxc;
+    setup.power_preference = wgpu::PowerPreference::LowPower;
+    WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(setup),
+        ..WgpuConfiguration::default()
+    }
 }

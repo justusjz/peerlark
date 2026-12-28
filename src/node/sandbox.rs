@@ -709,7 +709,11 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = server.local_addr().unwrap();
         let datagrams = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let mut https = Https::node(&[], None, &Proxy::Configured(None));
+        let mut https = Https::node(
+            &crate::enroll::https::no_roots(),
+            None,
+            &Proxy::Configured(None),
+        );
         // `enter`'s steps: no capability stays but the one for marks, if
         // there is any
         let mark = mark_capability();

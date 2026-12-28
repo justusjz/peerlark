@@ -41,7 +41,7 @@ TOML.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `listen` | (required) | UDP address and port to listen on, e.g. `"[::]:4242"` (IPv6 and IPv4) |
+| `listen` | any free port | UDP address and port to listen on, e.g. `"[::]:4242"` (IPv6 and IPv4). Lighthouses and relays must set it. So must a node whose port others have to know: for a port forwarding, a rule in a firewall, or its address in `[hosts]` elsewhere |
 | `certificate` | (required) | The node's certificate |
 | `key` | (required) | The node's private key |
 | `ca` | none | Trusted CAs |
@@ -137,10 +137,12 @@ It needs Linux 5.5 or later (which Landlock's 5.13 already covers).
 
 On Windows (experimental), Peerlark can't lock all its memory so far, so it refuses to start unless
 the configuration says `lock_memory = false` (only where the page file is acceptable: none, or an
-encrypted disk); the setting will mean what Windows allows once that is supported. The sandbox
+encrypted disk); the setting will mean what Windows allows once that is supported. The desktop app
+writes `lock_memory = false` into the configuration of networks joined with it, on macOS too: turn on
+BitLocker or device encryption on such a computer. The sandbox
 works as on Linux, with two processes: the node runs in a Less Privileged AppContainer, from
 which it can open practically nothing (no files, no registry beyond what Winsock needs to read,
-no other processes), and in a job object that ends it with the parent and lets it start no
+no other processes; it may ask Windows to check the enrollment server's certificate), and in a job object that ends it with the parent and lets it start no
 processes; Windows has no log mode for that, so `sandbox` is `true` or `false`. The AppContainer
 needs read and execute access to `peerlark.exe`, which it has in `Program Files`; elsewhere, grant it
 with `icacls peerlark.exe /grant *S-1-15-2-2:RX`. Peerlark needs Administrator rights there, for its TUN
@@ -415,7 +417,6 @@ With `--state <dir>`, `peerlark enroll` stores only the key and the bundle, in t
 configuration of one's own, which names it:
 
 ```toml
-listen = "[::]:4242"
 enrollment = "/var/lib/peerlark"
 ```
 
@@ -446,7 +447,7 @@ only the sign-in), without TUN device or tunnels, and `peerlark status` says it'
 has a valid certificate, it starts as usual.
 
 The node talks to the server over HTTPS (TLS 1.3, preferring the post-quantum key exchange
-X25519MLKEM768), checked against the system's root certificates (`SSL_CERT_FILE` points to others).
+X25519MLKEM768), checked against the system's root certificates (`SSL_CERT_FILE` points to others, except on Windows, which checks certificates itself).
 With the sandbox, the node looks up the server's name itself, like the names in `[hosts]` (from the hosts file, then `dns_servers`). The parent checks every bundle against the
 stored one before storing it, so that a compromised node can't change the configuration.
 

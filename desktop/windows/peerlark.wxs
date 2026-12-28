@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Windows installer: Peerlark's service and the desktop app, for all
+     users. Built by package.sh with wixl, which knows a part of WiX's
+     language; what it doesn't know, package.sh adds. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Peerlark" Version="$(var.Version)" Language="1033" Manufacturer="Peerlark"
+           UpgradeCode="c1a4d0c5-7f5e-4b0e-9a55-3c0d8a1f62b7">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
+             Description="Peerlark" Comments="Connects this computer to Peerlark networks"/>
+    <!-- the same version too: 1.2.3-rc.1 and 1.2.3 are both 1.2.3 here -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Peerlark is installed."/>
+    <Media Id="1" Cabinet="peerlark.cab" EmbedCab="yes"/>
+
+    <Icon Id="Peerlark.ico" SourceFile="peerlark.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="Peerlark.ico"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://peerlark.dev"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <!-- replace files that are there already, whatever their dates are: the
+         programs have no version, and install.ps1 of 0.3 copied them -->
+    <Property Id="REINSTALLMODE" Value="amus"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Peerlark">
+          <Component Id="Service" Guid="8f0f1a52-0d58-4c86-8b0b-0a3f6b0f7f11">
+            <File Id="PeerlarkExe" Name="peerlark.exe" Source="peerlark.exe" KeyPath="yes"/>
+            <!-- `peerlark service install` (below) makes it; this stops it
+                 while the files are replaced, and removes it at the end -->
+            <ServiceControl Id="PeerlarkService" Name="PeerlarkService" Stop="both" Remove="uninstall" Wait="yes"/>
+            <!-- from before the rename -->
+            <ServiceControl Id="WeftService" Name="WeftService" Stop="install" Remove="install" Wait="yes"/>
+          </Component>
+          <Component Id="Desktop" Guid="2d6c3b8e-51c7-4a7b-9f0e-6de1f3f0c922">
+            <File Id="DesktopExe" Name="peerlark-desktop.exe" Source="peerlark-desktop.exe" KeyPath="yes"/>
+            <!-- for all users: links with invites open it, the icon starts
+                 with the session, and notifications come from "Peerlark" -->
+            <RegistryValue Root="HKLM" Key="Software\Classes\peerlark" Type="string" Value="URL:Peerlark invite"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\peerlark" Name="URL Protocol" Type="string" Value=""/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\peerlark\shell\open\command" Type="string"
+                           Value="&quot;[INSTALLDIR]peerlark-desktop.exe&quot; &quot;%1&quot;"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\weft" Type="string" Value="URL:Peerlark invite"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\weft" Name="URL Protocol" Type="string" Value=""/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\weft\shell\open\command" Type="string"
+                           Value="&quot;[INSTALLDIR]peerlark-desktop.exe&quot; &quot;%1&quot;"/>
+            <RegistryValue Root="HKLM" Key="Software\Classes\AppUserModelId\dev.peerlark.Peerlark" Name="DisplayName"
+                           Type="string" Value="Peerlark"/>
+            <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Peerlark"
+                           Type="string" Value="&quot;[INSTALLDIR]peerlark-desktop.exe&quot; --tray"/>
+          </Component>
+          <Component Id="Licenses" Guid="b7e2a9d4-3f16-4d0c-8c43-95b1e07d4a33">
+            <File Id="License" Name="LICENSE.txt" Source="LICENSE.txt" KeyPath="yes"/>
+            <File Id="LicenseWintun" Name="LICENSE-wintun.txt" Source="LICENSE-wintun.txt"/>
+            <File Id="LicenseFonts" Name="LICENSE-fonts.txt" Source="LICENSE-fonts.txt"/>
+          </Component>
+        </Directory>
+        <!-- package.sh has what is removed from there -->
+        <Directory Id="WEFTDIR" Name="Weft"/>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="Menu" Guid="5a90c7f3-e2b8-4f61-a7d5-1c4e8b926d44">
+          <Shortcut Id="MenuShortcut" Name="Peerlark" Target="[INSTALLDIR]peerlark-desktop.exe"
+                    Description="Connect this computer to Peerlark networks"/>
+          <RegistryValue Root="HKLM" Key="Software\Peerlark" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="Service"/>
+      <ComponentRef Id="Desktop"/>
+      <ComponentRef Id="Licenses"/>
+      <ComponentRef Id="Menu"/>
+    </Feature>
+
+    <!-- Only the app is started here, never a console program: that would
+         open a window, also as SYSTEM. The app runs those without (setup.rs).
+
+         As the user, and before Windows looks for files in use: it would ask
+         to close the app's window. The app that's installed does it itself. -->
+    <CustomAction Id="FindApp" Property="INSTALLEDAPP" Value="[INSTALLDIR]peerlark-desktop.exe"/>
+    <CustomAction Id="QuitApp" Property="INSTALLEDAPP" ExeCommand="--quit" Return="ignore"/>
+    <!-- As SYSTEM. The other users' apps: when it's removed, also by an
+         upgrade. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable"/>
+    <CustomAction Id="CloseApps" FileKey="DesktopExe" ExeCommand="--setup close-apps"
+                  Execute="deferred" Impersonate="no" Return="ignore"/>
+    <CustomAction Id="UndoService" FileKey="DesktopExe" ExeCommand="--setup uninstall-service"
+                  Execute="rollback" Impersonate="no" Return="ignore"/>
+    <CustomAction Id="InstallService" FileKey="DesktopExe" ExeCommand="--setup install-service"
+                  Execute="deferred" Impersonate="no" Return="check"/>
+    <!-- for the test (scripts/e2e/msi.ps1): fail after everything else -->
+    <CustomAction Id="FailForTest" FileKey="DesktopExe" ExeCommand="--setup fail"
+                  Execute="deferred" Impersonate="no" Return="check"/>
+    <!-- as the user -->
+    <CustomAction Id="OpenApp" FileKey="DesktopExe" ExeCommand="" Return="asyncNoWait"/>
+
+    <!-- By number where wixl would put them elsewhere (it sorts what has only
+         After as late as it can); package.sh checks the order. -->
+    <InstallExecuteSequence>
+      <Custom Action="FindApp" Sequence="1020"/>
+      <Custom Action="QuitApp" Sequence="1030">(Installed OR WIX_UPGRADE_DETECTED) AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <!-- in the transaction: if the new version fails, the old one stays -->
+      <!-- (Nothing that changes something may come between the two: error
+           2613. The old version closes its apps itself.) -->
+      <RemoveExistingProducts Sequence="1510"/>
+      <Custom Action="CloseApps" Sequence="1520">REMOVE</Custom>
+      <Custom Action="UndoService" After="InstallFiles">NOT REMOVE</Custom>
+      <Custom Action="InstallService" After="UndoService">NOT REMOVE</Custom>
+      <Custom Action="FailForTest" After="InstallService">PEERLARKTESTFAIL</Custom>
+      <!-- there's no last page that says it worked -->
+      <Custom Action="OpenApp" After="InstallFinalize">NOT REMOVE AND UILevel &gt; 2</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>

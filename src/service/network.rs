@@ -265,6 +265,28 @@ impl<T: Into<Value>> IntoItem for T {
     }
 }
 
+/// What `config_text` puts before the settings on Windows and macOS, where
+/// memory can't be locked: nobody who joins with the app edits a file first.
+/// The default stays strict (see `daemon::check_supported`). Exactly this
+/// text is ours, so that a version which can keep the keys out of the page
+/// file may take it out again.
+const UNLOCKED: &str = "\
+# Written by the desktop app: Peerlark can't lock its memory on this system
+# yet, so its keys may end up in the page file or swap. Encrypt the disk.
+lock_memory = false
+
+";
+
+/// The configuration of a network joined with the app.
+fn config_text(name: &str, label: &str) -> String {
+    let text = networks::config_text(name, label);
+    if cfg!(any(windows, target_os = "macos")) {
+        text.replacen("\nenrollment = ", &format!("\n{UNLOCKED}enrollment = "), 1)
+    } else {
+        text
+    }
+}
+
 /// Store a finished enrollment as a network of its own; its name here.
 pub fn create(enrolled: &embedded::State, machine: bool) -> io::Result<String> {
     let label = enrolled.summary().network;
@@ -273,7 +295,7 @@ pub fn create(enrolled: &embedded::State, machine: bool) -> io::Result<String> {
     let existed = dir.exists();
     let decisions = machine.then(state::Decisions::machine);
     let stored = enrolled.store(&dir, decisions.as_ref()).and_then(|()| {
-        let text = networks::config_text(&name, &label, networks::free_port());
+        let text = config_text(&name, &label);
         networks::create_config(&name, &text)
     });
     if let Err(e) = stored {
@@ -358,6 +380,19 @@ proto = 'tcp'
 port = 22
 groups = ['admins']
 ";
+
+    /// A joined network starts with the configuration it gets, as it is.
+    #[test]
+    fn joined_networks_can_start() {
+        // a name that looks like the setting
+        let text = config_text("home", "enrollment = ");
+        let config = Config::parse(&text).unwrap();
+        let unlocked = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(config.lock_memory, !unlocked);
+        assert_eq!(text.contains(UNLOCKED), unlocked);
+        #[cfg(any(windows, target_os = "macos"))]
+        crate::node::daemon::check_supported(&config).unwrap();
+    }
 
     #[test]
     fn rules_leave_the_rest_alone() {

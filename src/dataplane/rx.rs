@@ -14,7 +14,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use crate::controlplane::message::{is_probe_ack, probe_seq, relay_too_big};
+use crate::controlplane::message::{is_alt_path, is_probe_ack, probe_seq, relay_too_big};
 use crate::controlplane::packet::MAX_PACKET_LEN;
 
 use crate::dataplane::addressing::{Addressing, Sources};
@@ -346,7 +346,7 @@ pub(crate) fn handle_datagram(
         ctx.stats.wrong_path += 1;
         return;
     }
-    let id = header.id;
+    let (id, counter) = (header.id, header.counter);
     let (table, tick) = (ctx.table, ctx.tick);
     let result = table.with_id(id, |tunnel| {
         // a relay names the sender it delivers for; that must be the peer
@@ -365,13 +365,23 @@ pub(crate) fn handle_datagram(
         // move the tunnel there: the path may only work in one direction
         // (see "Path Migration" in docs/wire-format.md). It isn't data
         // either, so probing doesn't keep an idle tunnel alive.
-        if let Some(seq) = probe_seq(payload) {
-            tunnel.touch_rx(tick, false);
-            let event = ControlEvent::Probe {
-                tunnel: tunnel.id().raw(),
+        // An AltPath mustn't move it either: it only shows the path (see
+        // "Second Address Family").
+        let raw = tunnel.id().raw();
+        let event = match probe_seq(payload) {
+            Some(seq) => Some(ControlEvent::Probe {
+                tunnel: raw,
                 src,
                 seq,
-            };
+            }),
+            None => is_alt_path(payload).then_some(ControlEvent::AltPath {
+                tunnel: raw,
+                src,
+                counter,
+            }),
+        };
+        if let Some(event) = event {
+            tunnel.touch_rx(tick, false);
             if !tunnel.control_budget(tick) || ctx.control.try_send(event).is_err() {
                 ctx.stats.control_dropped += 1;
             }
@@ -1897,6 +1907,28 @@ mod tests {
             }
         );
         // a Probe isn't data
+        assert_eq!(s.table.with_id(OUR_ID, |t| t.last_rx_data()), Some(0));
+        assert!(captured(&s).is_empty());
+    }
+
+    #[test]
+    fn alt_paths_dont_move_the_tunnel() {
+        use crate::controlplane::message::Message;
+        let mut s = setup();
+        let before = s.table.with_id(OUR_ID, |t| t.endpoint());
+        let elsewhere = Endpoint::new("192.0.2.3:5000".parse().unwrap(), None);
+        let d = [seal(&s, &Message::AltPath.encode())];
+        let counter = decode_header(&d[0]).unwrap().counter;
+        run(&mut s, elsewhere, &d, None);
+        assert_eq!(s.table.with_id(OUR_ID, |t| t.endpoint()), before);
+        assert_eq!(
+            s.control_rx.try_recv().unwrap(),
+            ControlEvent::AltPath {
+                tunnel: OUR_ID.raw(),
+                src: elsewhere,
+                counter,
+            }
+        );
         assert_eq!(s.table.with_id(OUR_ID, |t| t.last_rx_data()), Some(0));
         assert!(captured(&s).is_empty());
     }
