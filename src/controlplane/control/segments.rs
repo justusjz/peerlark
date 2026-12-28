@@ -9,7 +9,10 @@ use std::{
 };
 
 use crate::{
-    controlplane::{cert::Tbs, message::Message},
+    controlplane::{
+        cert::{MAX_SEGMENTS as MAX_OWN_SEGMENTS, Tbs},
+        message::Message,
+    },
     dataplane::multicast::{Configured, Forward, MAX_MEMBERS, MAX_NODES, Segment, Segments},
 };
 
@@ -67,11 +70,20 @@ impl Control<'_, '_> {
             .max_by_key(|tbs| tbs.issued_at)
     }
 
-    /// Take the configured segments (at startup and on reloads, also when
-    /// our certificate changed): those our certificate lists are ours.
+    /// Take each network's configured segments (at startup and on reloads,
+    /// also when our certificate changed).
+    pub(super) fn configure_segments(&mut self, configured: Vec<Vec<Configured>>) {
+        for (n, configured) in configured.into_iter().enumerate() {
+            self.configure_network_segments(n, configured);
+        }
+        self.publish_segments();
+    }
+
+    /// The segments of network `n`: those our certificate lists are ours.
     /// Members we know stay, for the segments that do.
-    pub(super) fn configure_segments(&mut self, configured: Vec<Configured>) {
-        let tbs = self.identity.certificate.tbs();
+    fn configure_network_segments(&mut self, n: usize, configured: Vec<Configured>) {
+        let network = &mut self.networks[n];
+        let tbs = network.identity.certificate.tbs();
         let mut ours = BTreeMap::new();
         for Configured {
             name,
@@ -95,7 +107,7 @@ impl Control<'_, '_> {
                     "neither a multicast address nor a broadcast address of our networks: ignored"
                 );
             }
-            let members = self
+            let members = network
                 .segments
                 .ours
                 .remove(name)
@@ -110,31 +122,51 @@ impl Control<'_, '_> {
                 },
             );
         }
-        if !ours.is_empty() && !self.reports_to_lighthouses() {
+        if !ours.is_empty() && !network.reports_to_lighthouses() {
             log::warn!(
                 "segments need lighthouses we report to (report_interval): \
                  they list the segments' members"
             );
         }
-        self.segments.configured = configured;
-        self.segments.ours = ours;
-        self.publish_segments();
+        network.segments.configured = configured;
+        network.segments.ours = ours;
+    }
+
+    /// What the data plane calls the segments `names` of network `n`: with
+    /// several networks, segments of the same name have nothing to do with
+    /// each other.
+    pub(super) fn segment_names(&self, n: usize, names: &[String]) -> Vec<String> {
+        match self.networks.len() {
+            1 => names.to_vec(),
+            _ => names.iter().map(|name| format!("{n}/{name}")).collect(),
+        }
     }
 
     /// Tell the data plane our segments and their members, if they changed.
     fn publish_segments(&self) {
-        let segments = Segments(
-            self.segments
-                .ours
-                .iter()
-                .map(|(name, s)| Segment {
-                    name: name.as_str().into(),
-                    forward: s.forward.clone(),
-                    open: s.open,
-                    members: s.members.keys().copied().collect(),
-                })
-                .collect(),
-        );
+        let ours = self.networks.iter().enumerate().flat_map(|(n, network)| {
+            let ours = network.segments.ours.iter();
+            ours.map(move |(name, s)| (n, name, s))
+        });
+        let mut segments: Vec<Segment> = ours
+            .map(|(n, name, s)| Segment {
+                name: self.segment_names(n, std::slice::from_ref(name))[0]
+                    .as_str()
+                    .into(),
+                forward: s.forward.clone(),
+                open: s.open,
+                members: s.members.keys().copied().collect(),
+            })
+            .collect();
+        // what the data plane has room for: more than one certificate lists
+        if segments.len() > MAX_OWN_SEGMENTS {
+            crate::limited!(
+                log::Level::Warn, segments = segments.len(), max = MAX_OWN_SEGMENTS;
+                "more segments than fit, over all networks: the last ones are left out"
+            );
+            segments.truncate(MAX_OWN_SEGMENTS);
+        }
+        let segments = Segments(segments);
         if **self.shared.addressing.segments() != segments {
             self.shared.addressing.set_segments(segments);
         }
@@ -142,7 +174,10 @@ impl Control<'_, '_> {
 
     /// Ask `lighthouse` for our segments' members: with every Report.
     pub(super) fn query_segments(&mut self, lighthouse: Ipv6Addr, now: Instant) {
-        let names: Vec<String> = self.segments.ours.keys().cloned().collect();
+        let Some(network) = self.network(lighthouse) else {
+            return;
+        };
+        let names: Vec<String> = network.segments.ours.keys().cloned().collect();
         for segment in names {
             self.send_message(lighthouse, &Message::SegmentQuery { segment }, now);
         }
@@ -164,8 +199,10 @@ impl Control<'_, '_> {
         members: Vec<Ipv6Addr>,
         now: Instant,
     ) {
-        let us = self.shared.our_overlay;
-        let Some(ours) = self.segments.ours.get(&segment) else {
+        let Some(n) = self.network_of(lighthouse) else {
+            return;
+        };
+        let Some(ours) = self.networks[n].segments.ours.get(&segment) else {
             return;
         };
         let has_segment = |member: &Ipv6Addr| {
@@ -177,12 +214,13 @@ impl Control<'_, '_> {
             members.filter(|m| has_segment(m) == Some(listed)).collect()
         };
         let (confirmed, refuted) = (known(true), known(false));
-        let Some(ours) = self.segments.ours.get_mut(&segment) else {
+        let own = &self.shared.addressing.own;
+        let Some(ours) = self.networks[n].segments.ours.get_mut(&segment) else {
             return;
         };
         let mut changed = false;
         for member in members {
-            if member == us {
+            if own.contains(member.to_canonical()) {
                 continue;
             }
             if let Some(by) = ours.members.get_mut(&member) {
@@ -222,18 +260,20 @@ impl Control<'_, '_> {
 
     /// Forget members no lighthouse listed for a few Reports.
     pub(super) fn expire_segment_members(&mut self, now: Instant) {
-        let Some(interval) = self.lighthouse.report_interval else {
-            return;
-        };
-        let lasts = interval * REPORTS_UNTIL_EXPIRY;
         let mut removed = false;
-        for s in self.segments.ours.values_mut() {
-            let before = s.members.len();
-            s.members.retain(|_, by| {
-                by.retain(|_, &mut seen| now < seen + lasts);
-                !by.is_empty()
-            });
-            removed |= s.members.len() != before;
+        for network in &mut self.networks {
+            let Some(interval) = network.lighthouse.report_interval else {
+                continue;
+            };
+            let lasts = interval * REPORTS_UNTIL_EXPIRY;
+            for s in network.segments.ours.values_mut() {
+                let before = s.members.len();
+                s.members.retain(|_, by| {
+                    by.retain(|_, &mut seen| now < seen + lasts);
+                    !by.is_empty()
+                });
+                removed |= s.members.len() != before;
+            }
         }
         if removed {
             self.publish_segments();
@@ -247,8 +287,16 @@ impl Control<'_, '_> {
             return;
         };
         let names = tbs.segments.clone();
+        let Some(n) = self.network_of(node) else {
+            return;
+        };
         for name in names {
-            self.segments.index.entry(name).or_default().insert(node);
+            self.networks[n]
+                .segments
+                .index
+                .entry(name)
+                .or_default()
+                .insert(node);
         }
     }
 
@@ -266,8 +314,11 @@ impl Control<'_, '_> {
             return;
         }
         let asker_issued = asker.issued_at;
+        let Some(n) = self.network_of(from) else {
+            return;
+        };
         let mut candidates: Vec<(u64, Ipv6Addr)> = Vec::new();
-        if let Some(nodes) = self.segments.index.get(&segment) {
+        if let Some(nodes) = self.networks[n].segments.index.get(&segment) {
             let mut current = HashSet::new();
             for &node in nodes {
                 if node == from || !self.records.contains_key(&node) {
@@ -283,9 +334,12 @@ impl Control<'_, '_> {
             if current.len() != nodes.len() {
                 current.extend(nodes.get(&from));
                 if current.is_empty() {
-                    self.segments.index.remove(&segment);
+                    self.networks[n].segments.index.remove(&segment);
                 } else {
-                    self.segments.index.insert(segment.clone(), current);
+                    self.networks[n]
+                        .segments
+                        .index
+                        .insert(segment.clone(), current);
                 }
             }
         }
@@ -293,14 +347,15 @@ impl Control<'_, '_> {
         let count = candidates.len();
         let nodes = rank(candidates);
         if count > MAX_NODES {
-            let last = self.segments.warned.get(&segment);
+            let warned = &mut self.networks[n].segments.warned;
+            let last = warned.get(&segment);
             if last.is_none_or(|&t| now >= t + OVERFLOW_WARNING_INTERVAL) {
                 log::warn!(
                     segment = segment.as_str(), nodes = count, max = MAX_NODES;
                     "segment has more nodes than it can take: those with the oldest \
                      certificates are left out"
                 );
-                self.segments.warned.insert(segment.clone(), now);
+                warned.insert(segment.clone(), now);
             }
         }
         let members = if nodes.contains(&from) {

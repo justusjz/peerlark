@@ -38,8 +38,13 @@ impl Control<'_, '_> {
             return;
         };
         let mut nodes: HashMap<String, Vec<IpAddr>> = HashMap::new();
-        let reporting = self.records.keys().filter_map(|&node| self.peer_tbs(node));
-        for tbs in reporting.chain([self.identity.certificate.tbs()]) {
+        // only the first network's, whose nodes get the answers (see
+        // `ServeTap`)
+        let reporting = self.records.keys().copied();
+        let reporting = reporting
+            .filter(|&node| self.network_of(node) == Some(0))
+            .filter_map(|node| self.peer_tbs(node));
+        for tbs in reporting.chain([self.networks[0].identity.certificate.tbs()]) {
             for hostname in &tbs.hostnames {
                 nodes.entry(hostname.clone()).or_default().extend(tbs.ips());
             }

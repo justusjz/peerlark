@@ -83,14 +83,17 @@ pub mod system_dns;
 
 use std::{
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
     controlplane::{
         cert::{CertError, Certificate, TrustAnchors},
-        control::{Lighthouses, Relays, Server, Settings, Timers, WebSocketSettings},
+        control::{
+            Lighthouses, NetworkSettings, Relays, Server, Settings, Timers, WebSocketSettings,
+            networks_error,
+        },
         handshake::Identity,
         psk::{Psk, PskConfig},
         status::{EnrollmentStatus, NoticeStatus},
@@ -100,6 +103,7 @@ use crate::{
         config::{Config, HostAddr, Source, WebSocketMode},
         files::{LABEL_PRIVATE_KEY, decode_ca, decode_certificate, decode_key, decode_psk},
     },
+    util::prefix::Prefix,
 };
 
 /// The current Unix time, in seconds.
@@ -165,6 +169,74 @@ fn load_identity(config: &Config) -> io::Result<Identity> {
     })
 }
 
+/// The networks of the configuration, the first one first: who we are in
+/// each (see `load_identity`), and its settings. Checks that they fit
+/// together, too.
+fn load_networks(config: &Config) -> io::Result<Vec<NetworkSettings>> {
+    let networks = config
+        .all_networks()
+        .enumerate()
+        .map(|(i, network)| {
+            let identity = load_identity(network).map_err(|e| match (i, &network.name) {
+                (1.., Some(name)) => io::Error::new(e.kind(), format!("network {name}: {e}")),
+                _ => e,
+            })?;
+            Ok(NetworkSettings {
+                name: network.name.clone(),
+                identity,
+                lighthouse: Lighthouses {
+                    lighthouses: network.lighthouses.clone(),
+                    am_lighthouse: network.am_lighthouse,
+                    advertise: network.advertise.clone(),
+                    report_interval: (network.report_interval > 0)
+                        .then(|| Duration::from_secs(network.report_interval)),
+                    require_contact_key: network.require_contact_key,
+                },
+                relay: Relays {
+                    relays: network.relays.clone(),
+                    am_relay: network.am_relay,
+                },
+                rules: network.rules(),
+                segments: network.segments(),
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let named = networks.iter().map(|n| (n.name.as_deref(), &n.identity));
+    if let Some(e) = networks_error(named) {
+        return Err(invalid(e));
+    }
+    // what only works in the first network yet
+    let elsewhere = |addr: IpAddr| {
+        let mut further = networks.iter().skip(1);
+        further.any(|n| {
+            let scope = n.identity.anchors.networks();
+            scope.is_some_and(|s| s.iter().any(|p| p.contains(addr)))
+        })
+    };
+    let mut gateways = config.routes.iter().flat_map(|r| &r.via);
+    if let Some(via) = gateways.find(|via| elsewhere(via.to_canonical())) {
+        return Err(invalid(format!(
+            "[[routes]]: the gateway {} is in one of the [[networks]], but only nodes of the \
+             first network can be gateways yet",
+            via.to_canonical()
+        )));
+    }
+    let mut servers = config.dns.forward.iter().flat_map(|f| &f.servers);
+    if let Some(server) = servers.find(|s| elsewhere(**s)) {
+        return Err(invalid(format!(
+            "[[dns.forward]]: the server {server} is in one of the [[networks]], but only those \
+             of the first network can be asked yet"
+        )));
+    }
+    Ok(networks)
+}
+
+/// Our addresses in all of the networks, the first one's first.
+fn all_addresses(networks: &[NetworkSettings]) -> Vec<Prefix> {
+    let certificates = networks.iter().map(|n| n.identity.certificate.tbs());
+    certificates.flat_map(|c| c.addresses.clone()).collect()
+}
+
 /// The certificate of a configuration without enrollment, checked against
 /// its CAs as `load_identity` does, without reading its key or PSKs: for
 /// who only shows whose it is (see `instance::describe`).
@@ -213,7 +285,7 @@ fn verify_own(config: &Config, certificate: &Certificate) -> io::Result<TrustAnc
 /// the rest (if there is any), but overlay addresses never go through
 /// their gateways (the overlay's addresses are the certificates' to give out; see
 /// `Addressing::gateway`). A default route covers everything, as it's meant to.
-fn warn_overlapping_routes(config: &Config, addresses: &[crate::util::prefix::Prefix]) {
+fn warn_overlapping_routes(config: &Config, addresses: &[Prefix]) {
     for route in config.routes.iter().filter(|r| r.prefix.len() > 0) {
         let overlapping = addresses
             .iter()
@@ -330,7 +402,8 @@ fn dns_client(config: &Config, system: &SystemInfo) -> io::Result<dns::Client> {
     dns::Client::new(servers, hosts)
 }
 
-/// The control thread's settings from the configuration.
+/// The control thread's settings from the configuration, but the networks'
+/// (see `load_networks`).
 fn settings(config: &Config) -> Settings {
     let mut hosts = config.hosts();
     if config.websocket == WebSocketMode::Never {
@@ -347,23 +420,9 @@ fn settings(config: &Config) -> Settings {
                 HostAddr::WebSocket(_) => None,
             }),
         },
-        lighthouse: Lighthouses {
-            lighthouses: config.lighthouses.clone(),
-            am_lighthouse: config.am_lighthouse,
-            advertise: config.advertise.clone(),
-            report_interval: (config.report_interval > 0)
-                .then(|| Duration::from_secs(config.report_interval)),
-            require_contact_key: config.require_contact_key,
-        },
-        relay: Relays {
-            relays: config.relays.clone(),
-            am_relay: config.am_relay,
-        },
-        rules: config.rules(),
         timers: Timers::with_lifetime(Duration::from_secs(config.tunnel_lifetime)),
         max_ciphertext_len: usize::from(config.mtu) + TAG_LEN,
         routes: config.routes(),
-        segments: config.segments(),
         dns_zone: config.dns.serve.as_ref().map(|s| s.zone.clone()),
         enrollment: config.enrolled.as_ref().map(|enrolled| {
             let bundle = enrolled.bundle.bundle();

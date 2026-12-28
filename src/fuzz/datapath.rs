@@ -83,6 +83,7 @@ impl Side {
             peer_overlay,
             addresses: vec![peer_overlay.into(), peer_v4.into()],
             routed: vec![],
+            foreign: Default::default(),
             // from our address to the peer's: where the receive path
             // sees its packets come from (see `receive`)
             endpoint: UdpEndpoint::new(udp(peer).remote, udp(n).local).into(),

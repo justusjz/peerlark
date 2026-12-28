@@ -283,6 +283,7 @@ fn host_route(address: IpAddr) -> Route {
     Route {
         prefix: Prefix::host(address),
         yields: false,
+        source: None,
     }
 }
 

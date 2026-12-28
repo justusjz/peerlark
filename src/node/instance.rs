@@ -17,13 +17,12 @@ use std::{
 use crossbeam_channel::{Receiver, Sender, bounded};
 
 use super::{
-    SystemInfo, dns, dns_client, dns_servers, invalid, load_identity, resolver, settings,
-    warn_overlapping_routes,
+    SystemInfo, all_addresses, dns, dns_client, dns_servers, invalid, load_networks, resolver,
+    settings, warn_overlapping_routes,
 };
 use crate::{
     controlplane::{
-        control::{Command, Control, NetIo, Reload, hostnames},
-        handshake::Identity,
+        control::{Command, Control, NetIo, NetworkSettings, Reload, hostnames},
         hosts::{DnsReply, Lookups},
         status::{ConntrackStatus, DnsStatus, Hostmap, RelayStatus, Status},
     },
@@ -73,9 +72,10 @@ const CONNTRACK_PER_PEER: usize = CONNTRACK_MAX / 16;
 /// `VpnService.Builder`).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Interface {
-    /// The certificate's name.
+    /// The certificate's name (the first network's).
     pub name: String,
-    /// Our addresses, from the certificate, with their networks' lengths.
+    /// Our addresses in all networks, from the certificates, with their
+    /// networks' lengths.
     pub addresses: Vec<Prefix>,
     /// The overlay networks (those of our addresses), and the `routes`.
     pub routes: Vec<Prefix>,
@@ -89,8 +89,9 @@ pub struct Interface {
 /// Check a configuration as `Prepared::new` would (certificate, key, CAs,
 /// PSKs), and say what its TUN device needs.
 pub fn inspect(config: &Config) -> io::Result<Interface> {
-    let identity = load_identity(config)?;
-    interface(config, &identity.certificate)
+    let networks = load_networks(config)?;
+    let name = networks[0].identity.certificate.tbs().name.clone();
+    interface(config, name, all_addresses(&networks))
 }
 
 /// What `inspect` says, for a configuration without enrollment, with the
@@ -99,29 +100,37 @@ pub fn inspect(config: &Config) -> io::Result<Interface> {
 /// shouldn't hold its key for that. That the key is the certificate's
 /// shows when the network connects.
 pub fn describe(config: &Config) -> io::Result<Interface> {
-    interface(config, &super::load_certificate(config)?)
+    let certificates = config
+        .all_networks()
+        .map(super::load_certificate)
+        .collect::<io::Result<Vec<_>>>()?;
+    let name = certificates[0].tbs().name.clone();
+    let addresses = certificates.iter().flat_map(|c| c.tbs().addresses.clone());
+    interface(config, name, addresses.collect())
 }
 
-fn interface(
-    config: &Config,
-    certificate: &crate::controlplane::cert::Certificate,
-) -> io::Result<Interface> {
-    let tbs = certificate.tbs();
+fn interface(config: &Config, name: String, addresses: Vec<Prefix>) -> io::Result<Interface> {
     let mut routes: Vec<Prefix> = Vec::new();
-    let networks = tbs.addresses.iter().map(|a| a.network());
+    let networks = addresses.iter().map(|a| a.network());
     for route in networks.chain(config.routes.iter().map(|r| r.prefix)) {
         if !routes.contains(&route) {
             routes.push(route);
         }
     }
-    let dns = resolver_addresses(config, &tbs.addresses)?;
+    let dns = resolver_addresses(config, &addresses)?;
     Ok(Interface {
-        name: tbs.name.clone(),
-        addresses: tbs.addresses.clone(),
+        name,
+        addresses,
         routes,
         mtu: config.mtu,
         dns,
     })
+}
+
+/// Our addresses in each network.
+fn addresses_by_network(networks: &[NetworkSettings]) -> Vec<Vec<Prefix>> {
+    let certificates = networks.iter().map(|n| n.identity.certificate.tbs());
+    certificates.map(|c| c.addresses.clone()).collect()
 }
 
 /// With `[dns] resolver`, the zones that have servers of their own (the
@@ -181,7 +190,9 @@ pub enum Tun {
 /// A node with everything opened, nothing running yet.
 pub struct Prepared {
     config: Arc<Config>,
-    identity: Identity,
+    networks: Vec<NetworkSettings>,
+    /// Ours in all of them.
+    addresses: Vec<Prefix>,
     devices: Vec<Arc<TunDevice>>,
     sockets: Vec<UdpSocket>,
     /// The same ones, which `sys::underlay` keeps out of the tunnel for as
@@ -274,9 +285,10 @@ impl Prepared {
         tun: Tun,
         given: Option<(Vec<UdpSocket>, Option<TcpListener>)>,
     ) -> io::Result<Prepared> {
-        let identity = load_identity(&config)?;
-        warn_overlapping_routes(&config, &identity.certificate.tbs().addresses);
-        let resolver = resolver_addresses(&config, &identity.certificate.tbs().addresses)?;
+        let networks = load_networks(&config)?;
+        let addresses = all_addresses(&networks);
+        warn_overlapping_routes(&config, &addresses);
+        let resolver = resolver_addresses(&config, &addresses)?;
         // the files' texts (keys among them) aren't needed anymore
         config.forget_files();
         #[cfg(unix)]
@@ -287,8 +299,8 @@ impl Prepared {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Tun::Create => crate::dataplane::tun::create_device(
                 config.tun_name.as_deref(),
-                &identity.certificate.tbs().addresses,
-                &config.device_routes(),
+                &addresses,
+                &config.device_routes(&addresses),
                 config.mtu,
                 config.tun_queues,
             )?,
@@ -368,11 +380,10 @@ impl Prepared {
             false => resolver::ZoneSockets::new(),
         };
         // on the TUN device's addresses: only now that it has them
-        let addresses = &identity.certificate.tbs().addresses;
         let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
         let overlay_servers = match resolver.is_empty() {
             true => Vec::new(),
-            false => resolver::overlay_servers(&config.dns.forward, addresses, &routes)
+            false => resolver::overlay_servers(&config.dns.forward, &addresses, &routes)
                 .map_err(invalid)?,
         };
         // in the apps, the app asks the system
@@ -381,7 +392,7 @@ impl Prepared {
             .then(|| resolver::usual_servers(&dns_servers(&config, &system.usual_servers)));
         let sources = match resolver.is_empty() {
             true => Vec::new(),
-            false => resolver::overlay_sources(addresses),
+            false => resolver::overlay_sources(&addresses),
         };
         let overlay_reserved = sources
             .into_iter()
@@ -396,7 +407,8 @@ impl Prepared {
             .collect::<io::Result<Vec<_>>>()?;
         Ok(Prepared {
             config: Arc::new(config),
-            identity,
+            networks,
+            addresses,
             devices,
             sockets,
             followed,
@@ -435,9 +447,9 @@ impl Prepared {
         &self.tun_name
     }
 
-    /// Our addresses, from the certificate.
+    /// Our addresses in all networks, from the certificates.
     pub fn addresses(&self) -> &[Prefix] {
-        &self.identity.certificate.tbs().addresses
+        &self.addresses
     }
 
     /// The configuration the node runs with.
@@ -449,17 +461,28 @@ impl Prepared {
     /// which owns what they share; errors after this point are returned
     /// by `Node::wait`.
     pub fn start(self) -> io::Result<Node> {
-        let tbs = self.identity.certificate.tbs();
-        let addresses = tbs.addresses.clone();
+        let addresses = self.addresses.clone();
+        let per_network = addresses_by_network(&self.networks);
+        for network in &self.networks[1..] {
+            let tbs = network.identity.certificate.tbs();
+            log::info!(
+                network = network.name.as_deref().unwrap_or_default(),
+                name = tbs.name.as_str(),
+                addresses = tbs.addresses.iter().map(Prefix::to_string).collect::<Vec<_>>().join(",").as_str(),
+                groups = tbs.groups.join(",").as_str();
+                "also in this network"
+            );
+        }
+        let tbs = self.networks[0].identity.certificate.tbs();
         log::info!(
             name = tbs.name.as_str(),
-            addresses = addresses.iter().map(Prefix::to_string).collect::<Vec<_>>().join(",").as_str(),
+            addresses = tbs.addresses.iter().map(Prefix::to_string).collect::<Vec<_>>().join(",").as_str(),
             groups = tbs.groups.join(",").as_str(),
             port = self.port,
             tun = self.tun_name.as_str();
             "started"
         );
-        let served = self.config.rules().served();
+        let served = self.config.served();
         if !served.is_empty() {
             // a rule with a broad local_cidrs makes us forward far: say so
             log::info!(networks:% = served; "serving networks behind this node");
@@ -474,6 +497,7 @@ impl Prepared {
             config: self.config.clone(),
             fixed_device: self.fixed_device,
             addresses,
+            per_network,
             has_dns: self.dns.is_some(),
             listen: SocketAddr::new(self.config.listen.ip(), self.port),
             commands: commands_tx.clone(),
@@ -507,7 +531,8 @@ impl Prepared {
     ) -> io::Result<()> {
         let Prepared {
             config,
-            identity,
+            networks,
+            addresses,
             devices,
             sockets,
             followed: _followed,
@@ -554,7 +579,7 @@ impl Prepared {
         // input's ring may need two more: one to rebuild an output with the
         // packets it reassembled from fragments, and one for its firewall's
         // answers to them.
-        let forward_outputs = if config.am_relay {
+        let forward_outputs = if config.relays_anywhere() {
             config.udp_sockets * RING_CAPACITY
         } else {
             0
@@ -589,7 +614,6 @@ impl Prepared {
         let (handshakes_tx, handshakes_rx) = bounded(1024);
         // ICMP errors, which anyone can send, in a channel of their own
         let (errors_tx, errors_rx) = bounded(crate::controlplane::control::ERRORS_CAPACITY);
-        let addresses = &identity.certificate.tbs().addresses;
         // the resolver's packets, from the workers to its thread
         let (resolver_tx, resolver_rx) = bounded(crate::dataplane::resolver::QUEUE);
         let tap = (!resolver.is_empty()).then(|| ResolverTap::new(&resolver, resolver_tx));
@@ -602,7 +626,9 @@ impl Prepared {
         });
         // peers' DNS queries, from the workers to our server
         let (serve_tx, serve_rx) = bounded(crate::dataplane::resolver::QUEUE);
-        let serve_tap = serve.then(|| ServeTap::new(serve_tx));
+        let first = networks[0].identity.certificate.tbs();
+        let first = PrefixSet::new(first.ips().map(Prefix::host));
+        let serve_tap = serve.then(|| ServeTap::new(serve_tx, first));
         // packets to the networks we serve, from the workers to the
         // gateway proxy
         let (gateway_tx, gateway_rx) =
@@ -624,13 +650,12 @@ impl Prepared {
             output_pool: &output_pool,
             control: control_tx,
             handshakes: handshakes_tx,
-            our_overlay: identity.certificate.tbs().address(),
             addressing: Addressing::new(
                 PrefixSet::new(addresses.iter().map(|n| Prefix::host(n.addr()))),
-                config.rules().served(),
+                config.served(),
                 config.routes(),
             )
-            .with_networks(addresses),
+            .with_networks(&addresses),
             tun_offload: devices[0].offload,
             epoch: Instant::now(),
             counters: worker::counters(config.threads),
@@ -983,7 +1008,7 @@ impl Prepared {
                     TunSink::new(devices[0].clone()),
                 );
                 let mut control = Control::new(
-                    identity,
+                    networks,
                     &shared,
                     Box::new(io),
                     settings(&config),
@@ -1054,7 +1079,9 @@ pub struct Node {
     /// See `Prepared::fixed_device`: otherwise, whoever reloads sets the
     /// device's MTU and routes, and the node follows.
     fixed_device: bool,
+    /// Ours in all networks, and in each.
     addresses: Vec<Prefix>,
+    per_network: Vec<Vec<Prefix>>,
     /// Whether there's a DNS client, for host names.
     has_dns: bool,
     /// Where the UDP sockets are bound (with the port, if `listen` left it
@@ -1140,9 +1167,15 @@ impl Node {
                  this needs a restart",
             ));
         }
-        let identity = load_identity(&config)?;
-        warn_overlapping_routes(&config, &identity.certificate.tbs().addresses);
-        resolver_addresses(&config, &identity.certificate.tbs().addresses)?;
+        let networks = load_networks(&config)?;
+        if networks.len() != self.per_network.len() {
+            return Err(invalid(
+                "[[networks]] has more or fewer networks; that needs a restart",
+            ));
+        }
+        let addresses = all_addresses(&networks);
+        warn_overlapping_routes(&config, &addresses);
+        resolver_addresses(&config, &addresses)?;
         // the resolver takes new zones right away (starting it needs a
         // restart, and in the apps, turning it off, too)
         let zones = match &self.zones {
@@ -1162,7 +1195,7 @@ impl Node {
             }
             _ => None,
         };
-        if identity.certificate.tbs().addresses != self.addresses {
+        if addresses_by_network(&networks) != self.per_network {
             return Err(invalid(
                 "the new certificate has other addresses; changing them needs a restart",
             ));
@@ -1227,7 +1260,7 @@ impl Node {
             }
         }
         let reload = Reload {
-            identity,
+            networks,
             settings: settings(&config),
         };
         self.commands
@@ -1423,6 +1456,81 @@ mod tests {
         p[44..46].copy_from_slice(&(udp_len as u16).to_be_bytes());
         p[48..].copy_from_slice(payload);
         p
+    }
+
+    /// A configuration for the networks fd0a::/64 and fd0b::/64 (or what
+    /// the second one's CA is given).
+    fn two_networks(second: &str, extra: &str) -> Config {
+        let mut text = String::new();
+        for (i, (name, scope)) in [("home", "fd0a::/64"), ("work", second)].iter().enumerate() {
+            let ca_key = SigningKey::generate();
+            let ca = encode_ca(&TrustAnchor {
+                public_key: ca_key.public_key().clone(),
+                name: None,
+                not_after: None,
+                networks: Some(vec![scope.parse().unwrap()]),
+            });
+            let key = SigningKey::generate();
+            let address = ["fd0a::2/64", "fd0b::2/64"][i];
+            let tbs = Tbs {
+                name: format!("node-{name}"),
+                addresses: vec![address.parse().unwrap()],
+                groups: vec![],
+                segments: vec![],
+                hostnames: vec![],
+                issued_at: 0,
+                not_after: crate::node::now() + 86_400,
+                public_key: key.public_key().clone(),
+            };
+            if i > 0 {
+                text += "[[networks]]\n";
+            }
+            text += &format!(
+                "name = \"{name}\"\ncertificate = \"\"\"\n{}\"\"\"\nkey = \"\"\"\n{}\"\"\"\n\
+                 ca = [\"\"\"\n{ca}\"\"\"]\n",
+                encode_certificate(&Certificate::issue(tbs, &ca_key)),
+                *encode_key(LABEL_PRIVATE_KEY, &key),
+            );
+        }
+        Config::parse(&format!("{text}{extra}")).unwrap()
+    }
+
+    #[test]
+    fn a_device_for_several_networks() {
+        let config = two_networks("fd0b::/64", "");
+        let interface = inspect(&config).unwrap();
+        assert_eq!(interface.name, "node-home");
+        let both: Vec<Prefix> = ["fd0a::2/64", "fd0b::2/64"]
+            .map(|a| a.parse().unwrap())
+            .into();
+        assert_eq!(interface.addresses, both);
+        let networks: Vec<Prefix> = both.iter().map(|a| a.network()).collect();
+        assert_eq!(interface.routes, networks);
+        assert_eq!(describe(&config).unwrap(), interface);
+    }
+
+    #[test]
+    fn networks_that_dont_go_together() {
+        let error = |second: &str, extra: &str| {
+            let error = inspect(&two_networks(second, extra)).unwrap_err();
+            error.to_string()
+        };
+        let e = error("fd00::/8", "");
+        assert!(e.contains("addresses in common"), "{e}");
+        let e = error("fd0b::/72", "");
+        assert!(
+            e.contains("network work") && e.contains("larger than"),
+            "{e}"
+        );
+        // gateways and zones' servers: only in the first one yet
+        let route = |via| format!("[[routes]]\nprefix = \"192.168.1.0/24\"\nvia = \"{via}\"\n");
+        inspect(&two_networks("fd0b::/64", &route("fd0a::1"))).unwrap();
+        let e = error("fd0b::/64", &route("fd0b::1"));
+        assert!(e.contains("the gateway fd0b::1"), "{e}");
+        let forward = "[dns]\nresolver = true\n[[dns.forward]]\nzones = [\"work.internal\"]\n\
+                       servers = [\"fd0b::1\"]\n";
+        let e = error("fd0b::/64", forward);
+        assert!(e.contains("the server fd0b::1"), "{e}");
     }
 
     #[test]

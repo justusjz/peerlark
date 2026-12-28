@@ -671,7 +671,7 @@ fn deliver_checked(
     // to our own DNS server
     if let Some(tap) = ctx.serve_tap
         && multicast.is_none()
-        && let Some(taken) = tap.take(packet, ctx.addressing)
+        && let Some(taken) = tap.take(packet)
     {
         match taken {
             true => ctx.stats.dns_served += 1,
@@ -787,13 +787,17 @@ fn check_ip<'a>(
     if addressing.in_overlay(src) && !tunnel.addresses().contains(&src) {
         return Err(IpError::Spoofed);
     }
+    // nothing passes from one of our networks into another one
+    if sources.is_foreign(dst) {
+        return Err(IpError::WrongDestination);
+    }
     if addressing.is_local(dst) {
         return Ok((packet, None));
     }
     if !addressing.is_unicast(dst)
         && let Some(port) = udp_port(packet)
         && let Some(access) = addressing.segments().accepts(tunnel.segments(), dst, port)
-        && let Some(local) = addressing.first_like(dst)
+        && let Some(local) = addressing.first_like(dst, sources)
     {
         return Ok((packet, Some((local, access))));
     }
@@ -858,7 +862,10 @@ fn relay(
             // We relay for the nodes that registered with us: to them, and
             // from them (their answers), but not between two others.
             let from = tunnel.peer_overlay();
-            if !ctx.relay.may_forward(from, peer, ctx.tick) {
+            // nor from one of our networks to another one
+            if tunnel.sources().is_foreign(peer.to_canonical())
+                || !ctx.relay.may_forward(from, peer, ctx.tick)
+            {
                 ctx.stats.relay_dropped += 1;
                 return;
             }
@@ -902,7 +909,10 @@ fn relay(
                 report_too_big(tunnel, peer, size, ctx);
             }
         }
-        DELIVER | DELIVER_CE if ctx.relay.accepts(tunnel.peer_overlay(), peer) => {
+        DELIVER | DELIVER_CE
+            if ctx.relay.accepts(tunnel.peer_overlay(), peer)
+                && !tunnel.sources().is_foreign(peer.to_canonical()) =>
+        {
             // `peer` sent it; answers go back through the same relay
             let src = Endpoint::Relay {
                 relay: tunnel.peer_overlay(),
@@ -1016,6 +1026,7 @@ mod tests {
                 peer_overlay: overlay,
                 addresses: vec![overlay.into(), v4(overlay).into()],
                 routed: vec![],
+                foreign: Default::default(),
                 endpoint: endpoint(),
                 algorithm: AeadAlgorithm::ChaCha20Poly1305,
                 send_key: send.clone(),
@@ -1215,7 +1226,10 @@ mod tests {
     fn dns_queries_go_to_our_own_server() {
         let mut s = setup();
         let (tx, rx) = bounded(1);
-        s.serve_tap = Some(Box::leak(Box::new(ServeTap::new(tx))));
+        s.serve_tap = Some(Box::leak(Box::new(ServeTap::new(
+            tx,
+            s.addressing.own.clone(),
+        ))));
         let packet = |protocol: u8, port: u16| {
             let mut body = 40000u16.to_be_bytes().to_vec();
             body.extend(port.to_be_bytes());
@@ -1645,11 +1659,14 @@ mod tests {
         let mut s = setup();
         s.table
             .with_id(OUR_ID, |t| {
-                t.set_routed(&[
-                    routed("10.1.2.0/24", true),
-                    routed("10.1.0.0/16", false),
-                    routed("10.0.0.0/8", true),
-                ])
+                t.set_routed(
+                    &[
+                        routed("10.1.2.0/24", true),
+                        routed("10.1.0.0/16", false),
+                        routed("10.0.0.0/8", true),
+                    ],
+                    Default::default(),
+                )
             })
             .unwrap();
         let from = |src: [u8; 4]| ipv4_packet(Ipv4Addr::from(src), US_V4, b"routed");
@@ -1673,7 +1690,9 @@ mod tests {
     fn routes_never_cover_overlay_sources() {
         let mut s = setup();
         s.table
-            .with_id(OUR_ID, |t| t.set_routed(&[routed("10.0.0.0/8", true)]))
+            .with_id(OUR_ID, |t| {
+                t.set_routed(&[routed("10.0.0.0/8", true)], Default::default())
+            })
             .unwrap();
         let behind = Ipv4Addr::new(10, 9, 9, 9);
         let other_node = Ipv4Addr::new(10, 42, 0, 99);
@@ -2033,6 +2052,7 @@ mod tests {
             peer_overlay: TARGET,
             addresses: vec![TARGET.into()],
             routed: vec![],
+            foreign: Default::default(),
             endpoint: endpoint(),
             algorithm: AeadAlgorithm::ChaCha20Poly1305,
             send_key: Zeroizing::new([5; KEY_LEN]),
@@ -2063,6 +2083,7 @@ mod tests {
             peer_overlay: US,
             addresses: vec![US.into()],
             routed: vec![],
+            foreign: Default::default(),
             endpoint: endpoint(),
             algorithm: AeadAlgorithm::ChaCha20Poly1305,
             send_key: Zeroizing::new([6; KEY_LEN]),
@@ -2094,6 +2115,7 @@ mod tests {
             peer_overlay: TARGET,
             addresses: vec![TARGET.into()],
             routed: vec![],
+            foreign: Default::default(),
             endpoint: "[2001:db8::3]:4242"
                 .parse::<std::net::SocketAddr>()
                 .unwrap()
@@ -2155,6 +2177,7 @@ mod tests {
             peer_overlay,
             addresses: vec![peer_overlay.into()],
             routed: vec![],
+            foreign: Default::default(),
             endpoint: "[2001:db8::3]:4242"
                 .parse::<std::net::SocketAddr>()
                 .unwrap()

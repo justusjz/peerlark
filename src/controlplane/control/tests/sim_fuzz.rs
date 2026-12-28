@@ -630,8 +630,7 @@ impl Harness {
                 }
                 let kind = r.u8();
                 let arg = r.u8();
-                let blocked = *self.sim.nodes[self.node(arg)]
-                    .control
+                let blocked = *self.sim.nodes[self.node(arg)].control.networks[0]
                     .identity
                     .certificate
                     .id();

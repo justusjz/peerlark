@@ -58,7 +58,13 @@ fn new_address_request(if_index: u32, addr: IpAddr, prefix_len: u8, seq: u32) ->
         IpAddr::V6(a) => (libc::AF_INET6, a.octets().to_vec()),
     };
     // ifaddrmsg: family, prefix length, flags, scope (universe), index
-    let mut body = vec![family as u8, prefix_len, 0, libc::RT_SCOPE_UNIVERSE];
+    // on TUN, nobody could have the address already: without looking for
+    // one (nodad), an IPv6 address can be a route's source right away
+    let flags = match addr {
+        IpAddr::V4(_) => 0,
+        IpAddr::V6(_) => libc::IFA_F_NODAD as u8,
+    };
+    let mut body = vec![family as u8, prefix_len, flags, libc::RT_SCOPE_UNIVERSE];
     body.extend_from_slice(&if_index.to_ne_bytes());
     // on a point-to-point link, IFA_ADDRESS would be the peer's address;
     // TUN isn't one here, so both are ours, as `ip addr add` sends them
@@ -114,6 +120,11 @@ fn route_body(if_index: u32, route: Route) -> Vec<u8> {
     body.extend(attr(libc::RTA_OIF, &if_index.to_ne_bytes()));
     if route.yields {
         body.extend(attr(libc::RTA_PRIORITY, &YIELDING_METRIC.to_ne_bytes()));
+    }
+    match route.source {
+        Some(IpAddr::V4(a)) => body.extend(attr(libc::RTA_PREFSRC, &a.octets())),
+        Some(IpAddr::V6(a)) => body.extend(attr(libc::RTA_PREFSRC, &a.octets())),
+        None => {}
     }
     body
 }
@@ -459,6 +470,7 @@ mod tests {
         let mut route = Route {
             prefix: "192.168.100.0/24".parse().unwrap(),
             yields: false,
+            source: None,
         };
         let m = new_route_request(7, route, 3);
         // header, rtmsg, RTA_DST (4 + 4), RTA_OIF (4 + 4)
@@ -488,10 +500,18 @@ mod tests {
         assert_eq!(y.len(), m.len() + 8);
         assert_eq!(u16::from_ne_bytes([y[46], y[47]]), libc::RTA_PRIORITY);
         assert_eq!(u32::from_ne_bytes(y[48..52].try_into().unwrap()), 4096);
+        // one with a source: also RTA_PREFSRC (4 + 4)
+        route.yields = false;
+        route.source = Some("10.0.0.1".parse().unwrap());
+        let s = new_route_request(7, route, 3);
+        assert_eq!(s[16..m.len()], m[16..]);
+        assert_eq!(u16::from_ne_bytes([s[46], s[47]]), libc::RTA_PREFSRC);
+        assert_eq!(&s[48..], &[10, 0, 0, 1]);
         // IPv6: a 16-byte destination
         let route = Route {
             prefix: "2001:db8::/32".parse().unwrap(),
             yields: false,
+            source: None,
         };
         let m = new_route_request(7, route, 3);
         assert_eq!(m.len(), 16 + 12 + 20 + 8);
@@ -503,6 +523,7 @@ mod tests {
         let route = Route {
             prefix: "192.168.100.0/24".parse().unwrap(),
             yields: true,
+            source: None,
         };
         let add = new_route_request(7, route, 3);
         let delete = delete_route_request(7, route, 3);

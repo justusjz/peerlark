@@ -10,6 +10,7 @@
 #[cfg(test)]
 mod alt_path;
 mod lan;
+mod networks;
 #[cfg(fuzzing)]
 pub(crate) mod sim_fuzz;
 
@@ -252,9 +253,19 @@ struct NodeSpec {
     /// Whether the node accepts WebSocket connections, at its address (any
     /// port).
     websocket_listen: bool,
+    /// Further networks the node is in: only what is a network's counts
+    /// (certificate, CAs, lighthouses, relays, rules, segments); `hosts`,
+    /// routes and the rest are the node's.
+    further: Vec<NodeSpec>,
 }
 
 impl NodeSpec {
+    /// Its addresses in all networks.
+    fn all_addresses(&self) -> Vec<Prefix> {
+        let further = self.further.iter().flat_map(NodeSpec::addresses);
+        self.addresses().into_iter().chain(further).collect()
+    }
+
     fn addresses(&self) -> Vec<Prefix> {
         if self.addresses.is_empty() {
             let overlay: Ipv6Addr = self.overlay.parse().unwrap();
@@ -326,6 +337,7 @@ fn spec(
         hostnames: vec![],
         websocket: WebSocketSettings::default(),
         websocket_listen: false,
+        further: vec![],
     }
 }
 
@@ -425,12 +437,22 @@ fn make_settings(spec: &NodeSpec) -> Settings {
     Settings {
         hosts,
         websocket: spec.websocket.clone(),
-        lighthouse: spec.lighthouse.clone(),
-        relay: spec.relay.clone(),
-        rules: spec.rules.clone(),
         timers: spec.timers.clone(),
         max_ciphertext_len: spec.mtu + TAG_LEN,
         routes: spec_routes(spec),
+        dns_zone: spec.lighthouse.am_lighthouse.then(|| "internal".into()),
+        enrollment: None,
+    }
+}
+
+/// The network `spec` is about, with our `identity` there.
+fn make_network(spec: &NodeSpec, identity: Identity) -> NetworkSettings {
+    NetworkSettings {
+        name: None,
+        identity,
+        lighthouse: spec.lighthouse.clone(),
+        relay: spec.relay.clone(),
+        rules: spec.rules.clone(),
         segments: spec
             .segments
             .iter()
@@ -440,9 +462,21 @@ fn make_settings(spec: &NodeSpec) -> Settings {
                 open: false,
             })
             .collect(),
-        dns_zone: spec.lighthouse.am_lighthouse.then(|| "internal".into()),
-        enrollment: None,
     }
+}
+
+/// The networks of `spec`: its own, with `identity`, and the further ones.
+fn make_networks(cas: &[SigningKey], spec: &NodeSpec, identity: Identity) -> Vec<NetworkSettings> {
+    let further = spec.further.iter().map(|spec| NetworkSettings {
+        name: Some(format!("network of {}", spec.overlay)),
+        ..make_network(spec, make_identity(cas, spec))
+    });
+    let networks: Vec<_> = std::iter::once(make_network(spec, identity))
+        .chain(further)
+        .collect();
+    let named = networks.iter().map(|n| (n.name.as_deref(), &n.identity));
+    assert_eq!(networks_error(named), None);
+    networks
 }
 
 fn spec_routes(spec: &NodeSpec) -> crate::dataplane::addressing::Routes {
@@ -489,13 +523,12 @@ fn make_node_at(cas: &[SigningKey], spec: NodeSpec, start: Instant, now: Instant
         output_pool,
         control: control_tx,
         handshakes: handshakes_tx,
-        our_overlay: overlay,
         addressing: Addressing::new(
-            PrefixSet::new(spec.addresses().iter().map(|n| Prefix::host(n.addr()))),
+            PrefixSet::new(spec.all_addresses().iter().map(|n| Prefix::host(n.addr()))),
             spec.rules.served(),
             spec_routes(&spec),
         )
-        .with_networks(&spec.addresses()),
+        .with_networks(&spec.all_addresses()),
         tun_offload: TunOffload::TcpUdp,
         epoch: start,
         counters: crate::dataplane::worker::counters(1),
@@ -516,7 +549,7 @@ fn make_node_at(cas: &[SigningKey], spec: NodeSpec, start: Instant, now: Instant
         overlay,
         control: {
             let mut control = Control::new(
-                identity,
+                make_networks(cas, &spec, identity),
                 shared,
                 Box::new(io.clone()),
                 make_settings(&spec),
@@ -623,7 +656,7 @@ impl Sim {
             make_identity(&self.cas, &spec)
         } else {
             // same certificate and key, possibly different CAs
-            let current = &node.control.identity;
+            let current = &node.control.networks[0].identity;
             Identity {
                 certificate: current.certificate.clone(),
                 key: current.key.clone(),
@@ -635,10 +668,11 @@ impl Sim {
             }
         };
         let settings = make_settings(&spec);
+        let networks = make_networks(&self.cas, &spec, identity);
         let now = self.now;
         let node = &mut self.nodes[i];
         node.spec = spec;
-        node.control.reload(Reload { identity, settings }, now);
+        node.control.reload(Reload { networks, settings }, now);
         self.pump(i);
     }
 
@@ -1544,7 +1578,10 @@ fn peers_follow_a_network_change() {
 #[test]
 fn rejected_handshake_is_abandoned() {
     let mut sim = Sim::pair();
-    sim.nodes[1].control.identity.accepted_suites.clear();
+    sim.nodes[1].control.networks[0]
+        .identity
+        .accepted_suites
+        .clear();
     sim.send(0, 1, b"x");
     sim.advance(Duration::from_secs(1));
     // the rejection ended the handshake right away, without retries
@@ -2071,7 +2108,7 @@ fn members_that_stop_reporting_are_forgotten() {
     assert_eq!(members(&sim, 1), [sim.nodes[2].overlay]);
     // B stops reporting (e.g. it's gone): the lighthouse leaves it out
     // after a few missed Reports, and A after a few answers without it
-    sim.nodes[2].control.lighthouse.report_interval = None;
+    sim.nodes[2].control.networks[0].lighthouse.report_interval = None;
     sim.advance(Duration::from_secs(120));
     assert!(members(&sim, 1).is_empty());
 }
@@ -2142,7 +2179,7 @@ fn lighthouse_publishes_the_hostnames_of_who_reports() {
         ["10.42.0.2", "10.42.0.3", "fd00::2", "fd00::3"]
     );
     // B stops reporting: the shared name is A's alone, B's own is gone
-    sim.nodes[2].control.lighthouse.report_interval = None;
+    sim.nodes[2].control.networks[0].lighthouse.report_interval = None;
     sim.advance(Duration::from_secs(60));
     assert_eq!(find("web"), ["10.42.0.2", "fd00::2"]);
     assert!(find("b").is_empty());
@@ -2547,7 +2584,7 @@ fn peers_found_through_the_lighthouse_hide() {
     assert_eq!(hidden_tunnels(&sim, 1, 0), [false]);
     let b = sim.nodes[2].overlay;
     // the lighthouse has B's key from its Report
-    let key = sim.nodes[2].control.contact_keys.current();
+    let key = sim.nodes[2].control.networks[0].contact_keys.current();
     assert_eq!(sim.nodes[0].control.records[&b].contact_key, Some(key));
     sim.send(1, 2, b"hidden");
     sim.advance(Duration::from_secs(2));
@@ -2589,10 +2626,12 @@ fn rekeys_ask_the_lighthouse_for_the_key() {
     let punches = sim.nodes[2].rx.punches;
     // B replaces its key twice: the one A has is no longer accepted
     for _ in 0..3 {
-        let next = sim.nodes[2].control.contact_keys.next_rotation();
-        sim.nodes[2].control.contact_keys.rotate(next);
+        let next = sim.nodes[2].control.networks[0]
+            .contact_keys
+            .next_rotation();
+        sim.nodes[2].control.networks[0].contact_keys.rotate(next);
     }
-    sim.nodes[2].control.next_report = sim.now;
+    sim.nodes[2].control.networks[0].next_report = sim.now;
     // several lifetimes, with traffic so that A rekeys
     for i in 0..12 {
         sim.send(1, 2, format!("{i}").as_bytes());
@@ -2624,11 +2663,13 @@ fn rekeys_follow_the_first_answer() {
     let b = sim.nodes[2].overlay;
     // B no longer accepts the key A has, and the lighthouse has none (B's
     // Reports would bring it back: they come rarely here)
-    sim.nodes[2].control.lighthouse.report_interval = Some(Duration::from_secs(300));
-    sim.nodes[2].control.next_report = sim.now + Duration::from_secs(300);
+    sim.nodes[2].control.networks[0].lighthouse.report_interval = Some(Duration::from_secs(300));
+    sim.nodes[2].control.networks[0].next_report = sim.now + Duration::from_secs(300);
     for _ in 0..3 {
-        let next = sim.nodes[2].control.contact_keys.next_rotation();
-        sim.nodes[2].control.contact_keys.rotate(next);
+        let next = sim.nodes[2].control.networks[0]
+            .contact_keys
+            .next_rotation();
+        sim.nodes[2].control.networks[0].contact_keys.rotate(next);
     }
     sim.nodes[0]
         .control
@@ -3435,7 +3476,7 @@ fn reload_closes_tunnels_to_blocked_peers() {
     sim.advance(Duration::from_secs(1));
     assert_eq!(sim.payloads(1).len(), 2);
     // B blocks C's certificate
-    let c = *sim.nodes[2].control.identity.certificate.id();
+    let c = *sim.nodes[2].control.networks[0].identity.certificate.id();
     sim.reload(1, false, |s| {
         s.blocked.certificates.insert(c);
     });
@@ -3446,7 +3487,11 @@ fn reload_closes_tunnels_to_blocked_peers() {
     sim.advance(Duration::from_secs(2));
     assert_eq!(sim.payloads(1).len(), 2);
     // and then A's key
-    let a = sim.nodes[0].control.identity.key.public_key().fingerprint();
+    let a = sim.nodes[0].control.networks[0]
+        .identity
+        .key
+        .public_key()
+        .fingerprint();
     sim.reload(1, false, |s| {
         s.blocked.keys.insert(a);
     });
@@ -3464,7 +3509,7 @@ fn peer_blocked_during_its_handshake_gets_no_tunnel() {
     // B answered message 1, message 3 isn't there yet
     sim.advance(Duration::from_millis(150));
     assert_eq!(sim.tunnels(1, 0), 0);
-    let a = *sim.nodes[0].control.identity.certificate.id();
+    let a = *sim.nodes[0].control.networks[0].identity.certificate.id();
     sim.reload(1, false, |s| {
         s.blocked.certificates.insert(a);
     });
@@ -3501,7 +3546,10 @@ fn a_renewed_certificate_supersedes_the_old_one() {
     let mut sim = Sim::pair();
     sim.send(0, 1, b"first");
     sim.advance(Duration::from_secs(1));
-    let old = sim.nodes[1].control.identity.certificate.clone();
+    let old = sim.nodes[1].control.networks[0]
+        .identity
+        .certificate
+        .clone();
     // B gets a new certificate with a new key, as on every renewal
     sim.reload(1, true, |_| {});
     sim.advance(Duration::from_secs(1));
@@ -3512,7 +3560,11 @@ fn a_renewed_certificate_supersedes_the_old_one() {
     // certificate again
     assert_eq!(sim.tunnels(0, 1), 1);
     let a = &sim.nodes[0].control;
-    assert!(!a.claims.allows(&old, &a.identity.anchors));
+    assert!(
+        !a.networks[0]
+            .claims
+            .allows(&old, &a.networks[0].identity.anchors)
+    );
     assert!(
         a.peers[&sim.nodes[1].overlay]
             .tunnels
@@ -3554,7 +3606,7 @@ fn a_newer_certificate_takes_over_a_colliding_address() {
 
 /// The ID of node `i`'s certificate.
 fn certificate_id(sim: &Sim, i: usize) -> [u8; 32] {
-    *sim.nodes[i].control.identity.certificate.id()
+    *sim.nodes[i].control.networks[0].identity.certificate.id()
 }
 
 #[test]
@@ -4178,8 +4230,7 @@ fn failed_handshakes_keep_their_places() {
     // the CA's signature, is another. B is under load
     let mut sim = Sim::pair_with(|s| s.timers.max_responders = 0);
     let mut message_1 = message_1_fragments(&mut sim);
-    let certificate = sim.nodes[0]
-        .control
+    let certificate = sim.nodes[0].control.networks[0]
         .identity
         .certificate
         .as_bytes()
@@ -5944,8 +5995,8 @@ fn reverse_connect_through_the_relay() {
     let mut sim = websocket_net(|_, _| {});
     sim.advance(Duration::from_secs(6));
     assert!(matches!(path(&sim, 1, 0), Some(Endpoint::Stream(_))));
-    assert!(sim.nodes[1].control.reverse_connects());
-    assert!(!sim.nodes[2].control.reverse_connects());
+    assert!(sim.nodes[1].control.reverse_connects(sim.nodes[0].overlay));
+    assert!(!sim.nodes[2].control.reverse_connects(sim.nodes[0].overlay));
     // A can't send UDP: it asks B, through the lighthouse, to connect
     sim.send(1, 2, b"from behind the firewall");
     sim.advance(Duration::from_secs(2));
@@ -6022,7 +6073,7 @@ fn no_reverse_connects_over_udp() {
     sim.udp_off.clear();
     sim.advance(Duration::from_secs(2));
     assert!(matches!(path(&sim, 1, 0), Some(Endpoint::Udp(_))));
-    assert!(!sim.nodes[1].control.reverse_connects());
+    assert!(!sim.nodes[1].control.reverse_connects(sim.nodes[0].overlay));
     sim.send(1, 2, b"direct");
     sim.advance(Duration::from_secs(2));
     assert_eq!(sim.payloads(2), [b"direct".to_vec()]);
@@ -6136,7 +6187,7 @@ fn an_answers_alias_is_no_role_and_goes_when_connecting_fails() {
     let nobody: Ipv6Addr = "fd00::66".parse().unwrap();
     let control = &mut sim.nodes[0].control;
     let now = sim.now;
-    control.relay.relays = vec![relay];
+    control.networks[0].relay.relays = vec![relay];
     control.lookups.insert(
         relay,
         Lookup {
@@ -6153,7 +6204,7 @@ fn an_answers_alias_is_no_role_and_goes_when_connecting_fails() {
     assert!(control.lookups.contains_key(&nobody));
     // but not who our relay is
     assert!(control.is_relay(relay) && !control.is_relay(nobody));
-    assert_eq!(control.our_relays(), [relay]);
+    assert_eq!(control.our_relays(&control.networks[0]), [relay]);
     // nobody there: the next packet asks for the relay's address again
     control.lighthouse_timeouts(now + Duration::from_secs(5));
     assert!(control.lookups.is_empty());

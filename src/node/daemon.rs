@@ -42,6 +42,7 @@ use crate::{
         signals::{Signal, Signals},
         tun::Route,
     },
+    util::prefix::Prefix,
 };
 
 /// Warn if the configuration holds a secret but others may read it. Only
@@ -128,21 +129,24 @@ pub(super) fn protect_memory(lock: bool, quiet: bool) -> io::Result<()> {
 /// `privsep`), once the node took the new configuration.
 pub(super) struct DeviceSettings {
     name: String,
+    /// Our addresses, which only a restart changes.
+    addresses: Vec<Prefix>,
     current: Mutex<(u16, Vec<Route>)>,
 }
 
 impl DeviceSettings {
     /// The device `name`, as `config` set it up.
-    pub(super) fn new(name: String, config: &Config) -> DeviceSettings {
+    pub(super) fn new(name: String, addresses: Vec<Prefix>, config: &Config) -> DeviceSettings {
         DeviceSettings {
             name,
-            current: Mutex::new(DeviceSettings::of(config)),
+            current: Mutex::new((config.mtu, config.device_routes(&addresses))),
+            addresses,
         }
     }
 
     /// What `config` wants: the MTU, and the networks routed to the device.
-    pub(super) fn of(config: &Config) -> (u16, Vec<Route>) {
-        (config.mtu, config.device_routes())
+    pub(super) fn of(&self, config: &Config) -> (u16, Vec<Route>) {
+        (config.mtu, config.device_routes(&self.addresses))
     }
 
     /// Once the node took a reloaded configuration (with the MTU for its
@@ -264,7 +268,11 @@ fn run_node(config_path: &Path) -> io::Result<()> {
     let system = SystemInfo::read(&config)?;
     let lookup = super::enrollment_lookup(&config, &system);
     let prepared = Prepared::new(config, &system, Tun::Create)?;
-    let device = DeviceSettings::new(prepared.tun_name().into(), prepared.config());
+    let device = DeviceSettings::new(
+        prepared.tun_name().into(),
+        prepared.addresses().to_vec(),
+        prepared.config(),
+    );
     let _firewall = open_firewall(prepared.config(), prepared.port(), prepared.tun_name())?;
     let mut system_dns = SystemDns::new(
         prepared.tun_name().into(),
@@ -291,7 +299,7 @@ fn run_node(config_path: &Path) -> io::Result<()> {
         let mut reloading = reloading.lock().unwrap_or_else(|e| e.into_inner());
         let (full_tunnel, system_dns) = &mut *reloading;
         let reloaded = reload(config_path).and_then(|config| {
-            let (level, wanted) = (config.log_level, DeviceSettings::of(&config));
+            let (level, wanted) = (config.log_level, device.of(&config));
             let (zones, defaults) = (system_dns.wanted(&config), FullTunnel::wanted(&config));
             discovery.set(&config);
             node.reload(config)?;

@@ -42,6 +42,7 @@ TOML.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `listen` | any free port | UDP address and port to listen on, e.g. `"[::]:4242"` (IPv6 and IPv4). Lighthouses and relays must set it. So must a node whose port others have to know: for a port forwarding, a rule in a firewall, or its address in `[hosts]` elsewhere |
+| `name` | none | What messages call this network, with several ones (see "Several Networks") |
 | `certificate` | (required) | The node's certificate |
 | `key` | (required) | The node's private key |
 | `ca` | none | Trusted CAs (see "Several CAs") |
@@ -570,6 +571,72 @@ and in `/var/lib/weft/home/config.toml`, set `enrollment = "/var/lib/weft/home"`
 other networks beside it, `local_api = "/run/peerlark/home.sock"`), then `systemctl start
 peerlark@home`. A node configured by hand (certificate and key files of its own) can move the same
 way, its files with it, or stay in `/etc/weft`.
+
+### Several Networks
+
+A node can be in several networks at once, with one process, one TUN device and one UDP port. The
+top of the configuration is the first network; each further one is an entry in `[[networks]]`, with
+a certificate, key and CAs of its own:
+
+```toml
+name = "home"
+certificate = "/etc/peerlark/home.crt"
+key = "/etc/peerlark/home.key"
+ca = ["/etc/peerlark/home-ca.crt"]
+lighthouses = ["fd0a::1"]
+
+[hosts]
+"fd0a::1" = ["203.0.113.10:4242"]
+
+[[networks]]
+name = "work"
+certificate = "/etc/peerlark/work.crt"
+key = "/etc/peerlark/work.key"
+ca = ["/etc/peerlark/work-ca.crt"]
+lighthouses = ["fd0b::1"]
+hosts = { "fd0b::1" = ["lighthouse.example.com:4242"] }
+
+# rules for the network work: inside its entry
+[[networks.inbound]]
+proto = "tcp"
+port = 22
+groups = ["admins"]
+```
+
+Which network an address belongs to is settled by the CAs. So with `[[networks]]`, every CA must be
+restricted to its network's addresses (`peerlark ca --networks`, or `peerlark restrict-ca` for one
+there is, see "Several CAs"), and no two networks may have addresses in common: Peerlark doesn't start
+otherwise, and says which ones do.
+
+The networks have nothing to do with each other:
+
+- Peers only see the node's certificate and addresses in their own network. (Where it is, they can
+  compare: it has the same IP address and port in all of them.)
+- A network's lighthouses and relays only count for that network's addresses.
+- Firewall rules are for one network's peers: a group named in `[[inbound]]` at the top has nothing
+  to do with the same group in `work`. Without rules of its own, a network's peers may only ping
+  the node.
+- Nothing passes from one network into another through the node, whatever its routes and rules say.
+  An application's packet from the node's address in one network to a peer in another is dropped, too.
+- Segments of the same name are separate ones. A program's multicast goes to the network whose
+  address it's sent from.
+
+An entry has a `name` (required), `certificate`, `key`, `ca`, `trusted`, `blocked`, `lighthouses`,
+`am_lighthouse`, `report_interval`, `relays`, `am_relay`, `advertise`, `segments`, `psk`,
+`accepted_psks`, `require_psk`, `require_contact_key`, `hosts`, `inbound`, `outbound`, `allow_icmp`,
+`inbound_action` and `outbound_action`, with the same meaning and defaults as at the top. All other
+settings are the whole node's. Changes apply on reload, but adding or removing a network needs a
+restart, like changing the node's addresses.
+
+Some things only work in the first network for now:
+
+- `enrollment`: the further networks have certificates from files.
+- DNS: `[dns.serve]` answers for the first network's nodes, and the servers in `[[dns.forward]]` can't
+  be in another network.
+- Gateways: the nodes in `via` of `[[routes]]` must be in the first network, and a default route isn't
+  possible with several networks. On Linux, the routes tell the system to send from the node's address
+  in the first network. Other systems choose the address themselves: if they pick another network's,
+  the packets are dropped (counted as `bad_source`, see `peerlark status counters`).
 
 ### Finding Peers
 

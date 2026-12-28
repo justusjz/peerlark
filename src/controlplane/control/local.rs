@@ -24,7 +24,7 @@ use crate::{
     util::prefix::{Prefix, to_mapped},
 };
 
-use super::{Control, MAX_ADDRS, Probing, is_indirect};
+use super::{Control, MAX_ADDRS, Network, Probing, is_indirect};
 
 /// Our addresses in the networks this node is connected to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -152,8 +152,8 @@ impl Control<'_, '_> {
         if local.addrs != self.local.addrs {
             let list: Vec<String> = local.addrs.iter().map(ToString::to_string).collect();
             log::debug!(addrs = list.join(",").as_str(); "local addresses");
-            if self.lighthouse.report_interval.is_some() {
-                self.next_report = now;
+            for network in &mut self.networks {
+                network.next_report = now;
             }
         }
         self.local = local;
@@ -163,11 +163,11 @@ impl Control<'_, '_> {
         }
     }
 
-    /// What we report to the lighthouses besides where they see us:
-    /// configured addresses first.
-    pub(super) fn reported_addrs(&self) -> Vec<SocketAddr> {
+    /// What we report to the lighthouses of `network` besides where they see
+    /// us: configured addresses first.
+    pub(super) fn reported_addrs(&self, network: &Network) -> Vec<SocketAddr> {
         let mut addrs: Vec<SocketAddr> = Vec::new();
-        for &addr in self.lighthouse.advertise.iter().chain(&self.local.addrs) {
+        for &addr in network.lighthouse.advertise.iter().chain(&self.local.addrs) {
             if !addrs.contains(&addr) && addrs.len() < MAX_ADDRS {
                 addrs.push(addr);
             }
@@ -216,8 +216,12 @@ impl Control<'_, '_> {
 
     /// `same_place` for what we know as a lighthouse: nobody tells us where
     /// we are but our own addresses.
-    pub(super) fn same_place_as_us(&self, theirs: &[SocketAddr]) -> bool {
-        let ours: Vec<IpAddr> = self.reported_addrs().iter().map(SocketAddr::ip).collect();
+    pub(super) fn same_place_as_us(&self, peer: Ipv6Addr, theirs: &[SocketAddr]) -> bool {
+        let Some(network) = self.network(peer) else {
+            return false;
+        };
+        let ours = self.reported_addrs(network);
+        let ours: Vec<IpAddr> = ours.iter().map(SocketAddr::ip).collect();
         let private = ours.iter().all(|&ip| is_private(ip));
         same_place(&ours, private, theirs)
     }

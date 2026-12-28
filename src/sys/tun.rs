@@ -34,6 +34,10 @@ pub struct Route {
     /// connected to: with a high metric, or not set at all where routes
     /// have none (macOS, FreeBSD).
     pub yields: bool,
+    /// Which of our addresses packets come from that go there, unless the
+    /// application chose one: with several networks (Linux only; others
+    /// choose themselves).
+    pub source: Option<std::net::IpAddr>,
 }
 
 /// A device we created.

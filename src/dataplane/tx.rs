@@ -167,7 +167,8 @@ crate::util::counters::counters! {
         pub pending_dropped: u64,
         /// Invalid virtio-net header or IP packet.
         pub malformed: u64,
-        /// Source address isn't one of ours.
+        /// Source address isn't one of ours, or in another of our networks
+        /// than the peer.
         pub bad_source: u64,
         /// Neither IPv4 nor IPv6.
         pub unsupported: u64,
@@ -556,11 +557,18 @@ pub fn process_tun_message_to(
     let addressing = ctx.addressing;
     let routes = addressing.routes();
     let mut send = |tunnel: &DataTunnel| {
+        let sources = tunnel.sources();
+        // from our address in another network than the peer's, or to such
+        // an address, by a route through the peer
+        if sources.is_foreign(src) || !multicast && sources.is_foreign(dst) {
+            stats.bad_source += 1;
+            return;
+        }
         // a superpacket is a single flow, so its first header is enough
         let rules = tunnel.rules();
         let sides = Sides {
             ours: addressing,
-            theirs: &tunnel.sources(),
+            theirs: &sources,
             peer: tunnel.addresses(),
         };
         let verdict = if multicast {
@@ -1163,6 +1171,7 @@ mod tests {
             peer_overlay: overlay,
             addresses: vec![overlay.into(), v4(overlay).into()],
             routed: vec![],
+            foreign: Default::default(),
             endpoint: endpoint(),
             algorithm: AeadAlgorithm::ChaCha20Poly1305,
             send_key: Zeroizing::new([send; KEY_LEN]),

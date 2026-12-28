@@ -20,7 +20,6 @@ use crossbeam_channel::{Sender, TrySendError};
 
 use crate::{
     dataplane::{
-        addressing::Addressing,
         buffer::BufferPool,
         pipeline::{Message, MessageMeta, Pipeline, PipelineProducer, Work},
         tun::partial_checksum,
@@ -28,7 +27,7 @@ use crate::{
             VIRTIO_NET_HDR_F_NEEDS_CSUM, VIRTIO_NET_HDR_GSO_NONE, VIRTIO_NET_HDR_LEN, VirtioNetHdr,
         },
     },
-    util::work_queue,
+    util::{prefix::PrefixSet, work_queue},
 };
 
 /// Packets on their way to the resolver thread at most; more are dropped
@@ -180,23 +179,24 @@ pub struct ServeTap {
     /// Plain IP packets, as they came (checksums possibly partial: they
     /// were authenticated).
     packets: Sender<Vec<u8>>,
+    /// Our addresses in the network whose names it knows: peers of our other
+    /// networks don't get to these.
+    own: PrefixSet,
 }
 
 impl ServeTap {
-    pub fn new(packets: Sender<Vec<u8>>) -> ServeTap {
-        ServeTap { packets }
+    pub fn new(packets: Sender<Vec<u8>>, own: PrefixSet) -> ServeTap {
+        ServeTap { packets, own }
     }
 
     /// If `packet` (a plain IP packet the firewall let in) is for the DNS
     /// server: hand it over, and whether it went (`false`: the queue is
     /// full, it's dropped). `None` if it's not. Fragments aren't, as for
     /// `ZoneTap`: queries are far smaller.
-    pub fn take(&self, packet: &[u8], addressing: &Addressing) -> Option<bool> {
+    pub fn take(&self, packet: &[u8]) -> Option<bool> {
         let (dst, protocol, transport) = transport(packet)?;
         let port = u16::from_be_bytes([*transport.get(2)?, *transport.get(3)?]);
-        if port != DNS_PORT
-            || !matches!(protocol, PROTO_UDP | PROTO_TCP)
-            || !addressing.own.contains(dst)
+        if port != DNS_PORT || !matches!(protocol, PROTO_UDP | PROTO_TCP) || !self.own.contains(dst)
         {
             return None;
         }

@@ -137,7 +137,7 @@ impl Control<'_, '_> {
     /// breaking release, we only start hidden handshakes with peers whose
     /// key we have (which shows that they support them).
     pub(super) fn contact_key_for(&self, peer: Ipv6Addr, now: Instant) -> Option<ContactKey> {
-        if self.lighthouse.am_lighthouse {
+        if self.am_lighthouse_for(peer) {
             return self.records.get(&peer).and_then(|r| r.contact_key);
         }
         if !self.found_through_lighthouses(peer) {
@@ -169,12 +169,12 @@ impl Control<'_, '_> {
     /// after asking them for its contact key (which changes when the peer
     /// restarts), with `rekey` so that they send no Punch.
     pub(super) fn rekey_after_query(&mut self, peer: Ipv6Addr, current: Endpoint, now: Instant) {
-        if !self.uses_lighthouses() || !self.found_through_lighthouses(peer) {
+        if !self.uses_lighthouses_for(peer) || !self.found_through_lighthouses(peer) {
             self.rekey(peer, current, now);
             return;
         }
         let mut sent = false;
-        for lighthouse in self.lighthouse.lighthouses.clone() {
+        for lighthouse in self.lighthouses_for(peer) {
             let query = Message::Query {
                 overlay: peer,
                 connect: false,
@@ -224,11 +224,13 @@ impl Control<'_, '_> {
         }
     }
 
-    /// Replace our contact key if it's time, and report the new one to the
-    /// lighthouses right away.
+    /// Replace our contact keys if it's time, and report the new ones to
+    /// the lighthouses right away.
     pub(super) fn rotate_contact_key(&mut self, now: Instant) {
-        if self.contact_keys.rotate(now) {
-            self.next_report = now;
+        for network in &mut self.networks {
+            if network.contact_keys.rotate(now) {
+                network.next_report = now;
+            }
         }
     }
 

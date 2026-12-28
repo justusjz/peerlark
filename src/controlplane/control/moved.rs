@@ -153,10 +153,10 @@ impl Control<'_, '_> {
         // the peer's endpoint follows with our next packet: now, in case we
         // have nothing else to send
         self.send_keepalive(peer, now);
-        if self.is_lighthouse(peer) && self.uses_lighthouses() {
+        if self.is_lighthouse(peer) && self.uses_lighthouses_for(peer) {
             // it may have missed what we told and asked it when the network
             // changed
-            if self.reports_to_lighthouses() {
+            if self.reports_to_lighthouses_for(peer) {
                 self.report_to(peer, now);
             }
             let searching: Vec<Ipv6Addr> = self
@@ -196,7 +196,7 @@ impl Control<'_, '_> {
     /// Ask `lighthouse` where `peer` is, which also tells the peer to probe
     /// us. A lighthouse itself is no node to ask lighthouses for.
     pub(super) fn ask_again(&mut self, lighthouse: Ipv6Addr, peer: Ipv6Addr, now: Instant) {
-        if self.uses_lighthouses() && !self.is_lighthouse(peer) {
+        if self.uses_lighthouses_for(peer) && !self.is_lighthouse(peer) {
             let query = Message::Query {
                 overlay: peer,
                 connect: false,

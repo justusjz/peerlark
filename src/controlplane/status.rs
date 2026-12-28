@@ -41,9 +41,22 @@ pub struct Status {
     /// With `[dns] resolver`: its zones and counters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns: Option<DnsStatus>,
+    /// The networks we're in besides the first, which `node` and `firewall`
+    /// are about.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<NetworkStatus>,
     /// Every peer we have or want a tunnel with, and our lighthouses and
     /// relays, ordered by address.
     pub peers: Vec<PeerStatus>,
+}
+
+/// One of several networks the node is in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkStatus {
+    pub name: String,
+    pub node: NodeInfo,
+    #[serde(default)]
+    pub firewall: FirewallStatus,
 }
 
 /// A route with several gateways, the preferred ones first.
@@ -432,6 +445,10 @@ pub enum PeerState {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerStatus {
+    /// With several networks: the name of the one it's in (the first one
+    /// may have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
     /// The overlay address it's known by (its certificate's first).
     pub address: String,
     pub state: PeerState,

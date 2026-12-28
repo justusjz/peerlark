@@ -200,6 +200,17 @@ pub fn overview(status: &Status, now: u64, earlier: Option<&Earlier>) -> String 
     if let Some(line) = reports(status) {
         let _ = writeln!(out, "reports:     {line}");
     }
+    for network in &status.networks {
+        let node = &network.node;
+        let _ = writeln!(
+            out,
+            "also in:     {}, as {} ({}), certificate {}",
+            network.name,
+            node.name,
+            node.addresses.join(", "),
+            expiry(node.certificate_expires, now)
+        );
+    }
     if let Some(secs) = status.reloaded {
         let _ = writeln!(out, "reloaded:    {}", ago(secs));
     }
@@ -426,6 +437,7 @@ pub fn peer(peer: &PeerStatus, now: u64) -> String {
             lines.push((key, value));
         }
     };
+    add("network", peer.network.clone());
     add("name", peer.name.clone());
     add("addresses", list(&peer.addresses));
     add("groups", list(&peer.groups));
@@ -683,13 +695,12 @@ pub fn dns(status: &Status) -> String {
 /// The firewall rules with what they let through, each way, and what was
 /// dropped.
 pub fn firewall(status: &Status) -> String {
-    let f = &status.firewall;
     let c = &status.counters;
     let mut out = String::new();
     let _ = writeln!(
         out,
         "counted since the rules were loaded, {} ago; replies passed through conntrack",
-        duration(f.since)
+        duration(status.firewall.since)
     );
     let row = |label: &str, counts: &RuleCounts| {
         [
@@ -704,8 +715,7 @@ pub fn firewall(status: &Status) -> String {
                    direction: &str,
                    rules: &[crate::controlplane::status::RuleStatus],
                    implicit: (&str, &RuleCounts),
-                   earlier: &RuleCounts,
-                   (dropped, rejected): (u64, u64)| {
+                   earlier: &RuleCounts| {
         let mut rows =
             vec![[direction, "PACKETS", "BYTES", "REPLIES", "REPLY BYTES"].map(String::from)];
         rows.extend(rules.iter().map(|r| row(&r.rule, &r.counts)));
@@ -713,6 +723,9 @@ pub fn firewall(status: &Status) -> String {
         rows.push(row("(opened before the reload)", earlier));
         out.push('\n');
         table(out, &rows);
+    };
+    // counted for all networks together
+    let not_allowed = |out: &mut String, dropped: u64, rejected: u64| {
         let _ = write!(
             out,
             "not allowed: {dropped} packets dropped since the start"
@@ -722,27 +735,38 @@ pub fn firewall(status: &Status) -> String {
         }
         out.push('\n');
     };
-    section(
-        &mut out,
-        "INBOUND",
-        &f.inbound,
-        ("(no rule needed)", &f.implicit_inbound),
-        &f.earlier_inbound,
-        (c.receive.firewall, c.receive.rejected),
-    );
-    let implicit = if f.open_outbound {
-        "(no rule needed: no outbound rules)"
-    } else {
-        "(no rule needed)"
+    let inbound = |out: &mut String, f: &crate::controlplane::status::FirewallStatus| {
+        section(
+            out,
+            "INBOUND",
+            &f.inbound,
+            ("(no rule needed)", &f.implicit_inbound),
+            &f.earlier_inbound,
+        );
     };
-    section(
-        &mut out,
-        "OUTBOUND",
-        &f.outbound,
-        (implicit, &f.implicit_outbound),
-        &f.earlier_outbound,
-        (c.send.firewall, c.send.rejected),
-    );
+    let outbound = |out: &mut String, f: &crate::controlplane::status::FirewallStatus| {
+        let implicit = if f.open_outbound {
+            "(no rule needed: no outbound rules)"
+        } else {
+            "(no rule needed)"
+        };
+        section(
+            out,
+            "OUTBOUND",
+            &f.outbound,
+            (implicit, &f.implicit_outbound),
+            &f.earlier_outbound,
+        );
+    };
+    inbound(&mut out, &status.firewall);
+    not_allowed(&mut out, c.receive.firewall, c.receive.rejected);
+    outbound(&mut out, &status.firewall);
+    not_allowed(&mut out, c.send.firewall, c.send.rejected);
+    for network in &status.networks {
+        let _ = writeln!(out, "\nnetwork {}:", network.name);
+        inbound(&mut out, &network.firewall);
+        outbound(&mut out, &network.firewall);
+    }
     if c.conntrack.full > 0 {
         let _ = writeln!(
             out,
@@ -956,6 +980,7 @@ mod tests {
 
     fn status() -> Status {
         Status {
+            networks: Vec::new(),
             routes: Vec::new(),
             dns: None,
             version: "1.0.0".into(),

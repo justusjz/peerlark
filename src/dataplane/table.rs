@@ -312,6 +312,7 @@ mod tests {
             peer_overlay: Ipv6Addr::from_bits(overlay),
             addresses: vec![Ipv6Addr::from_bits(overlay).into()],
             routed: vec![],
+            foreign: Default::default(),
             endpoint: "[::1]:4242".parse::<std::net::SocketAddr>().unwrap().into(),
             algorithm: AeadAlgorithm::ChaCha20Poly1305,
             send_key: Zeroizing::new([0; 32]),
@@ -366,6 +367,7 @@ mod tests {
         let t = Arc::new(DataTunnel::new(DataTunnelParams {
             addresses: vec![ip(7).into(), v4],
             routed: vec![],
+            foreign: Default::default(),
             ..params(id, 7)
         }));
         table.insert(t.clone());

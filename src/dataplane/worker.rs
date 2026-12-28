@@ -1,9 +1,6 @@
 //! Worker threads: take work items from the shared queue and process them.
 
-use std::{
-    net::Ipv6Addr,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 
@@ -41,7 +38,6 @@ pub struct Shared<'a> {
     /// Handshake packets (unauthenticated), in their own channel, so that a
     /// flood of them can't crowd out the events above.
     pub handshakes: Sender<ControlEvent>,
-    pub our_overlay: Ipv6Addr,
     /// Our own addresses, served networks and routes.
     pub addressing: Addressing,
     /// Which superpackets the TUN device takes.

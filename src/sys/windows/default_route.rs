@@ -32,6 +32,7 @@ pub fn keep(name: &str, family: Family) -> io::Result<bool> {
         let route = Route {
             prefix,
             yields: false,
+            source: None,
         };
         // already there is fine
         ipconfig::add_route(luid, route)?;
@@ -45,6 +46,7 @@ pub fn delete(name: &str, family: Family) -> io::Result<()> {
         let route = Route {
             prefix,
             yields: false,
+            source: None,
         };
         ipconfig::delete_route(luid, route)?;
     }

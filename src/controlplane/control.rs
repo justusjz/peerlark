@@ -31,9 +31,9 @@ use crate::{
         sign::Fingerprint,
         status::{
             Connection, ConntrackCounters, ConntrackStatus, Counters, EnrollmentStatus,
-            FirewallStatus, HandshakeCounters, Hostmap, HostmapEntry, NodeInfo, PeerState,
-            PeerStatus, Registered, RelayConnection, RelayStatus, ReloadFailure, RuleStatus,
-            Status,
+            FirewallStatus, HandshakeCounters, Hostmap, HostmapEntry, NetworkStatus, NodeInfo,
+            PeerState, PeerStatus, Registered, RelayConnection, RelayStatus, ReloadFailure,
+            RuleStatus, Status,
         },
         token::TokenJar,
         transport::{self, BudgetCharge, HandshakeTransport, MAX_ENDPOINTS, ReassemblyBudget},
@@ -206,6 +206,7 @@ mod gateways;
 pub mod hostnames;
 mod local;
 mod moved;
+mod networks;
 mod segments;
 use contact::{ContactKeys, Vouched};
 use gateways::Gateways;
@@ -213,6 +214,8 @@ pub use local::LocalAddresses;
 pub use local::is_private;
 use local::{Failed, Path};
 use moved::Moved;
+use networks::Network;
+pub use networks::{NetworkSettings, networks_error};
 use segments::SegmentState;
 
 /// Relay configuration.
@@ -263,27 +266,23 @@ pub struct Settings {
     /// URLs of lighthouses and relays.
     pub hosts: Hosts,
     pub websocket: WebSocketSettings,
-    pub lighthouse: Lighthouses,
-    pub relay: Relays,
-    /// Inbound firewall rules.
-    pub rules: Rules,
     pub timers: Timers,
     /// The largest ciphertext the data plane sends.
     pub max_ciphertext_len: usize,
     /// The networks behind other nodes.
     pub routes: Routes,
-    /// The configured segments and what they forward.
-    pub segments: Vec<Configured>,
-    /// With `[dns.serve]`: the zone of the hostnames we answer for (see
-    /// `hostnames`).
+    /// With `[dns.serve]`: the zone of the hostnames we answer for, those
+    /// of the first network (see `hostnames`).
     pub dns_zone: Option<String>,
-    /// With an enrollment, for `status`.
+    /// With an enrollment, for `status` (the first network's).
     pub enrollment: Option<EnrollmentStatus>,
 }
 
 /// A new configuration for `Control::reload`.
 pub struct Reload {
-    pub identity: Identity,
+    /// As many as before, in the same order, with the same addresses of
+    /// ours (which only a restart changes).
+    pub networks: Vec<NetworkSettings>,
     pub settings: Settings,
 }
 
@@ -474,6 +473,13 @@ fn take_punch(budgets: &mut HashMap<Ipv6Addr, PunchBudget>, node: Ipv6Addr, now:
     tokens > 0
 }
 
+/// The networks behind us: what the rules of any of our networks name in
+/// `local_cidrs`. Who gets there, each network's own rules say.
+fn served(networks: &[NetworkSettings]) -> crate::util::prefix::PrefixSet {
+    let served = networks.iter().map(|n| n.rules.served());
+    crate::util::prefix::PrefixSet::new(served.flat_map(|s| s.iter().collect::<Vec<_>>()))
+}
+
 fn ticks(d: Duration) -> u64 {
     (d.as_nanos() / TICK.as_nanos()) as u64
 }
@@ -557,14 +563,14 @@ fn relay_allows(endpoint: &Endpoint, address: Ipv6Addr) -> bool {
     }
 }
 
-/// Whether a peer's certificate may be trusted beyond its signature: no
-/// newer certificate claims its addresses (see `Claims`), and it doesn't
-/// claim ours.
-fn trust_check(
-    claims: &Claims,
-    identity: &Identity,
-    certificate: &Certificate,
-) -> Result<(), HandshakeError> {
+/// Whether a peer's certificate may be trusted in `network` beyond its
+/// signature: no newer certificate claims its addresses (see `Claims`), and
+/// it claims neither ours nor another network's (only a pinned one could).
+fn trust_check(network: &Network, certificate: &Certificate) -> Result<(), HandshakeError> {
+    let (claims, identity) = (&network.claims, &network.identity);
+    if !network.has_all(certificate.tbs()) {
+        return Err(HandshakeError::PeerNotAllowed);
+    }
     let ours = identity.certificate.tbs();
     if certificate
         .tbs()
@@ -657,6 +663,9 @@ struct Session {
     /// on, until the first proof of an address after message 2.
     transport: HandshakeTransport,
     role: Role,
+    /// Which of our networks it's for, by its index: for the responder,
+    /// message 1 says.
+    network: usize,
     /// Our tunnel ID, until the tunnel is installed: the same for all
     /// sessions of a handshake, which it identifies.
     tunnel_id: Option<TunnelId>,
@@ -664,7 +673,7 @@ struct Session {
     message_1: Option<[u8; 32]>,
     finished_at: Option<Instant>,
     /// Which of our certificates the handshake uses (see
-    /// `Control::certificate_generation`): the initiator's from the start,
+    /// `Network::certificate_generation`): the initiator's from the start,
     /// the responder's from message 1 on.
     generation: u64,
     /// Initiator: whether it got a WebSocket path (or it was refused).
@@ -921,7 +930,8 @@ impl<'a> ControlIo<'a> for NetIo<'a> {
 }
 
 pub struct Control<'n, 'a> {
-    identity: Identity,
+    /// The networks we're in: at least one, always the same ones.
+    networks: Vec<Network>,
     shared: &'n Shared<'a>,
     io: Box<dyn ControlIo<'a> + 'a>,
     /// Where the Unix time comes from.
@@ -945,11 +955,8 @@ pub struct Control<'n, 'a> {
     /// Counts the connections we opened, to take turns among a host name's
     /// addresses.
     stream_attempts: usize,
-    lighthouse: Lighthouses,
     local: LocalAddresses,
     failed_paths: Failed,
-    relay: Relays,
-    rules: Rules,
     timers: Timers,
     transport_config: transport::Config,
     pmtu_config: pmtu::Config,
@@ -980,16 +987,8 @@ pub struct Control<'n, 'a> {
     punches_to: HashMap<Ipv6Addr, PunchBudget>,
     /// Requesters we connected to for their reverse connects, and when.
     reverse_connects: HashMap<Ipv6Addr, Instant>,
-    next_report: Instant,
-    /// Counts our certificate's changes on reloads. A handshake keeps the
-    /// certificate it started with, so one that was running during a
-    /// reload brings up a tunnel with the old one, which is rekeyed at once
-    /// (see `install`).
-    certificate_generation: u64,
     /// Relay: when each node last registered with us.
     registrations: HashMap<Ipv6Addr, Instant>,
-    /// Node: when to register with our relays next.
-    next_registration: Instant,
     tx_stats: TxStats,
     rx_stats: RxStats,
     /// See `TxContext::scratch`.
@@ -1014,15 +1013,12 @@ pub struct Control<'n, 'a> {
     /// `add_unconfirmed_alias`): they say where to connect, never who is
     /// our lighthouse or relay, and go when connecting there fails.
     unconfirmed: HashSet<Ipv6Addr>,
-    /// Which certificate each address belongs to, when several claim it.
-    claims: Claims,
     /// When the node started, for `status`.
     started: Instant,
     /// What all removed tunnels carried.
     retired: Traffic,
     handshake_counters: HandshakeCounters,
-    /// What the rules let through since `rules_since` (the last reload).
-    rule_counters: Arc<RuleCounters>,
+    /// Since when the rules' packets are counted: the last reload.
     rules_since: Instant,
     /// When the last reload worked, and when the last one failed if it was
     /// the last one tried, with why.
@@ -1030,8 +1026,6 @@ pub struct Control<'n, 'a> {
     reload_failed: Option<(Instant, String)>,
     /// Our lighthouses' latest answers to our Reports, for `weft status`.
     report_acks: HashMap<Ipv6Addr, ReportAck>,
-    /// Our contact keys (see "Contact Keys" in docs/wire-format.md).
-    contact_keys: ContactKeys,
     /// Endpoints lighthouses vouched for (see "Tokens").
     vouched: Vouched,
     /// Our lighthouses that support AltPaths.
@@ -1041,8 +1035,6 @@ pub struct Control<'n, 'a> {
     tun_sinks: Vec<Arc<TunSinkStats>>,
     /// The WebSocket thread's counters, if there is one.
     websocket_stats: Option<Arc<SharedWebSocketStats>>,
-    /// Our segments, and as a lighthouse, everyone's.
-    segments: SegmentState,
     /// The gateways of routes with several.
     gateways: Gateways,
     /// With `[dns.serve]`: its zone, and where the names go.
@@ -1052,8 +1044,10 @@ pub struct Control<'n, 'a> {
 }
 
 impl<'n, 'a> Control<'n, 'a> {
+    /// `networks`: at least one, and several only without a
+    /// `networks_error`.
     pub fn new(
-        identity: Identity,
+        networks: Vec<NetworkSettings>,
         shared: &'n Shared<'a>,
         io: Box<dyn ControlIo<'a> + 'a>,
         settings: Settings,
@@ -1063,23 +1057,22 @@ impl<'n, 'a> Control<'n, 'a> {
         let Settings {
             hosts,
             websocket,
-            lighthouse,
-            relay,
-            rules,
             timers,
             max_ciphertext_len,
             // in `shared.addressing` from the start
             routes: _,
-            segments,
             dns_zone,
             enrollment,
         } = settings;
         let mut names = Names::new(lookups, hosts.names, now);
         names.set_others(websocket_names(&hosts.websockets, &websocket), now);
 
-        let rule_counters = Arc::new(RuleCounters::new(&rules, 0));
+        assert!(!networks.is_empty(), "a node is in a network");
+        let (mut networks, segments): (Vec<Network>, Vec<Vec<Configured>>) =
+            networks.into_iter().map(|n| Network::new(n, now)).unzip();
+        networks::separate(&mut networks);
         let mut control = Control {
-            identity,
+            networks,
             shared,
             io,
             clock: Clock::System,
@@ -1090,14 +1083,9 @@ impl<'n, 'a> Control<'n, 'a> {
             streams: HashMap::new(),
             kept_streams: HashSet::new(),
             stream_attempts: 0,
-            lighthouse,
             local: LocalAddresses::default(),
             failed_paths: Failed::default(),
-            relay,
-            rules,
-            certificate_generation: 0,
             registrations: HashMap::new(),
-            next_registration: now,
             next_scan: now + timers.scan,
             next_expiry: now + timers.conntrack_expiry,
             records: HashMap::new(),
@@ -1106,8 +1094,6 @@ impl<'n, 'a> Control<'n, 'a> {
             punches_from: HashMap::new(),
             punches_to: HashMap::new(),
             reverse_connects: HashMap::new(),
-            // connect to the lighthouses right away
-            next_report: now,
             timers,
             transport_config: transport::Config::default(),
             pmtu_config: pmtu::Config::default(),
@@ -1129,22 +1115,18 @@ impl<'n, 'a> Control<'n, 'a> {
             not_relays: HashSet::new(),
             aliases: HashMap::new(),
             unconfirmed: HashSet::new(),
-            claims: Claims::default(),
             started: now,
             retired: Traffic::default(),
             handshake_counters: HandshakeCounters::default(),
-            rule_counters,
             rules_since: now,
             reloaded: None,
             reload_failed: None,
             report_acks: HashMap::new(),
-            contact_keys: ContactKeys::new(now),
             vouched: Vouched::default(),
             alt_paths: HashMap::new(),
             udp_sinks: Vec::new(),
             tun_sinks: Vec::new(),
             websocket_stats: None,
-            segments: SegmentState::default(),
             gateways: Gateways::default(),
             dns_zone,
             hostnames: None,
@@ -1244,27 +1226,24 @@ impl<'n, 'a> Control<'n, 'a> {
     /// Whether `peer` (an overlay address) is one of our lighthouses, which
     /// the configuration may name by any of their addresses.
     fn is_lighthouse(&self, peer: Ipv6Addr) -> bool {
-        self.lighthouse
-            .lighthouses
+        self.lighthouses_for(peer)
             .iter()
             .any(|&l| self.resolve_confirmed(l) == peer)
     }
 
     /// The same for our relays.
     fn is_relay(&self, peer: Ipv6Addr) -> bool {
-        self.relay
-            .relays
-            .iter()
+        self.network(peer)
+            .into_iter()
+            .flat_map(|n| &n.relay.relays)
             .any(|&r| self.resolve_confirmed(r) == peer)
     }
 
-    /// Our relays by their overlay addresses, as far as we know them.
-    fn our_relays(&self) -> Vec<Ipv6Addr> {
-        self.relay
-            .relays
-            .iter()
-            .map(|&r| self.resolve_confirmed(r))
-            .collect()
+    /// Our relays in `network` by their overlay addresses, as far as we know
+    /// them.
+    fn our_relays(&self, network: &Network) -> Vec<Ipv6Addr> {
+        let relays = network.relay.relays.iter();
+        relays.map(|&r| self.resolve_confirmed(r)).collect()
     }
 
     /// Move the packets waiting for `from` to `to`, one of the peer's
@@ -1460,34 +1439,25 @@ impl<'n, 'a> Control<'n, 'a> {
     /// Apply a new configuration. Settings that need a restart (the
     /// largest ciphertext, from the MTU) are ignored.
     pub fn reload(&mut self, reload: Reload, now: Instant) {
-        let Reload { identity, settings } = reload;
+        let Reload { networks, settings } = reload;
+        // whoever reloads checks that (see `Reload`)
+        if networks.len() != self.networks.len() {
+            log::error!("not reloaded: another number of networks needs a restart");
+            return;
+        }
         let Settings {
             hosts,
             websocket,
-            lighthouse,
-            relay,
-            rules,
             timers,
             max_ciphertext_len,
             routes,
-            segments,
             dns_zone,
             enrollment,
         } = settings;
         self.set_enrollment(enrollment);
-        let certificate_changed =
-            identity.certificate.as_bytes() != self.identity.certificate.as_bytes();
         // a new MTU: new tunnels, and path MTU discovery, take it from here
         let mtu_changed = max_ciphertext_len != self.max_ciphertext_len;
         self.max_ciphertext_len = max_ciphertext_len;
-        if certificate_changed {
-            self.certificate_generation += 1;
-        }
-        let lighthouses_changed = lighthouse.lighthouses != self.lighthouse.lighthouses
-            || lighthouse.am_lighthouse != self.lighthouse.am_lighthouse
-            || lighthouse.advertise != self.lighthouse.advertise
-            || lighthouse.report_interval != self.lighthouse.report_interval;
-        self.identity = identity;
         self.hosts = hosts.addrs;
         self.names.set(hosts.names, now);
         // connections that are open stay, until unused
@@ -1497,35 +1467,55 @@ impl<'n, 'a> Control<'n, 'a> {
         self.websocket = websocket;
         self.shared.addressing.set_routes(routes);
         self.configure_gateways();
-        let served = rules.served();
+        let served = served(&networks);
         if **self.shared.addressing.served() != served {
             log::info!(networks:% = served; "serving other networks now");
             self.shared.addressing.set_served(served);
         }
-        // counted from scratch: the rules may be others now
-        let generation = self.rule_counters.generation.wrapping_add(1);
-        self.rule_counters = Arc::new(RuleCounters::new(&rules, generation));
-        self.rules_since = now;
-        self.rules = rules;
         // existing tunnels keep their lifetime
         self.timers = timers;
-        if lighthouses_changed {
-            if !lighthouse.am_lighthouse {
-                self.records.clear();
+        self.rules_since = now;
+        let mut segments = Vec::new();
+        // the networks we got a new certificate in
+        let mut recertified = Vec::new();
+        for (n, network) in networks.into_iter().enumerate() {
+            let NetworkSettings {
+                name,
+                identity,
+                lighthouse,
+                relay,
+                rules,
+                segments: configured,
+            } = network;
+            segments.push(configured);
+            let current = &mut self.networks[n];
+            current.name = name;
+            if identity.certificate.as_bytes() != current.identity.certificate.as_bytes() {
+                current.certificate_generation += 1;
+                recertified.push(n);
             }
-            // report to the (new) lighthouses right away
-            self.next_report = now;
-        }
-        self.lighthouse = lighthouse;
-        if relay != self.relay {
-            if !relay.am_relay {
-                self.registrations.clear();
-                self.shared.relay.targets.pin().clear();
+            current.identity = identity;
+            // counted from scratch: the rules may be others now
+            let generation = current.rule_counters.generation.wrapping_add(1);
+            current.rule_counters = Arc::new(RuleCounters::new(&rules, generation));
+            current.rules = rules;
+            let lighthouses_changed = lighthouse.lighthouses != current.lighthouse.lighthouses
+                || lighthouse.am_lighthouse != current.lighthouse.am_lighthouse
+                || lighthouse.advertise != current.lighthouse.advertise
+                || lighthouse.report_interval != current.lighthouse.report_interval;
+            if lighthouses_changed {
+                // report to the (new) lighthouses right away
+                current.next_report = now;
             }
-            // register with the (new) relays right away
-            self.next_registration = now;
+            current.lighthouse = lighthouse;
+            if relay != current.relay {
+                // register with the (new) relays right away
+                current.next_registration = now;
+            }
+            current.relay = relay;
         }
-        self.relay = relay;
+        networks::separate(&mut self.networks);
+        self.forget_roles();
         self.not_relays.clear();
         self.update_accepted_relays();
         // also with a new certificate, which may list other segments
@@ -1541,41 +1531,49 @@ impl<'n, 'a> Control<'n, 'a> {
         // check every peer again: its certificate may not be valid with
         // the new CAs anymore, and its rules may have changed
         let unix = self.unix(now);
-        self.claims.recheck(&self.identity.anchors, unix);
+        for network in &mut self.networks {
+            network.claims.recheck(&network.identity.anchors, unix);
+        }
         let peers: Vec<Ipv6Addr> = self.peers.keys().copied().collect();
         for peer in peers {
             let count = self.peers[&peer].tunnels.len();
             for index in (0..count).rev() {
+                let Some(network) = self.network_of(peer).map(|n| &self.networks[n]) else {
+                    let id = self.peers[&peer].tunnels[index].tunnel.id();
+                    self.send_close(id, now);
+                    self.remove_tunnel(peer, index, "in none of our networks anymore");
+                    continue;
+                };
                 let info = &mut self.peers.get_mut(&peer).unwrap().tunnels[index];
                 let certificate = &info.peer_certificate;
                 // the same checks as at the handshake: also whether our
                 // (new) certificate has one of its addresses now, or the
                 // new CAs or pins make a newer certificate count
-                let invalid = match certificate.verify(&self.identity.anchors, unix) {
+                let invalid = match certificate.verify(&network.identity.anchors, unix) {
                     Err(e) => Some(format!("peer certificate no longer valid ({e:?})")),
-                    Ok(_) => trust_check(&self.claims, &self.identity, certificate)
+                    Ok(_) => trust_check(network, certificate)
                         .err()
                         .map(|e| format!("peer certificate no longer trusted ({e:?})")),
                 }
-                .or_else(|| unmet_policy(&self.identity, info).map(str::to_owned));
+                .or_else(|| unmet_policy(&network.identity, info).map(str::to_owned));
                 if let Some(why) = invalid {
                     let id = info.tunnel.id();
                     self.send_close(id, now);
                     self.remove_tunnel(peer, index, &why);
                     continue;
                 }
-                info.valid_until = certificate.valid_until(&self.identity.anchors);
+                info.valid_until = certificate.valid_until(&network.identity.anchors);
                 let tbs = certificate.tbs();
                 let addresses: Vec<IpAddr> = tbs.ips().collect();
-                info.tunnel.set_rules(self.rules.counted_for(
+                info.tunnel.set_rules(network.rules.counted_for(
                     &addresses,
                     &tbs.groups,
-                    &self.shared.addressing.own,
-                    &self.rule_counters,
+                    &network.own,
+                    &network.rule_counters,
                 ));
                 // and the networks we route through it may have changed
                 let routed = self.shared.addressing.routed(|via| tbs.has_address(via));
-                info.tunnel.set_routed(&routed);
+                info.tunnel.set_routed(&routed, network.foreign.clone());
             }
         }
 
@@ -1584,15 +1582,19 @@ impl<'n, 'a> Control<'n, 'a> {
         // so is the key's limit, which a larger one would exceed). Handshakes
         // running now bring up tunnels with the new MTU, and are rekeyed for
         // the new certificate once they're up (see `install`).
-        if certificate_changed || mtu_changed {
-            let peers: Vec<Ipv6Addr> = self.peers.keys().copied().collect();
-            for peer in peers {
+        let peers: Vec<Ipv6Addr> = self.peers.keys().copied().collect();
+        for peer in peers {
+            let recertified = || {
+                let network = self.network_of(peer);
+                network.is_some_and(|n| recertified.contains(&n))
+            };
+            if mtu_changed || recertified() {
                 self.rekey_now(peer, now);
             }
         }
-        match (certificate_changed, mtu_changed) {
+        match (!recertified.is_empty(), mtu_changed) {
             (true, _) => {
-                log::info!("configuration reloaded, rekeying all tunnels for the new certificate")
+                log::info!("configuration reloaded, rekeying the tunnels for the new certificate")
             }
             (false, true) => {
                 log::info!("configuration reloaded, rekeying all tunnels for the new MTU")
@@ -1611,7 +1613,12 @@ impl<'n, 'a> Control<'n, 'a> {
                     .filter_map(|s| s.finished_at.map(|t| t + self.timers.linger)),
             )
             .chain(self.lookups.values().map(|l| l.next_query.min(l.deadline)))
-            .chain(self.reports_to_lighthouses().then_some(self.next_report))
+            .chain(
+                self.networks
+                    .iter()
+                    .filter(|n| n.reports_to_lighthouses())
+                    .map(|n| n.next_report),
+            )
             .chain(self.punches.iter().map(|p| p.next))
             .chain(self.peers.values().filter_map(|p| {
                 let probing = p.probing.as_ref()?;
@@ -1628,9 +1635,14 @@ impl<'n, 'a> Control<'n, 'a> {
                 p.pmtu.paths.last().and_then(|path| path.mtu.deadline())
             }))
             .chain(self.sessions.keys().filter_map(|id| self.websocket_due(id)))
-            .chain((!self.relay.relays.is_empty()).then_some(self.next_registration))
+            .chain(
+                self.networks
+                    .iter()
+                    .filter(|n| !n.relay.relays.is_empty())
+                    .map(|n| n.next_registration),
+            )
             .chain(self.names.next_deadline())
-            .chain(std::iter::once(self.contact_keys.next_rotation()))
+            .chain(self.networks.iter().map(|n| n.contact_keys.next_rotation()))
             .chain(
                 self.peers
                     .values()
@@ -1641,14 +1653,27 @@ impl<'n, 'a> Control<'n, 'a> {
             .fold(self.next_scan.min(self.next_expiry), Instant::min)
     }
 
-    /// Whether we ask lighthouses where peers are.
-    fn uses_lighthouses(&self) -> bool {
-        !self.lighthouse.am_lighthouse && !self.lighthouse.lighthouses.is_empty()
-    }
-
-    /// Whether we also report to them (and keep tunnels to them for that).
-    fn reports_to_lighthouses(&self) -> bool {
-        self.uses_lighthouses() && self.lighthouse.report_interval.is_some()
+    /// After a reload: what we kept as a lighthouse or relay goes for the
+    /// networks where we aren't one anymore.
+    fn forget_roles(&mut self) {
+        let role = |peer: &Ipv6Addr, is: fn(&Network) -> bool| self.network(*peer).is_some_and(is);
+        let records: Vec<Ipv6Addr> = self.records.keys().copied().collect();
+        let registered: Vec<Ipv6Addr> = self.registrations.keys().copied().collect();
+        let records: Vec<Ipv6Addr> = records
+            .into_iter()
+            .filter(|p| !role(p, |n| n.lighthouse.am_lighthouse))
+            .collect();
+        let registered: Vec<Ipv6Addr> = registered
+            .into_iter()
+            .filter(|p| !role(p, |n| n.relay.am_relay))
+            .collect();
+        for peer in records {
+            self.records.remove(&peer);
+        }
+        for peer in registered {
+            self.registrations.remove(&peer);
+            self.shared.relay.targets.pin().remove(&peer);
+        }
     }
 
     pub fn handle_event(&mut self, event: ControlEvent, now: Instant) {
@@ -1920,7 +1945,10 @@ impl<'n, 'a> Control<'n, 'a> {
         // A wrong token, e.g. an expired one, gets a new one either way.
         // requiring our contact key, we answer no plain handshake either:
         // its message 2 would show our certificate to anyone
-        if self.lighthouse.require_contact_key && !packet.header.hidden {
+        // (with several networks, one that requires it doesn't answer, see
+        // `handle_message_1`)
+        let requires = |n: &Network| n.lighthouse.require_contact_key;
+        if !packet.header.hidden && self.networks.iter().all(requires) {
             return false;
         }
         let under_load = responding >= self.timers.max_responders;
@@ -1964,7 +1992,9 @@ impl<'n, 'a> Control<'n, 'a> {
                 message_1: None,
                 finished_at: None,
                 // set with message 1
-                generation: self.certificate_generation,
+                // until message 1 says
+                network: 0,
+                generation: 0,
                 websocket_added: false,
                 charge: None,
                 spent: false,
@@ -2058,24 +2088,27 @@ impl<'n, 'a> Control<'n, 'a> {
             .sessions
             .iter()
             .find(|&(other, s)| other != id && s.message_1 == Some(hash))
-            .map(|(_, s)| (s.tunnel_id, s.generation));
+            .map(|(_, s)| (s.tunnel_id, s.network, s.generation));
         let session = self.sessions.get_mut(id).expect("checked");
         let endpoints: Vec<Endpoint> = session.transport.endpoints().collect();
         let hidden = session.transport.is_hidden();
-        let contact_keys = self
-            .contact_keys
-            .accepted(self.lighthouse.require_contact_key);
         let allocator = &mut self.allocator;
         // room for what we'll keep (about: a KEM's ciphertext is no larger
         // than message 1, more or less), before the expensive part (the
         // signature): `allocate` comes right before that
         let budget = &self.budget;
         let expected = data.len()
-            + 2 * (self.identity.certificate.as_bytes().len()
-                + self.identity.key.public_key().signature_len()
+            + 2 * (self
+                .networks
+                .iter()
+                .map(|n| {
+                    n.identity.certificate.as_bytes().len()
+                        + n.identity.key.public_key().signature_len()
+                })
+                .max()
+                .unwrap_or(0)
                 + data.len());
         let mut full = false;
-        let (claims, identity) = (&self.claims, &self.identity);
         let mut allocated = None;
         // whether we got as far as checking the certificate's signature:
         // what is refused before that costs nothing, and leaves nothing
@@ -2085,10 +2118,10 @@ impl<'n, 'a> Control<'n, 'a> {
         // names: answers go back to that name. Paths that don't fit are
         // dropped below.
         let fits = |address| endpoints.iter().any(|e| relay_allows(e, address));
-        let (result, generation) = match twin {
+        let (result, network, generation) = match twin {
             // the same handshake, through another of the initiator's
             // transports: the same answer
-            Some((Some(tunnel_id), generation)) => {
+            Some((Some(tunnel_id), network, generation)) => {
                 let state = &self.responders[&tunnel_id];
                 // a hidden one's initiator is only known with message 3
                 let address = state.peer().map(|p| p.tbs().address());
@@ -2097,10 +2130,10 @@ impl<'n, 'a> Control<'n, 'a> {
                     true => Ok(answer),
                     false => Err(HandshakeError::PeerNotAllowed),
                 };
-                (result, generation)
+                (result, network, generation)
             }
             // and that one completed already
-            Some((None, _)) => {
+            Some((None, _, _)) => {
                 self.sessions.remove(id);
                 return;
             }
@@ -2111,39 +2144,16 @@ impl<'n, 'a> Control<'n, 'a> {
                 self.sessions.remove(id);
                 return;
             }
-            // hidden: no certificate until message 3, and what it costs us
-            // starts once it decrypted and passed the checks
-            None if hidden => {
-                let result = respond_hidden(identity, &contact_keys, data, unix, || {
-                    costly = true;
-                    full = budget.try_charge(expected).is_none();
-                    if full {
-                        return None;
-                    }
-                    let id = allocator.allocate()?;
-                    allocated = Some(id);
-                    Some(id.raw())
-                });
-                let result = result.map(|(state, message_2)| {
-                    let tunnel_id = allocated.expect("allocated with success");
-                    self.responders.insert(tunnel_id, state);
-                    (tunnel_id, None, message_2)
-                });
-                (result, self.certificate_generation)
-            }
             None => {
-                let result = respond(
-                    identity,
-                    data,
-                    unix,
-                    |cert| {
-                        costly = fits(cert.tbs().address())
-                            && trust_check(claims, identity, cert).is_ok();
-                        costly
-                    },
-                    || {
-                        // given back at once: nothing else takes it until
-                        // we know how much it is
+                // The address the initiator wants says which of our networks
+                // it's for. The others refuse it before anything costly.
+                let mut answer = None;
+                for (n, network) in self.networks.iter().enumerate() {
+                    let identity = &network.identity;
+                    let require = network.lighthouse.require_contact_key;
+                    // given back at once: nothing else takes it until we
+                    // know how much it is
+                    let mut allocate = || {
                         full = budget.try_charge(expected).is_none();
                         if full {
                             return None;
@@ -2151,15 +2161,47 @@ impl<'n, 'a> Control<'n, 'a> {
                         let id = allocator.allocate()?;
                         allocated = Some(id);
                         Some(id.raw())
-                    },
-                );
+                    };
+                    let result = if hidden {
+                        // no certificate until message 3, and what it costs
+                        // us starts once it decrypted and passed the checks
+                        let keys = network.contact_keys.accepted(require);
+                        respond_hidden(identity, &keys, data, unix, || {
+                            costly = true;
+                            allocate()
+                        })
+                    } else if require {
+                        // as if we didn't have the address
+                        continue;
+                    } else {
+                        let allow = |cert: &Certificate| {
+                            costly =
+                                fits(cert.tbs().address()) && trust_check(network, cert).is_ok();
+                            costly
+                        };
+                        respond(identity, data, unix, allow, allocate)
+                    };
+                    let elsewhere = matches!(
+                        result,
+                        Err(HandshakeError::NotRequestedPeer | HandshakeError::Undecryptable)
+                    );
+                    answer = Some((result, n));
+                    if !elsewhere {
+                        break;
+                    }
+                }
+                let Some((result, n)) = answer else {
+                    self.sessions.remove(id);
+                    return;
+                };
                 let result = result.map(|(state, message_2)| {
                     let tunnel_id = allocated.expect("allocated with success");
+                    // a hidden one's is only known with message 3
                     let address = state.peer().map(|p| p.tbs().address());
                     self.responders.insert(tunnel_id, state);
                     (tunnel_id, address, message_2)
                 });
-                (result, self.certificate_generation)
+                (result, n, self.networks[n].certificate_generation)
             }
         };
         let (tunnel_id, address, message_2) = match result {
@@ -2223,6 +2265,7 @@ impl<'n, 'a> Control<'n, 'a> {
         }
         session.message_1 = Some(hash);
         session.tunnel_id = Some(tunnel_id);
+        session.network = network;
         session.generation = generation;
         if twin.is_none() {
             let budget = Some(self.budget.clone());
@@ -2245,7 +2288,11 @@ impl<'n, 'a> Control<'n, 'a> {
         now: Instant,
     ) {
         let unix = self.unix(now);
-        let Some(tunnel_id) = self.sessions.get(id).and_then(|s| s.tunnel_id) else {
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        let network = &self.networks[session.network];
+        let Some(tunnel_id) = session.tunnel_id else {
             return;
         };
         let Some(state) = self.initiators.get(&tunnel_id) else {
@@ -2254,9 +2301,9 @@ impl<'n, 'a> Control<'n, 'a> {
         // a message 2 that fails only ends its own session: it may be a
         // stranger's
         let checked = state
-            .check_message_2(&self.identity, data, unix)
+            .check_message_2(&network.identity, data, unix)
             .and_then(|checked| {
-                trust_check(&self.claims, &self.identity, &checked.peer)?;
+                trust_check(network, &checked.peer)?;
                 Ok(checked)
             });
         // from here on, it's the peer's, and the handshake ends with it:
@@ -2304,7 +2351,11 @@ impl<'n, 'a> Control<'n, 'a> {
         now: Instant,
     ) {
         let unix = self.unix(now);
-        let Some(tunnel_id) = self.sessions.get(id).and_then(|s| s.tunnel_id) else {
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        let network = &self.networks[session.network];
+        let Some(tunnel_id) = session.tunnel_id else {
             return;
         };
         let Some(state) = self.responders.get(&tunnel_id) else {
@@ -2320,9 +2371,9 @@ impl<'n, 'a> Control<'n, 'a> {
             if hidden && !relay_allows(&endpoint, peer.tbs().address()) {
                 return Err(HandshakeError::PeerNotAllowed);
             }
-            peer.verify(&self.identity.anchors, unix)
+            peer.verify(&network.identity.anchors, unix)
                 .map_err(HandshakeError::Certificate)?;
-            trust_check(&self.claims, &self.identity, peer)?;
+            trust_check(network, peer)?;
             Ok(checked)
         });
         match result {
@@ -2563,11 +2614,13 @@ impl<'n, 'a> Control<'n, 'a> {
     }
 
     /// `peer`'s relays, as a lighthouse says, without us and itself: nothing
-    /// gets to it that way.
+    /// gets to it that way. Nor through another network's.
     fn usable_relays(&self, peer: Ipv6Addr, relays: Vec<Ipv6Addr>) -> Vec<Ipv6Addr> {
-        let us = self.shared.our_overlay;
+        let network = self.network_of(peer);
         let relays = relays.into_iter().map(|r| self.resolve(r));
-        relays.filter(|&r| r != us && r != peer).collect()
+        relays
+            .filter(|&r| !self.is_ours(r) && r != peer && self.network_of(r) == network)
+            .collect()
     }
 
     fn need_tunnel(&mut self, addr: Ipv6Addr, now: Instant) {
@@ -2585,6 +2638,10 @@ impl<'n, 'a> Control<'n, 'a> {
         if self.shared.table.with_overlay(&addr, |_| ()).is_some() {
             // the tunnel came up since the packets were queued
             self.flush_pending(addr, now);
+            return;
+        }
+        if self.network_of(addr).is_none() {
+            self.unreachable(addr, "in none of our networks");
             return;
         }
         let mut peer = self.resolve(addr);
@@ -2616,9 +2673,9 @@ impl<'n, 'a> Control<'n, 'a> {
         let mut addrs = self.host_addrs(peer);
         let mut relays = Vec::new();
         let mut same_place = false;
-        if self.lighthouse.am_lighthouse {
+        if self.am_lighthouse_for(peer) {
             let known = self.locate(peer);
-            same_place = self.same_place_as_us(&known);
+            same_place = self.same_place_as_us(peer, &known);
             for addr in known {
                 if !addrs.contains(&addr) {
                     addrs.push(addr);
@@ -2630,7 +2687,7 @@ impl<'n, 'a> Control<'n, 'a> {
         }
         if !addrs.is_empty() || !relays.is_empty() {
             self.connect(peer, addrs, relays, same_place, now);
-        } else if self.uses_lighthouses() && !self.is_lighthouse(peer) {
+        } else if self.uses_lighthouses_for(peer) && !self.is_lighthouse(peer) {
             if let Some(lookup) = self.lookups.get_mut(&peer) {
                 lookup.relayed &= relayed;
             } else if self.lookups.len() >= MAX_LOOKUPS {
@@ -2712,8 +2769,9 @@ impl<'n, 'a> Control<'n, 'a> {
     /// other peers once there's traffic for them.
     fn addresses_changed(&mut self, peers: Vec<Ipv6Addr>, now: Instant) {
         for peer in peers {
-            let wanted =
-                self.lighthouse.lighthouses.contains(&peer) || self.relay.relays.contains(&peer);
+            let wanted = self.network(peer).is_some_and(|n| {
+                n.lighthouse.lighthouses.contains(&peer) || n.relay.relays.contains(&peer)
+            });
             if wanted && self.shared.table.with_overlay(&peer, |_| ()).is_none() {
                 self.need_tunnel(peer, now);
             }
@@ -2854,6 +2912,11 @@ impl<'n, 'a> Control<'n, 'a> {
             self.nothing_on_the_way(peer, "no usable address");
             return;
         }
+        // with the identity that is for the peer's network, never another one
+        let Some(n) = self.network_of(peer) else {
+            self.nothing_on_the_way(peer, "in none of our networks");
+            return;
+        };
         let Some(tunnel_id) = self.allocator.allocate() else {
             crate::limited!(log::Level::Error, peer:% = peer.to_canonical(); "no tunnel: out of tunnel IDs");
             self.nothing_on_the_way(peer, "out of tunnel IDs");
@@ -2861,12 +2924,11 @@ impl<'n, 'a> Control<'n, 'a> {
         };
         // hidden with the peer's contact key, if we have one (see
         // `contact_key_for`), and our suite has a v3 version
-        let hidden = self
-            .contact_key_for(peer, now)
-            .zip(self.identity.suite.hidden());
+        let identity = &self.networks[n].identity;
+        let hidden = self.contact_key_for(peer, now).zip(identity.suite.hidden());
         let (initiator, message_1) = match hidden {
             Some((contact_key, suite)) => Initiator::start_hidden(
-                &self.identity,
+                identity,
                 suite,
                 peer,
                 tunnel_id.raw(),
@@ -2874,8 +2936,8 @@ impl<'n, 'a> Control<'n, 'a> {
                 &contact_key,
             ),
             None => Initiator::start(
-                &self.identity,
-                self.identity.suite,
+                identity,
+                identity.suite,
                 peer,
                 tunnel_id.raw(),
                 self.unix(now),
@@ -2934,7 +2996,8 @@ impl<'n, 'a> Control<'n, 'a> {
                     tunnel_id: Some(tunnel_id),
                     message_1: None,
                     finished_at: None,
-                    generation: self.certificate_generation,
+                    network: n,
+                    generation: self.networks[n].certificate_generation,
                     websocket_added: false,
                     charge: None,
                     spent: false,
@@ -3289,13 +3352,21 @@ impl<'n, 'a> Control<'n, 'a> {
         initiator: bool,
         now: Instant,
     ) {
+        let session = self.sessions.get(&handshake_id);
+        let n = match session {
+            Some(session) => session.network,
+            None => self
+                .network_of(established.peer.tbs().address())
+                .unwrap_or(0),
+        };
+        let generation = session.map(|s| s.generation);
+        let network = &mut self.networks[n];
         // the handshake ran across a reload that changed our certificate
-        let outdated = self
-            .sessions
-            .get(&handshake_id)
-            .is_some_and(|s| s.generation != self.certificate_generation);
+        let outdated = generation.is_some_and(|g| g != network.certificate_generation);
         self.handshake_counters.established += 1;
-        let superseded = self.claims.claim(&established.peer, &self.identity.anchors);
+        let superseded = network
+            .claims
+            .claim(&established.peer, &network.identity.anchors);
         let tbs = established.peer.tbs();
         let peer = tbs.address();
         let addresses: Vec<IpAddr> = tbs.ips().collect();
@@ -3307,24 +3378,26 @@ impl<'n, 'a> Control<'n, 'a> {
             .get(&peer)
             .is_some_and(|p| p.tunnels.iter().any(|t| t.confirmed));
         let first = self.peers.get(&peer).is_none_or(|p| p.tunnels.is_empty());
+        let network = &self.networks[n];
         let tunnel = Arc::new(DataTunnel::new(DataTunnelParams {
             id: tunnel_id,
             remote_id: TunnelId::from_raw(established.remote_tunnel_id),
             peer_overlay: peer,
-            rules: self.rules.counted_for(
+            rules: network.rules.counted_for(
                 &addresses,
                 &tbs.groups,
-                &self.shared.addressing.own,
-                &self.rule_counters,
+                &network.own,
+                &network.rule_counters,
             ),
             addresses: addresses.clone(),
             routed: self.shared.addressing.routed(|via| tbs.has_address(via)),
+            foreign: network.foreign.clone(),
             endpoint,
             algorithm: established.aead,
             send_key: established.send_key,
             recv_key: established.recv_key,
             max_ciphertext_len: self.max_ciphertext_len,
-            segments: tbs.segments.clone(),
+            segments: self.segment_names(n, &tbs.segments),
         }));
         // the handshake counts as activity in both directions
         let tick = self.tick(now);
@@ -3356,7 +3429,7 @@ impl<'n, 'a> Control<'n, 'a> {
             hidden: established.hidden,
             established: now,
             rekeyed: false,
-            valid_until: established.peer.valid_until(&self.identity.anchors),
+            valid_until: established.peer.valid_until(&network.identity.anchors),
             lifetime: self.timers.lifetime,
             rekey_margin: self.timers.rekey_margin,
             peer_certificate: established.peer.clone(),
@@ -3401,15 +3474,18 @@ impl<'n, 'a> Control<'n, 'a> {
         if !rekey && self.is_relay(peer) {
             self.send_message(peer, &Message::RelayRegister, now);
         }
-        if !rekey && self.uses_lighthouses() && self.is_lighthouse(peer) {
-            if self.reports_to_lighthouses() {
+        if !rekey && self.uses_lighthouses_for(peer) && self.is_lighthouse(peer) {
+            if self.reports_to_lighthouses_for(peer) {
                 // it may be another version since the last tunnel
                 self.alt_paths.remove(&peer);
                 self.report_to(peer, now);
             }
-            let waiting: Vec<Ipv6Addr> = self.lookups.keys().copied().collect();
+            let lookups = self.lookups.keys().copied();
+            let waiting: Vec<Ipv6Addr> = lookups
+                .filter(|&overlay| self.network_of(overlay) == Some(n))
+                .collect();
             for overlay in waiting {
-                let connect = self.reverse_connects();
+                let connect = self.reverse_connects(overlay);
                 let query = Message::Query {
                     overlay,
                     connect,
@@ -3431,7 +3507,10 @@ impl<'n, 'a> Control<'n, 'a> {
         // agreed on (each side holds to what it started with)
         let unmet = self.peers.get(&peer).and_then(|p| {
             let index = p.tunnels.iter().position(|t| t.tunnel.id() == tunnel_id)?;
-            Some((index, unmet_policy(&self.identity, &p.tunnels[index])?))
+            Some((
+                index,
+                unmet_policy(&self.networks[n].identity, &p.tunnels[index])?,
+            ))
         });
         if let Some((index, why)) = unmet {
             self.send_close(tunnel_id, now);
@@ -3837,7 +3916,7 @@ impl<'n, 'a> Control<'n, 'a> {
                 let known = p.addrs.clone();
                 let addrs: Vec<SocketAddr> =
                     self.host_addrs(peer).into_iter().chain(known).collect();
-                for lighthouse in self.lighthouse.lighthouses.clone() {
+                for lighthouse in self.lighthouses_for(peer) {
                     self.ask_again(lighthouse, peer, now);
                 }
                 self.probe_addrs(peer, addrs, now);
@@ -4046,7 +4125,8 @@ impl<'n, 'a> Control<'n, 'a> {
         };
         let before = cap(self);
         self.set_path_limits(peer);
-        if let (true, Some(before), Some(after)) = (self.relay.am_relay, before, cap(self))
+        let am_relay = self.network(peer).is_some_and(|n| n.relay.am_relay);
+        if let (true, Some(before), Some(after)) = (am_relay, before, cap(self))
             && after < before
         {
             self.report_relay_too_big(peer, after, now);
@@ -4380,16 +4460,22 @@ impl<'n, 'a> Control<'n, 'a> {
         let Some(from) = self.shared.table.with_id(tunnel, |t| t.peer_overlay()) else {
             return;
         };
-        let Some(message) = Message::decode(body) else {
+        let Some(n) = self.network_of(from) else {
             return;
         };
+        let Some(message) = Message::decode(body).and_then(|m| self.within(n, m)) else {
+            return;
+        };
+        let network = &self.networks[n];
+        let am_lighthouse = network.lighthouse.am_lighthouse;
+        let am_relay = network.relay.am_relay;
         match message {
             Message::Report {
                 addrs,
                 relays,
                 interval,
                 contact_key,
-            } if self.lighthouse.am_lighthouse => {
+            } if am_lighthouse => {
                 // a few missed Reports, then the node is gone
                 let lasts = Duration::from_secs(interval.into())
                     .clamp(Duration::from_secs(1), MAX_REPORT_INTERVAL)
@@ -4422,7 +4508,7 @@ impl<'n, 'a> Control<'n, 'a> {
                 };
                 self.send_message(from, &ack, now);
             }
-            Message::SegmentQuery { segment } if self.lighthouse.am_lighthouse => {
+            Message::SegmentQuery { segment } if am_lighthouse => {
                 self.answer_segment_query(from, segment, now);
             }
             Message::SegmentAnswer { segment, members } if self.is_lighthouse(from) => {
@@ -4445,7 +4531,7 @@ impl<'n, 'a> Control<'n, 'a> {
                 overlay,
                 connect,
                 rekey,
-            } if self.lighthouse.am_lighthouse => {
+            } if am_lighthouse => {
                 // asked for any of the node's addresses
                 let node = self.resolve(overlay);
                 let addrs = self.locate(node);
@@ -4470,7 +4556,7 @@ impl<'n, 'a> Control<'n, 'a> {
                 // can't reach it: have the target connect (see "Reverse
                 // Connects")
                 if ((direct && !connect) || (known && connect))
-                    && node != self.shared.our_overlay
+                    && !self.is_ours(node)
                     && self.punch_budget(from, node, now)
                 {
                     // a requester that asks to be connected to can't take
@@ -4525,7 +4611,7 @@ impl<'n, 'a> Control<'n, 'a> {
                 self.answered_for_rekey(node, now);
                 self.handle_answer(from, overlay, node, addrs, relays, now);
             }
-            Message::RelayRegister if self.relay.am_relay => {
+            Message::RelayRegister if am_relay => {
                 if self.registrations.insert(from, now).is_none() {
                     self.shared.relay.targets.pin().insert(from);
                 }
@@ -4680,7 +4766,9 @@ impl<'n, 'a> Control<'n, 'a> {
         for &id in self.streams.keys() {
             self.io.stream_command(StreamCommand::Close { id });
         }
-        self.next_report = now;
+        for network in &mut self.networks {
+            network.next_report = now;
+        }
         // where the lighthouses saw us was the old network
         self.report_acks.clear();
         self.failed_paths.clear();
@@ -4693,7 +4781,7 @@ impl<'n, 'a> Control<'n, 'a> {
             // address it went to may be out of reach here
             self.find_again(peer, Vec::new(), now);
             if self.path_to(peer) == Some(Path::Local) {
-                for lighthouse in self.lighthouse.lighthouses.clone() {
+                for lighthouse in self.lighthouses_for(peer) {
                     self.ask_again(lighthouse, peer, now);
                 }
             }
@@ -4745,8 +4833,8 @@ impl<'n, 'a> Control<'n, 'a> {
         }
     }
 
-    fn firewall_status(&self, now: Instant) -> FirewallStatus {
-        let c = &self.rule_counters;
+    fn firewall_status(&self, network: &Network, now: Instant) -> FirewallStatus {
+        let c = &network.rule_counters;
         let rules = |rules: &[crate::dataplane::firewall::Rule], counts: &[HitCounts]| {
             rules
                 .iter()
@@ -4759,11 +4847,11 @@ impl<'n, 'a> Control<'n, 'a> {
         };
         FirewallStatus {
             since: now.saturating_duration_since(self.rules_since).as_secs(),
-            inbound: rules(&self.rules.inbound, &c.inbound),
-            outbound: rules(&self.rules.outbound, &c.outbound),
-            open_outbound: !self.rules.outbound.iter().any(|r| r.local.is_none()),
-            reject_inbound: self.rules.reject_inbound,
-            reject_outbound: self.rules.reject_outbound,
+            inbound: rules(&network.rules.inbound, &c.inbound),
+            outbound: rules(&network.rules.outbound, &c.outbound),
+            open_outbound: !network.rules.outbound.iter().any(|r| r.local.is_none()),
+            reject_inbound: network.rules.reject_inbound,
+            reject_outbound: network.rules.reject_outbound,
             implicit_inbound: (&c.implicit[0]).into(),
             implicit_outbound: (&c.implicit[1]).into(),
             earlier_inbound: (&c.earlier[0]).into(),
@@ -4783,7 +4871,7 @@ impl<'n, 'a> Control<'n, 'a> {
             self.records.iter().map(|(&a, r)| (a, r)).collect();
         nodes.sort_by_key(|&(a, _)| a);
         Hostmap {
-            lighthouse: self.lighthouse.am_lighthouse,
+            lighthouse: self.networks.iter().any(|n| n.lighthouse.am_lighthouse),
             nodes: nodes
                 .into_iter()
                 .map(|(address, record)| HostmapEntry {
@@ -4810,7 +4898,8 @@ impl<'n, 'a> Control<'n, 'a> {
     pub fn conntrack_status(&self, peer: Ipv6Addr, now: Instant) -> ConntrackStatus {
         use crate::dataplane::firewall::{EARLIER, IMPLICIT};
         let peer = self.resolve(peer);
-        let generation = self.rule_counters.generation;
+        let network = self.network(peer).unwrap_or(&self.networks[0]);
+        let generation = network.rule_counters.generation;
         let connections = self
             .shared
             .conntrack
@@ -4826,9 +4915,9 @@ impl<'n, 'a> Control<'n, 'a> {
                     }
                 };
                 let rules = if t.by_peer {
-                    &self.rules.inbound
+                    &network.rules.inbound
                 } else {
-                    &self.rules.outbound
+                    &network.rules.outbound
                 };
                 let rule = match t.rule {
                     None | Some(EARLIER) => "earlier".into(),
@@ -4872,7 +4961,7 @@ impl<'n, 'a> Control<'n, 'a> {
         connections.sort();
         let counters = self.counters();
         RelayStatus {
-            relay: self.relay.am_relay,
+            relay: self.networks.iter().any(|n| n.relay.am_relay),
             registered: registered
                 .into_iter()
                 .map(|(address, at)| Registered {
@@ -4894,45 +4983,52 @@ impl<'n, 'a> Control<'n, 'a> {
         }
     }
 
+    /// Ourselves in `network`.
+    fn node_info(&self, network: &Network) -> NodeInfo {
+        let tbs = network.identity.certificate.tbs();
+        NodeInfo {
+            name: tbs.name.clone(),
+            addresses: tbs.addresses.iter().map(ToString::to_string).collect(),
+            groups: tbs.groups.clone(),
+            certificate_id: hex(network.identity.certificate.id()),
+            certificate_expires: network
+                .identity
+                .certificate
+                .valid_until(&network.identity.anchors),
+            lighthouse: network.lighthouse.am_lighthouse,
+            relay: network.relay.am_relay,
+            listen: None,
+            advertised: self
+                .reported_addrs(network)
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            psk: network.identity.psk.send.as_ref().map(|p| hex(p.id())),
+            require_psk: network.identity.psk.require,
+            report_interval: network
+                .reports_to_lighthouses()
+                .then_some(network.lighthouse.report_interval)
+                .flatten()
+                .map(|i| i.as_secs()),
+        }
+    }
+
     /// A snapshot of the node and its peers, for `weft status`.
     pub fn status(&self, now: Instant) -> Status {
         let tick = self.tick(now);
         // seconds since a data-plane tick
         let ago = |then: u64| ticks_to_secs(tick.saturating_sub(then));
         let seconds = |since: Instant| now.saturating_duration_since(since).as_secs();
-        let tbs = self.identity.certificate.tbs();
-        let node = NodeInfo {
-            name: tbs.name.clone(),
-            addresses: tbs.addresses.iter().map(ToString::to_string).collect(),
-            groups: tbs.groups.clone(),
-            certificate_id: hex(self.identity.certificate.id()),
-            certificate_expires: self
-                .identity
-                .certificate
-                .valid_until(&self.identity.anchors),
-            lighthouse: self.lighthouse.am_lighthouse,
-            relay: self.relay.am_relay,
-            listen: None,
-            advertised: self
-                .reported_addrs()
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            psk: self.identity.psk.send.as_ref().map(|p| hex(p.id())),
-            require_psk: self.identity.psk.require,
-            report_interval: self
-                .reports_to_lighthouses()
-                .then_some(self.lighthouse.report_interval)
-                .flatten()
-                .map(|i| i.as_secs()),
-        };
+        let node = self.node_info(&self.networks[0]);
         // our lighthouses and relays even without a tunnel
         let addrs: BTreeSet<Ipv6Addr> = self
             .peers
             .keys()
             .copied()
-            .chain(self.lighthouse.lighthouses.iter().map(|&l| self.resolve(l)))
-            .chain(self.relay.relays.iter().map(|&r| self.resolve(r)))
+            .chain(self.networks.iter().flat_map(|n| {
+                let named = n.lighthouse.lighthouses.iter().chain(&n.relay.relays);
+                named.map(|&addr| self.resolve(addr))
+            }))
             .collect();
         let peers = addrs
             .into_iter()
@@ -4940,6 +5036,9 @@ impl<'n, 'a> Control<'n, 'a> {
                 let ack = self.report_acks.get(&addr);
                 let mut status = PeerStatus {
                     address: addr.to_canonical().to_string(),
+                    network: (self.networks.len() > 1)
+                        .then(|| self.network(addr)?.name.clone())
+                        .flatten(),
                     report_acknowledged: ack.map(|a| seconds(a.at)),
                     seen_as: ack.and_then(|a| a.addr).map(|a| a.to_string()),
                     also_seen_as: ack.and_then(|a| a.alt_addr).map(|a| a.to_string()),
@@ -5007,7 +5106,15 @@ impl<'n, 'a> Control<'n, 'a> {
             node,
             traffic: traffic.into(),
             counters: self.counters(),
-            firewall: self.firewall_status(now),
+            firewall: self.firewall_status(&self.networks[0], now),
+            networks: self.networks[1..]
+                .iter()
+                .map(|n| NetworkStatus {
+                    name: n.name.clone().unwrap_or_default(),
+                    node: self.node_info(n),
+                    firewall: self.firewall_status(n, now),
+                })
+                .collect(),
             reloaded: self.reloaded.map(seconds),
             reload_failed: self.reload_failed.as_ref().map(|(at, e)| ReloadFailure {
                 ago: seconds(*at),
@@ -5082,8 +5189,8 @@ impl<'n, 'a> Control<'n, 'a> {
         // only for a peer we'd reach through its relays: a relay is only
         // reached directly (see `need_tunnel_via`)
         let connect =
-            self.reverse_connects() && self.lookups.get(&overlay).is_some_and(|l| l.relayed);
-        for lighthouse in self.lighthouse.lighthouses.clone() {
+            self.reverse_connects(overlay) && self.lookups.get(&overlay).is_some_and(|l| l.relayed);
+        for lighthouse in self.lighthouses_for(overlay) {
             let query = Message::Query {
                 overlay,
                 connect,
@@ -5140,7 +5247,8 @@ impl<'n, 'a> Control<'n, 'a> {
                 .or_insert(lookup);
         }
         let overlay = node;
-        let reverse = self.reverse_connects() && !self.connecting(overlay);
+        let reverse = self.reverse_connects(overlay) && !self.connecting(overlay);
+        let lighthouses = self.lighthouses_for(overlay).len();
         let Some(lookup) = self.lookups.get_mut(&overlay) else {
             // not a lookup: a probing round asked for fresh addresses
             if self
@@ -5168,7 +5276,7 @@ impl<'n, 'a> Control<'n, 'a> {
         }
         if addrs.is_empty() && relays.is_empty() {
             lookup.unknown_to.insert(lighthouse);
-            if lookup.unknown_to.len() == self.lighthouse.lighthouses.len() {
+            if lookup.unknown_to.len() == lighthouses {
                 self.lookups.remove(&overlay);
                 self.unreachable(overlay, "unknown to the lighthouses");
             }
@@ -5195,13 +5303,13 @@ impl<'n, 'a> Control<'n, 'a> {
         self.connect(overlay, addrs, relays, same_place, now);
     }
 
-    /// Whether we ask peers to connect to us rather than connecting to
-    /// them (see "Reverse Connects" in docs/wire-format.md): while all of
-    /// our tunnels to lighthouses use WebSocket connections, so that we
+    /// Whether we ask `peer` to connect to us rather than connecting to
+    /// it (see "Reverse Connects" in docs/wire-format.md): while all of
+    /// our tunnels to its lighthouses use WebSocket connections, so that we
     /// most likely can't send UDP at all.
-    fn reverse_connects(&self) -> bool {
+    fn reverse_connects(&self, peer: Ipv6Addr) -> bool {
         let mut any = false;
-        for &lighthouse in &self.lighthouse.lighthouses {
+        for lighthouse in self.lighthouses_for(peer) {
             let lighthouse = self.resolve(lighthouse);
             let stream = self
                 .shared
@@ -5224,7 +5332,7 @@ impl<'n, 'a> Control<'n, 'a> {
         if relays.is_empty() {
             return;
         }
-        if requester == self.shared.our_overlay || self.connecting(requester) {
+        if self.is_ours(requester) || self.connecting(requester) {
             return;
         }
         if self
@@ -5324,7 +5432,8 @@ impl<'n, 'a> Control<'n, 'a> {
     /// tunnels reach through a relay, through that relay.
     fn update_accepted_relays(&self) {
         let state = &self.shared.relay;
-        let ours = self.our_relays();
+        let relays = self.networks.iter().flat_map(|n| self.our_relays(n));
+        let ours: Vec<Ipv6Addr> = relays.collect();
         if **state.ours.load() != ours {
             state.ours.store(ours.into());
         }
@@ -5352,9 +5461,13 @@ impl<'n, 'a> Control<'n, 'a> {
     /// Register with our relays periodically (which also keeps the tunnels
     /// to them in use); as a relay, forget nodes that stopped registering.
     fn relay_timeouts(&mut self, now: Instant) {
-        if !self.relay.relays.is_empty() && now >= self.next_registration {
+        for n in 0..self.networks.len() {
+            let network = &self.networks[n];
+            if network.relay.relays.is_empty() || now < network.next_registration {
+                continue;
+            }
             let mut all = true;
-            for relay in self.relay.relays.clone() {
+            for relay in network.relay.relays.clone() {
                 if !self.send_message(relay, &Message::RelayRegister, now) {
                     // registered once the tunnel is up
                     self.need_tunnel(relay, now);
@@ -5363,7 +5476,7 @@ impl<'n, 'a> Control<'n, 'a> {
             }
             // a relay we can't reach yet (e.g. not known to the lighthouses
             // yet, as it started after us) is tried again soon
-            self.next_registration = now
+            self.networks[n].next_registration = now
                 + if all {
                     self.timers.registration
                 } else {
@@ -5412,15 +5525,18 @@ impl<'n, 'a> Control<'n, 'a> {
 
     fn report_to(&mut self, lighthouse: Ipv6Addr, now: Instant) {
         // only called when we report
-        let Some(interval) = self.lighthouse.report_interval else {
+        let Some(network) = self.network(lighthouse) else {
+            return;
+        };
+        let Some(interval) = network.lighthouse.report_interval else {
             return;
         };
         let report = Message::Report {
-            addrs: self.reported_addrs(),
-            relays: self.our_relays(),
+            addrs: self.reported_addrs(network),
+            relays: self.our_relays(network),
             // the lighthouse forgets us after a few missed Reports
             interval: u32::try_from(interval.as_secs()).unwrap_or(u32::MAX),
-            contact_key: Some(self.contact_keys.current()),
+            contact_key: Some(network.contact_keys.current()),
         };
         // first: only the packet with the highest counter moves the tunnel,
         // which has to be the Report if we moved
@@ -5431,12 +5547,16 @@ impl<'n, 'a> Control<'n, 'a> {
 
     fn lighthouse_timeouts(&mut self, now: Instant) {
         self.expire_segment_members(now);
-        if let Some(interval) = self.lighthouse.report_interval
-            && self.reports_to_lighthouses()
-            && now >= self.next_report
-        {
-            self.next_report = now + interval;
-            for lighthouse in self.lighthouse.lighthouses.clone() {
+        for n in 0..self.networks.len() {
+            let network = &mut self.networks[n];
+            let Some(interval) = network.lighthouse.report_interval else {
+                continue;
+            };
+            if !network.reports_to_lighthouses() || now < network.next_report {
+                continue;
+            }
+            network.next_report = now + interval;
+            for lighthouse in network.lighthouse.lighthouses.clone() {
                 if self
                     .shared
                     .table
@@ -5488,7 +5608,9 @@ impl<'n, 'a> Control<'n, 'a> {
         self.update_accepted_relays();
         self.close_unused_streams();
         let unix = self.unix(now);
-        self.claims.expire(unix);
+        for network in &mut self.networks {
+            network.claims.expire(unix);
+        }
         let tick = self.tick(now);
         let keepalive = ticks(self.timers.keepalive);
         let dead = ticks(self.timers.dead);

@@ -1,7 +1,10 @@
 //! Which addresses packets may have: our own, the networks behind us that
 //! we serve, and the networks behind other nodes that we route to.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    sync::Arc,
+};
 
 use arc_swap::ArcSwap;
 
@@ -113,13 +116,17 @@ pub struct Routed {
 }
 
 /// What a peer may send packets from: its own addresses, and the networks
-/// we route through it.
+/// we route through it. And what it has nothing to do with: the addresses of
+/// our other networks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
     addresses: Box<[IpAddr]>,
     /// Longest prefixes first: the first one that contains an address
     /// says whose it is.
     routed: Box<[Routed]>,
+    /// The addresses of the networks we're in that the peer isn't in; empty
+    /// if we're in one only.
+    foreign: Arc<[Prefix]>,
 }
 
 impl Sources {
@@ -128,17 +135,32 @@ impl Sources {
         Sources {
             addresses: addresses.into(),
             routed: routed.into(),
+            foreign: Arc::default(),
         }
+    }
+
+    pub fn with_foreign(self, foreign: Arc<[Prefix]>) -> Sources {
+        Sources { foreign, ..self }
+    }
+
+    /// Whether `addr` belongs to one of our networks that the peer isn't in,
+    /// be it ours, or another peer's there: nothing goes from there to the
+    /// peer, nor from the peer there, whatever routes and rules say (see
+    /// "Several Networks" in docs/configuration.md).
+    #[inline]
+    pub fn is_foreign(&self, addr: IpAddr) -> bool {
+        self.foreign.iter().any(|n| n.contains(addr))
     }
 
     pub fn contains(&self, addr: IpAddr) -> bool {
         // the peer's own addresses, the common case
         self.addresses.contains(&addr)
-            || self
-                .routed
-                .iter()
-                .find(|r| r.prefix.contains(addr))
-                .is_some_and(|r| r.through)
+            || !self.is_foreign(addr)
+                && self
+                    .routed
+                    .iter()
+                    .find(|r| r.prefix.contains(addr))
+                    .is_some_and(|r| r.through)
     }
 }
 
@@ -156,10 +178,10 @@ pub struct Addressing {
     /// The broadcast addresses of our own IPv4 networks (e.g. 10.0.0.255
     /// for 10.0.0.3/24), which no peer has.
     broadcasts: Vec<Ipv4Addr>,
-    /// Our first IPv4 and IPv6 address: where multicast and broadcast in
-    /// a segment is for, as far as the firewall rules are concerned.
-    first_v4: Option<IpAddr>,
-    first_v6: Option<IpAddr>,
+    /// Our own addresses, in the order the certificates have them: the
+    /// first ones are where multicast and broadcast in a segment is for, as
+    /// far as the firewall rules are concerned (see `first_like`).
+    ordered: Vec<IpAddr>,
     /// Our own networks (e.g. fd00::/64 for fd00::2/64): the overlay's
     /// addresses, which no route's gateway may stand in for.
     networks: Vec<Prefix>,
@@ -175,26 +197,18 @@ impl Addressing {
             served: ArcSwap::from_pointee(served),
             routes: ArcSwap::from_pointee(routes),
             broadcasts: Vec::new(),
-            first_v4: None,
-            first_v6: None,
+            ordered: Vec::new(),
             segments: ArcSwap::from_pointee(Segments::default()),
             networks: Vec::new(),
         }
     }
 
     /// With the broadcast addresses of our own networks (/31 and /32 have
-    /// none), and our first address of each family: `addresses` as our
-    /// certificate has them, with their prefix lengths.
+    /// none), and which address of ours is the first: `addresses` as our
+    /// certificates have them, with their prefix lengths.
     pub fn with_networks(mut self, addresses: &[Prefix]) -> Addressing {
-        let first = |v4: bool| {
-            addresses
-                .iter()
-                .map(Prefix::addr)
-                .find(|a| a.is_ipv4() == v4)
-        };
         self.networks = addresses.iter().map(|a| a.network()).collect();
-        self.first_v4 = first(true);
-        self.first_v6 = first(false);
+        self.ordered = addresses.iter().map(Prefix::addr).collect();
         self.broadcasts = addresses
             .iter()
             .filter_map(|prefix| match prefix.addr() {
@@ -235,14 +249,12 @@ impl Addressing {
         self.own.contains(addr) || self.served.load().contains_unicast(addr)
     }
 
-    /// Our first address of the same family as `addr`: what multicast and
-    /// broadcast to `addr` counts as for the firewall rules.
-    pub fn first_like(&self, addr: IpAddr) -> Option<IpAddr> {
-        if addr.is_ipv4() {
-            self.first_v4
-        } else {
-            self.first_v6
-        }
+    /// Our first address of the same family as `addr`, in the network of the
+    /// peer that `sources` are of: what multicast and broadcast to `addr`
+    /// counts as for the firewall rules.
+    pub fn first_like(&self, addr: IpAddr, sources: &Sources) -> Option<IpAddr> {
+        let mut ours = self.ordered.iter().copied();
+        ours.find(|a| a.is_ipv4() == addr.is_ipv4() && !sources.is_foreign(*a))
     }
 
     pub fn segments(&self) -> arc_swap::Guard<std::sync::Arc<Segments>> {

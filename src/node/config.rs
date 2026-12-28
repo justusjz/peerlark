@@ -23,12 +23,19 @@ use crate::{
     dataplane::firewall::{self, Peers, PortRange, Rule, Rules},
     dataplane::multicast::{Configured, Forward},
     node::files,
-    util::prefix::{Prefix, to_mapped},
+    util::prefix::{Prefix, PrefixSet, to_mapped},
 };
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// With several networks: what `status`, logs and errors call this one.
+    pub name: Option<String>,
+    /// The networks the node is in besides the one the rest is about (see
+    /// "Several Networks" in docs/configuration.md): each a configuration of
+    /// its own, but only with what is a network's (`NETWORK_SETTINGS`).
+    #[serde(default)]
+    pub networks: Vec<Config>,
     /// Underlay address to listen on. By default any free port, which the
     /// lighthouses learn; they and relays need one that others know.
     #[serde(default = "any_port")]
@@ -826,10 +833,65 @@ fn suites<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Suite>, D::Error> {
         .collect()
 }
 
+/// What a `[[networks]]` entry can have: everything else is the whole
+/// node's, and in the configuration once.
+const NETWORK_SETTINGS: [&str; 23] = [
+    "name",
+    "certificate",
+    "key",
+    "ca",
+    "trusted",
+    "blocked",
+    "lighthouses",
+    "am_lighthouse",
+    "report_interval",
+    "relays",
+    "am_relay",
+    "advertise",
+    "segments",
+    "psk",
+    "accepted_psks",
+    "require_psk",
+    "require_contact_key",
+    "hosts",
+    "inbound",
+    "outbound",
+    "allow_icmp",
+    "inbound_action",
+    "outbound_action",
+];
+
+/// Networks a node can be in at most.
+const MAX_NETWORKS: usize = 16;
+
+/// The first setting in a `[[networks]]` entry of `text` that isn't a
+/// network's. By the names alone, so that no other copy of an inline key is
+/// left in memory.
+fn misplaced_setting(text: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Names {
+        #[serde(default)]
+        networks: Vec<BTreeMap<String, serde::de::IgnoredAny>>,
+    }
+    // it was parsed already
+    let names: Names = toml::from_str(text).ok()?;
+    let mut names = names.networks.into_iter().flat_map(BTreeMap::into_keys);
+    names.find(|n| !NETWORK_SETTINGS.contains(&n.as_str()))
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
-        let config: Config =
+        let mut config: Config =
             toml::from_str(text).map_err(|e| crate::util::text::toml_error(text, &e))?;
+        if !config.networks.is_empty() {
+            if let Some(name) = misplaced_setting(text) {
+                return Err(format!(
+                    "{name} can't be in [[networks]]: it's for the whole node, at the top of the \
+                     configuration"
+                ));
+            }
+            config.complete_networks()?;
+        }
         config.validate()?;
         // with an enrollment, the network's part comes with the bundle
         if config.enrollment.is_none() {
@@ -844,6 +906,50 @@ impl Config {
             std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?,
         );
         Config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Check the `[[networks]]`, each like a configuration of its own, with
+    /// the whole node's settings where they matter for a network.
+    fn complete_networks(&mut self) -> Result<(), String> {
+        if self.networks.len() >= MAX_NETWORKS {
+            return Err(format!("a node can be in at most {MAX_NETWORKS} networks"));
+        }
+        let mut names: Vec<String> = self.name.iter().cloned().collect();
+        for network in &mut self.networks {
+            let name = match &network.name {
+                Some(name) if !name.is_empty() && !name.chars().any(char::is_control) => name,
+                _ => return Err("each of the [[networks]] needs a name".into()),
+            };
+            if names.contains(name) {
+                return Err(format!("two networks have the name {name:?}"));
+            }
+            names.push(name.clone());
+            network.listen = self.listen;
+            network.suite = self.suite;
+            network.accepted_suites = self.accepted_suites.clone();
+            network.aeads = self.aeads.clone();
+            network
+                .validate()
+                .and_then(|()| network.validate_network())
+                .map_err(|e| format!("network {name}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// This network and the further ones, in the order they have everywhere.
+    pub fn all_networks(&self) -> impl Iterator<Item = &Config> {
+        std::iter::once(self).chain(&self.networks)
+    }
+
+    /// Whether we relay in any of the networks.
+    pub fn relays_anywhere(&self) -> bool {
+        self.all_networks().any(|n| n.am_relay)
+    }
+
+    /// The networks behind this node that any network's peers may reach.
+    pub fn served(&self) -> PrefixSet {
+        let served = self.all_networks().map(|n| n.rules().served());
+        PrefixSet::new(served.flat_map(|s| s.iter().collect::<Vec<_>>()))
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -923,7 +1029,7 @@ impl Config {
             }
         }
         if self.websocket_listen.is_some() {
-            if !self.am_lighthouse && !self.am_relay {
+            if !self.all_networks().any(|n| n.am_lighthouse || n.am_relay) {
                 return Err("websocket_listen is for lighthouses and relays \
                             (am_lighthouse, am_relay)"
                     .into());
@@ -1122,12 +1228,32 @@ impl Config {
 
     /// The certificate, key, CAs and PSKs: where each comes from.
     pub fn sources(&self) -> impl Iterator<Item = &Source> {
+        self.all_networks().flat_map(|n| {
+            n.certificate
+                .iter()
+                .chain(&n.key)
+                .chain(&n.ca)
+                .chain(&n.psk)
+                .chain(&n.accepted_psks)
+        })
+    }
+
+    fn sources_mut(&mut self) -> impl Iterator<Item = &mut Source> {
+        let further = self.networks.iter_mut().flat_map(|n| {
+            n.certificate
+                .iter_mut()
+                .chain(&mut n.key)
+                .chain(&mut n.ca)
+                .chain(&mut n.psk)
+                .chain(&mut n.accepted_psks)
+        });
         self.certificate
-            .iter()
-            .chain(&self.key)
-            .chain(&self.ca)
-            .chain(&self.psk)
-            .chain(&self.accepted_psks)
+            .iter_mut()
+            .chain(&mut self.key)
+            .chain(&mut self.ca)
+            .chain(&mut self.psk)
+            .chain(&mut self.accepted_psks)
+            .chain(further)
     }
 
     /// Read the files the configuration refers to now, with `read` (e.g.
@@ -1159,6 +1285,12 @@ impl Config {
         secrets: bool,
         mut read: impl FnMut(&Path) -> io::Result<Zeroizing<String>>,
     ) -> io::Result<()> {
+        // its packets need our address in the first network, which the
+        // system wouldn't know
+        if !self.networks.is_empty() && self.no_default_route.is_none() {
+            let reason = "not yet possible for a node in several networks ([[networks]])";
+            self.no_default_route = Some(reason.into());
+        }
         // the network's are left out instead (see `add_bundle_routes`)
         if let Some(reason) = &self.no_default_route
             && let Some(route) = self.routes.iter().find(|r| r.prefix.len() == 0)
@@ -1174,14 +1306,7 @@ impl Config {
         if !secrets {
             return Ok(());
         }
-        let sources = self
-            .certificate
-            .iter_mut()
-            .chain(&mut self.key)
-            .chain(&mut self.ca)
-            .chain(&mut self.psk)
-            .chain(&mut self.accepted_psks);
-        for source in sources {
+        for source in self.sources_mut() {
             if let Source::File(path) = source {
                 let text = read(path)?;
                 let path = std::mem::take(path);
@@ -1195,8 +1320,7 @@ impl Config {
     /// `files::warn_if_exposed`). Where the files are read from disk: the
     /// sandboxed node can't look at them.
     pub fn warn_exposed_secrets(&self) {
-        let secrets = self.key.iter().chain(&self.psk).chain(&self.accepted_psks);
-        for path in secrets.filter_map(Source::path) {
+        for path in self.secrets().filter_map(Source::path) {
             files::warn_if_exposed_path(path);
         }
     }
@@ -1204,14 +1328,7 @@ impl Config {
     /// Forget the texts `read_files` read (wiping them), once they're
     /// loaded: what's left refers to the files again.
     pub fn forget_files(&mut self) {
-        let sources = self
-            .certificate
-            .iter_mut()
-            .chain(&mut self.key)
-            .chain(&mut self.ca)
-            .chain(&mut self.psk)
-            .chain(&mut self.accepted_psks);
-        for source in sources {
+        for source in self.sources_mut() {
             if let Source::Read { path, .. } = source {
                 *source = Source::File(std::mem::take(path));
             }
@@ -1557,14 +1674,23 @@ impl Config {
     }
 
     /// The routes to the TUN device, but default routes, which take more
-    /// than that (see `node::full_tunnel`).
-    pub fn device_routes(&self) -> Vec<crate::sys::tun::Route> {
+    /// than that (see `node::full_tunnel`). With several networks, the
+    /// system has to be told which of our addresses (`ours`, the first
+    /// network's first) their packets come from: the gateways are in the
+    /// first network, and take no others.
+    pub fn device_routes(&self, ours: &[Prefix]) -> Vec<crate::sys::tun::Route> {
+        let source = |prefix: Prefix| {
+            let mut ours = ours.iter().map(Prefix::addr);
+            ours.find(|a| a.is_ipv4() == prefix.addr().is_ipv4())
+                .filter(|_| !self.networks.is_empty())
+        };
         self.routes
             .iter()
             .filter(|r| r.prefix.len() > 0)
             .map(|r| crate::sys::tun::Route {
                 prefix: r.prefix,
                 yields: r.yields,
+                source: source(r.prefix),
             })
             .collect()
     }
@@ -1676,11 +1802,13 @@ impl Config {
 
     /// Whether the configuration itself holds a secret: an inline key or PSK.
     pub fn has_inline_secrets(&self) -> bool {
-        self.key
-            .iter()
-            .chain(&self.psk)
-            .chain(&self.accepted_psks)
-            .any(|s| s.path().is_none())
+        self.secrets().any(|s| s.path().is_none())
+    }
+
+    /// The keys and PSKs of all networks.
+    fn secrets(&self) -> impl Iterator<Item = &Source> {
+        self.all_networks()
+            .flat_map(|n| n.key.iter().chain(&n.psk).chain(&n.accepted_psks))
     }
 
     /// The networks behind other nodes, for the data plane.
@@ -1734,10 +1862,10 @@ impl Config {
         })
     }
 
-    /// The `[hosts]` section, split into IP addresses and host names.
+    /// The `[hosts]` sections of all networks, split into IP addresses and host names.
     pub fn hosts(&self) -> Hosts {
         let mut hosts = Hosts::default();
-        for (&peer, entries) in &self.hosts {
+        for (&peer, entries) in self.all_networks().flat_map(|n| &n.hosts) {
             for entry in entries {
                 match entry {
                     HostAddr::Ip(addr) => hosts.addrs.entry(peer).or_default().push(*addr),
@@ -1751,6 +1879,10 @@ impl Config {
         hosts
     }
 
+    fn host_entries(&self) -> impl Iterator<Item = &HostAddr> {
+        self.all_networks().flat_map(|n| n.hosts.values().flatten())
+    }
+
     /// Whether the node uses WebSocket connections: it accepts them, or
     /// may open them to URLs in `[hosts]`.
     pub fn uses_websocket(&self) -> bool {
@@ -1761,7 +1893,7 @@ impl Config {
     /// if there's one).
     pub fn opens_websockets(&self) -> bool {
         let is_url = |e: &HostAddr| matches!(e, HostAddr::WebSocket(_));
-        self.websocket != WebSocketMode::Never && self.hosts.values().flatten().any(is_url)
+        self.websocket != WebSocketMode::Never && self.host_entries().any(is_url)
     }
 
     /// The `proxy` setting as a URL, for the enrollment client (see
@@ -1773,15 +1905,11 @@ impl Config {
     /// Whether `[hosts]` (or the proxy) has host names, which need the DNS
     /// client.
     pub fn has_host_names(&self) -> bool {
-        self.hosts
-            .values()
-            .flatten()
-            .chain(&self.proxy)
-            .any(|e| match e {
-                HostAddr::Name(_) => true,
-                HostAddr::WebSocket(url) => url.host.parse::<IpAddr>().is_err(),
-                HostAddr::Ip(_) => false,
-            })
+        self.host_entries().chain(&self.proxy).any(|e| match e {
+            HostAddr::Name(_) => true,
+            HostAddr::WebSocket(url) => url.host.parse::<IpAddr>().is_err(),
+            HostAddr::Ip(_) => false,
+        })
     }
 
     /// The rules for the firewall.
@@ -1846,6 +1974,118 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TWO_NETWORKS: &str = r#"
+name = "home"
+listen = "[::]:4242"
+certificate = "home.crt"
+key = "home.key"
+ca = ["home-ca.crt"]
+lighthouses = ["fd0a::1"]
+
+[hosts]
+"fd0a::1" = ["203.0.113.1:4242"]
+
+[[inbound]]
+proto = "tcp"
+port = 22
+
+[[networks]]
+name = "work"
+certificate = "work.crt"
+key = "work.key"
+ca = ["work-ca.crt"]
+psk = "work.psk"
+lighthouses = ["fd0b::1"]
+am_relay = true
+allow_icmp = false
+hosts = { "fd0b::1" = ["wss://work.example.org/peerlark"] }
+
+[[networks.inbound]]
+proto = "tcp"
+port = 443
+groups = ["staff"]
+local_cidrs = ["192.168.7.0/24"]
+"#;
+
+    #[test]
+    fn several_networks() {
+        let mut config = Config::parse(TWO_NETWORKS).unwrap();
+        let work = &config.networks[0];
+        assert_eq!(work.name.as_deref(), Some("work"));
+        assert_eq!(work.lighthouses, ["fd0b::1".parse::<Ipv6Addr>().unwrap()]);
+        // each its own rules: the first one's with pings
+        assert_eq!(config.rules().inbound.len(), 2);
+        assert_eq!(work.rules().inbound.len(), 1);
+        // what the whole node has to know of them
+        assert!(config.relays_anywhere());
+        assert!(config.opens_websockets() && config.has_host_names());
+        assert_eq!(config.hosts().addrs.len(), 1);
+        assert_eq!(config.hosts().websockets.len(), 1);
+        assert!(config.served().contains("192.168.7.1".parse().unwrap()));
+        assert_eq!(config.sources().count(), 7);
+        // everything is read, and forgotten again
+        config
+            .read_files(|p| Ok(Zeroizing::new(p.display().to_string())))
+            .unwrap();
+        let read = |c: &Config| {
+            let read = c.sources().filter(|s| matches!(s, Source::Read { .. }));
+            read.count()
+        };
+        assert_eq!(read(&config), 7);
+        config.forget_files();
+        assert_eq!(read(&config), 0);
+        // an inline key is a secret, in whichever network
+        assert!(!config.has_inline_secrets());
+        let inline = TWO_NETWORKS.replace("\"work.key\"", "\"-----BEGIN KEY\"");
+        assert!(Config::parse(&inline).unwrap().has_inline_secrets());
+    }
+
+    #[test]
+    fn networks_only_have_what_is_theirs() {
+        let error = |from: &str, to: &str| {
+            assert!(TWO_NETWORKS.contains(from));
+            Config::parse(&TWO_NETWORKS.replacen(from, to, 1)).unwrap_err()
+        };
+        let work = "name = \"work\"\n";
+        for setting in [
+            "mtu = 1280",
+            "listen = \"[::]:1\"",
+            "suite = \"mlkem768-x25519\"",
+        ] {
+            let e = error(work, &format!("{work}{setting}\n"));
+            assert!(e.contains("can't be in [[networks]]"), "{e}");
+        }
+        assert!(error(work, "").contains("needs a name"));
+        assert!(error(work, "name = \"home\"\n").contains("have the name"));
+        // checked like the first one, and it says which one is wrong
+        let e = error("ca = [\"work-ca.crt\"]\n", "");
+        assert!(e.starts_with("network work: nothing is trusted"), "{e}");
+        let e = error("hosts = {", "report_interval = 9000000\nhosts = {");
+        assert!(e.starts_with("network work: report_interval"), "{e}");
+    }
+
+    #[test]
+    fn default_routes_need_a_single_network() {
+        let route = "[[routes]]\nprefix = \"::/0\"\nvia = \"fd0a::1\"\n";
+        let mut config = Config::parse(&format!("{TWO_NETWORKS}{route}")).unwrap();
+        let e = config.read_files(|_| Ok(Zeroizing::default())).unwrap_err();
+        assert!(e.to_string().contains("several networks"), "{e}");
+    }
+
+    #[test]
+    fn routes_have_a_source_with_several_networks() {
+        let route = "[[routes]]\nprefix = \"192.168.1.0/24\"\nvia = \"fd0a::1\"\n";
+        let ours: Vec<Prefix> = ["fd0a::2/64", "10.1.0.2/24", "10.2.0.2/24"]
+            .map(|a| a.parse().unwrap())
+            .into();
+        let mut config = Config::parse(&format!("{TWO_NETWORKS}{route}")).unwrap();
+        let source = |config: &Config| config.device_routes(&ours)[0].source;
+        assert_eq!(source(&config), Some("10.1.0.2".parse().unwrap()));
+        // with one, the system finds it itself
+        config.networks.clear();
+        assert_eq!(source(&config), None);
+    }
 
     const EXAMPLE: &str = r#"
 listen = "[::]:4242"
@@ -2536,7 +2776,7 @@ ca = ["ca.crt"]
                 cut_off,
             ]
         );
-        assert!(config.device_routes().iter().all(|r| r.yields));
+        assert!(config.device_routes(&[]).iter().all(|r| r.yields));
         // decided here: used, and before others
         decisions.decide_route("0.0.0.0/0".parse().unwrap(), true);
         decisions.decide_route("203.0.113.0/24".parse().unwrap(), true);
@@ -2544,7 +2784,7 @@ ca = ["ca.crt"]
         config.add_bundle_routes(&routes, &decisions, &server);
         assert_eq!(config.offered_routes[2].state, RouteState::Accepted);
         assert_eq!(config.offered_routes[4].state, RouteState::Accepted);
-        let route = &config.device_routes()[1];
+        let route = &config.device_routes(&[])[1];
         assert_eq!(
             (route.prefix.to_string().as_str(), route.yields),
             ("203.0.113.0/24", false)

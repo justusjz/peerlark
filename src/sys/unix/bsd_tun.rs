@@ -262,6 +262,7 @@ pub fn add_host_route(interface: &str, address: IpAddr) -> io::Result<()> {
         Route {
             prefix: Prefix::host(address),
             yields: false,
+            source: None,
         },
     )
 }
@@ -354,6 +355,7 @@ pub fn delete_host_route(interface: &str, address: IpAddr) -> io::Result<()> {
         Route {
             prefix: Prefix::host(address),
             yields: false,
+            source: None,
         },
     )
 }
@@ -403,6 +405,7 @@ pub(in crate::sys) fn configure(
                 Route {
                     prefix: address,
                     yields: false,
+                    source: None,
                 },
             )?;
         }
@@ -535,6 +538,7 @@ mod tests {
             &[Route {
                 prefix: "10.97.0.0/24".parse().unwrap(),
                 yields: false,
+                source: None,
             }],
             1400,
             1,

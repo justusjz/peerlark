@@ -688,6 +688,16 @@ impl TrustAnchors {
                 }))
     }
 
+    /// The networks the CAs may sign for, all together: `None` if one of
+    /// them may sign for any address, or there is no CA.
+    pub fn networks(&self) -> Option<Vec<Prefix>> {
+        let mut networks = Vec::new();
+        for ca in self.by_fingerprint.values().flatten() {
+            networks.extend(ca.networks.as_ref()?);
+        }
+        (!networks.is_empty()).then_some(networks)
+    }
+
     fn find(&self, fingerprint: &Fingerprint, now: u64) -> Vec<&TrustAnchor> {
         self.by_fingerprint
             .get(fingerprint)

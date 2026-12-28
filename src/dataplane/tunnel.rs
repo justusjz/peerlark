@@ -15,7 +15,10 @@ use crate::dataplane::{
 const MAX_ANSWERS_PER_SECOND: u64 = 100;
 use std::{
     net::{IpAddr, Ipv6Addr},
-    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    },
 };
 
 use arc_swap::ArcSwap;
@@ -24,6 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     dataplane::aead::{AeadAlgorithm, AeadKey, KEY_LEN, TAG_LEN},
+    util::prefix::Prefix,
     util::replay::ReplayWindow,
 };
 
@@ -164,6 +168,8 @@ pub struct DataTunnelParams {
     /// too, and those inside them that it may not (see
     /// `Routes::through`).
     pub routed: Vec<Routed>,
+    /// The addresses of our other networks (see `Sources::is_foreign`).
+    pub foreign: Arc<[Prefix]>,
     pub endpoint: Endpoint,
     pub algorithm: AeadAlgorithm,
     pub send_key: Zeroizing<[u8; KEY_LEN]>,
@@ -296,7 +302,9 @@ impl DataTunnel {
             id: params.id,
             remote_id: params.remote_id,
             peer_overlay: params.peer_overlay,
-            sources: ArcSwap::from_pointee(Sources::new(&params.addresses, &params.routed)),
+            sources: ArcSwap::from_pointee(
+                Sources::new(&params.addresses, &params.routed).with_foreign(params.foreign),
+            ),
             addresses: params.addresses.into(),
             segments: params.segments.into(),
             endpoint: ArcSwap::from_pointee(params.endpoint),
@@ -401,9 +409,9 @@ impl DataTunnel {
 
     /// Control thread only: the networks we route through the peer from
     /// now on (after a reload).
-    pub fn set_routed(&self, routed: &[Routed]) {
-        self.sources
-            .store(Sources::new(&self.addresses, routed).into());
+    pub fn set_routed(&self, routed: &[Routed], foreign: Arc<[Prefix]>) {
+        let sources = Sources::new(&self.addresses, routed).with_foreign(foreign);
+        self.sources.store(sources.into());
     }
 
     pub fn endpoint(&self) -> Endpoint {
@@ -729,6 +737,7 @@ mod tests {
             peer_overlay: Ipv6Addr::LOCALHOST,
             addresses: vec![Ipv6Addr::LOCALHOST.into()],
             routed: vec![],
+            foreign: Default::default(),
             endpoint: "[::1]:4242".parse::<std::net::SocketAddr>().unwrap().into(),
             algorithm: AeadAlgorithm::ChaCha20Poly1305,
             send_key: send.clone(),

@@ -21,10 +21,11 @@ use crate::{
     dataplane::{udp::bind_sockets, websocket},
     enroll::{message::SignedBundle, state},
     node::{
+        all_addresses,
         daemon::{DeviceSettings, open_firewall, protect_memory, warn_if_readable},
         files,
         full_tunnel::FullTunnel,
-        load_identity, logging, now,
+        load_networks, logging, now,
         system_dns::SystemDns,
     },
     sys::{
@@ -115,8 +116,8 @@ pub fn run(config_path: &Path) -> io::Result<()> {
     let api = sys::api::Listener::bind(&config.local_api)?;
     // checks that the certificate, key and CAs fit, before anything is
     // created; the device gets the certificate's addresses
-    let addresses = load_identity(&config)?.certificate.tbs().addresses.clone();
-    let routes = config.device_routes();
+    let addresses = all_addresses(&load_networks(&config)?);
+    let routes = config.device_routes(&addresses);
     let tun = sys::tun::create(
         config.tun_name.as_deref(),
         &addresses,
@@ -126,7 +127,7 @@ pub fn run(config_path: &Path) -> io::Result<()> {
     )?;
     let sockets = bind_sockets(config.listen, config.udp_sockets)?;
     let websocket = config.websocket_listen.map(websocket::bind).transpose()?;
-    let device = DeviceSettings::new(tun.name.clone(), &config);
+    let device = DeviceSettings::new(tun.name.clone(), addresses.clone(), &config);
     // as long as we run
     let _firewall = open_firewall(&config, sockets[0].local_addr()?.port(), &tun.name)?;
     let mut system_dns = SystemDns::new(
@@ -603,7 +604,7 @@ fn reload(
         .map_err(|_| "the node didn't apply the configuration".to_string())??;
     discovery.set(&config);
     device
-        .apply(DeviceSettings::of(&config))
+        .apply(device.of(&config))
         .map_err(|e| e.to_string())?;
     logging::set_level(config.log_level);
     // the zones, too, if there can't be a default route
