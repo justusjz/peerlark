@@ -188,6 +188,12 @@ impl Network {
         (network, segments)
     }
 
+    /// Whether everyone we accept plain handshakes from can start hidden
+    /// ones, too (see `Suite::missing_hidden`).
+    pub(super) fn takes_hidden(&self) -> bool {
+        Suite::missing_hidden(&self.identity.accepted_suites).is_empty()
+    }
+
     /// The same network with other settings, and its configured segments;
     /// and whether we have a new certificate in it.
     fn update(&mut self, settings: NetworkSettings, now: Instant) -> (Vec<Configured>, bool) {
@@ -206,7 +212,12 @@ impl Network {
         if recertified {
             self.certificate_generation += 1;
         }
+        let took_hidden = self.takes_hidden();
         self.identity = identity;
+        // the lighthouses hand out our contact key, or not anymore
+        if self.takes_hidden() != took_hidden {
+            self.next_report = now;
+        }
         // counted from scratch: the rules may be others now
         let generation = self.rule_counters.generation.wrapping_add(1);
         self.rule_counters = Arc::new(RuleCounters::new(&rules, generation));

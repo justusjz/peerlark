@@ -5456,7 +5456,10 @@ impl<'n, 'a> Control<'n, 'a> {
             relays: self.our_relays(network),
             // the lighthouse forgets us after a few missed Reports
             interval: u32::try_from(interval.as_secs()).unwrap_or(u32::MAX),
-            contact_key: Some(network.contact_keys.current()),
+            // none, and nobody starts a hidden handshake with us
+            contact_key: network
+                .takes_hidden()
+                .then(|| network.contact_keys.current()),
         };
         // first: only the packet with the highest counter moves the tunnel,
         // which has to be the Report if we moved

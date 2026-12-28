@@ -203,8 +203,8 @@ same tunnel, whichever started it. So a node that only wants to use `efrodo976-p
 `wire-format.md`, "Algorithms") must also set `accepted_suites = ["efrodo976-p384"]`. Nodes that
 use another suite can then no longer start handshakes with it: there is no negotiation and no
 fallback. In practice, the whole network should switch. Hidden handshakes (see "Hidden
-Handshakes") always use a v3 suite, so such a node should also accept `efrodo976-p384-v3`, or nodes
-that find it through lighthouses can't reach it.
+Handshakes") always use the v3 version of a suite, so such a node should also accept
+`efrodo976-p384-v3`: without it, handshakes that others start with the node aren't hidden.
 
 The cipher for data packets is negotiated: the node that starts a handshake offers its `aeads` in
 order, and the other node picks the first one it lists as well. AES-256-GCM is much faster than
@@ -297,6 +297,12 @@ everyone who has it in `[hosts]`, gets no answer at all. So peers reach it only 
 lighthouses, and it must report to them (`report_interval` above 0).
 Lighthouses can't have it, since that is how nodes reach them; Peerlark refuses to start with
 both `am_lighthouse` and `require_contact_key`.
+
+Hidden handshakes use the v3 version of the initiator's suite. So a node only reports a contact key
+if its `accepted_suites` (all suites by default) have the v3 version of each suite in them (e.g.
+`mlkem1024-p384-v3` for `mlkem1024-p384`; `mlkem768-x25519` has none, and is never hidden). If one is
+missing, peers start plain handshakes with the node, as before, and it logs a warning that names the
+missing suites. With `require_contact_key`, it refuses to start instead.
 
 ### Blocking Certificates and Keys
 

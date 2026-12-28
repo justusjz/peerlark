@@ -309,6 +309,7 @@ impl Prepared {
         let networks = load_networks(&config)?;
         let addresses = all_addresses(&networks);
         warn_overlapping_routes(&config, &addresses);
+        config.warn_not_hidden();
         let resolver = resolver_addresses(&config, &addresses_by_network(&networks))?;
         // the files' texts (keys among them) aren't needed anymore
         config.forget_files();
@@ -1183,6 +1184,7 @@ impl Node {
         let addresses = all_addresses(&networks);
         let per_network = addresses_by_network(&networks);
         warn_overlapping_routes(&config, &addresses);
+        config.warn_not_hidden();
         resolver_addresses(&config, &per_network)?;
         // the resolver takes new zones right away (starting it needs a
         // restart, and in the apps, turning it off, too)

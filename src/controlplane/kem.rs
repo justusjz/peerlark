@@ -179,6 +179,21 @@ impl Suite {
         }
     }
 
+    /// The v3 suites missing in `accepted` for hidden handshakes: a node
+    /// that starts one uses the v3 version of its suite, so whoever could
+    /// reach us with an accepted suite in a plain handshake needs its v3
+    /// version accepted, too. Unless this is empty, we have no contact key
+    /// for others (see "Contact Keys" in docs/wire-format.md).
+    pub fn missing_hidden(accepted: &[Suite]) -> Vec<Suite> {
+        let mut missing = Vec::new();
+        for hidden in accepted.iter().filter_map(|s| s.hidden()) {
+            if !accepted.contains(&hidden) && !missing.contains(&hidden) {
+                missing.push(hidden);
+            }
+        }
+        missing
+    }
+
     /// Whether the suite uses the XOR key schedule.
     fn xor_schedule(self) -> bool {
         self.base() != self

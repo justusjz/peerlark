@@ -2596,6 +2596,40 @@ fn peers_found_through_the_lighthouse_hide() {
     assert!(sim.nodes[2].control.vouched.contains(&a_public, sim.now));
 }
 
+/// A node that doesn't accept the v3 version of each suite it accepts
+/// reports no contact key, so that peers still reach it, with plain
+/// handshakes. A reload that changes this counts right away.
+#[test]
+fn without_the_v3_suites_nobody_hides() {
+    let mut sim = lighthouse_net(|i, s| {
+        hiding(s);
+        if i == 2 {
+            // suite 3's is missing, another v3 suite doesn't help
+            s.accepted_suites = vec![Suite::MlKem1024P384, Suite::EFrodo976P384V3];
+        }
+        // only what a reload sends right away
+        s.lighthouse.report_interval = s
+            .lighthouse
+            .report_interval
+            .map(|_| Duration::from_secs(300));
+    });
+    sim.advance(Duration::from_secs(1));
+    let b = sim.nodes[2].overlay;
+    assert_eq!(sim.nodes[0].control.records[&b].contact_key, None);
+    sim.send(1, 2, b"plain");
+    sim.advance(Duration::from_secs(2));
+    assert_eq!(sim.payloads(2), [b"plain".to_vec()]);
+    assert_eq!(hidden_tunnels(&sim, 1, 2), [false]);
+
+    let key = sim.nodes[2].control.networks[0].contact_keys.current();
+    sim.reload(2, false, hiding);
+    sim.advance(Duration::from_secs(1));
+    assert_eq!(sim.nodes[0].control.records[&b].contact_key, Some(key));
+    sim.reload(2, false, |s| s.accepted_suites = vec![Suite::MlKem1024P384]);
+    sim.advance(Duration::from_secs(1));
+    assert_eq!(sim.nodes[0].control.records[&b].contact_key, None);
+}
+
 /// Without a v3 version of our suite (suite 1), handshakes stay plain.
 #[test]
 fn suite_1_doesnt_hide() {

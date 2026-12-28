@@ -878,6 +878,11 @@ fn default_suite() -> Suite {
     Suite::MlKem1024P384
 }
 
+fn suite_names(suites: &[Suite]) -> String {
+    let names: Vec<_> = suites.iter().map(|s| s.name()).collect();
+    names.join(", ")
+}
+
 fn default_accepted_suites() -> Vec<Suite> {
     Suite::ALL.to_vec()
 }
@@ -1368,6 +1373,14 @@ impl Config {
                     .into(),
             );
         }
+        let missing = Suite::missing_hidden(&self.accepted_suites);
+        if self.require_contact_key && !missing.is_empty() {
+            return Err(format!(
+                "require_contact_key needs these in accepted_suites, too, or nobody could reach \
+                 this node: {}",
+                suite_names(&missing)
+            ));
+        }
         validate_aeads(&self.aeads, AeadAlgorithm::hardware_supported)?;
         if self.threads == 0 || self.udp_sockets == 0 || self.tun_queues == 0 {
             return Err("threads, udp_sockets and tun_queues must be at least 1".into());
@@ -1572,6 +1585,20 @@ impl Config {
     pub fn warn_exposed_secrets(&self) {
         for path in self.secrets().filter_map(Source::path) {
             files::warn_if_exposed_path(path);
+        }
+    }
+
+    /// Warn if others can't start hidden handshakes with us, though we
+    /// report to lighthouses, because of `accepted_suites`.
+    pub fn warn_not_hidden(&self) {
+        let missing = Suite::missing_hidden(&self.accepted_suites);
+        let reports = |n: &Config| !n.lighthouses.is_empty() && n.report_interval > 0;
+        if !missing.is_empty() && self.all_networks().any(reports) {
+            log::warn!(
+                missing = suite_names(&missing).as_str();
+                "handshakes that other nodes start with this one aren't hidden: accepted_suites \
+                 lacks the v3 version of a suite in it"
+            );
         }
     }
 
@@ -3887,6 +3914,10 @@ ca = ["ca.crt"]
         assert!(required("").unwrap().require_contact_key);
         assert!(required("am_lighthouse = true").is_err());
         assert!(required("report_interval = 0").is_err());
+        // nor if peers couldn't start hidden handshakes
+        let err = required("accepted_suites = [\"mlkem1024-p384\"]").unwrap_err();
+        assert!(err.contains("mlkem1024-p384-v3"), "{err}");
+        assert!(required("accepted_suites = [\"mlkem1024-p384\", \"mlkem1024-p384-v3\"]").is_ok());
         assert!(parse("require_contact_key = true").is_err());
         assert!(
             parse("psk = \"n.psk\"\nrequire_psk = true")

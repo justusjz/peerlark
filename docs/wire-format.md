@@ -1124,6 +1124,11 @@ one. A contact key isn't secret within the network: the node reports it to its l
 every Report, and they give it to everyone who queries for the node (see Lighthouses). It only
 keeps those outside the network from reading handshakes.
 
+A node reports its contact key only if it accepts the v3 version of every suite it accepts (suite 1
+has none, and doesn't count): initiators switch to their suite's v3 version for a hidden handshake,
+and don't fall back to a plain one, so those that a plain handshake would work for couldn't reach
+the node anymore.
+
 The open key is 32 zero bytes. Initiators use it for peers at fixed addresses (configured in
 `[hosts]`, which includes the lighthouses), and for peers the lighthouses don't know. A peer is
 configured at a fixed address because it isn't found through the lighthouses, so asking them
@@ -1565,7 +1570,7 @@ of unknown types are dropped.
 | 11  | `connect` | `true`; optional, absent means no (see Reverse Connects)                 |
 | 12  | `alt_path` | `true`; optional, absent means no (see Second Address Family)           |
 | 13  | `alt_addr` | bstr, an underlay address like `addr` (18 bytes); optional              |
-| 14  | `contact_key` | bstr, a contact key (32 bytes, see Hidden Handshake); optional, absent means the node has none (versions up to 0.3) |
+| 14  | `contact_key` | bstr, a contact key (32 bytes, see Hidden Handshake); optional, absent means the node reports none (see Contact Keys, and versions up to 0.3) |
 | 15  | `rekey`   | `true`; optional, absent means no (see Hidden Handshake)                 |
 
 | Type | Message  | Fields             | Direction           |
