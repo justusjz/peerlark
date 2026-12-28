@@ -443,6 +443,9 @@ pub struct ManagedNode {
     pub replica: String,
     /// Where devices reach it, as in `[hosts]`.
     pub endpoint: String,
+    /// Its WebSocket URL (`wss://`), if it has one: devices whose network
+    /// blocks UDP reach it there.
+    pub websocket: Option<String>,
     /// Whether it relays for the devices.
     pub relay: bool,
 }
@@ -1257,6 +1260,7 @@ where
             let mut device = op.device(&id)?;
             device.replica = Some(node.replica.clone());
             device.endpoint = Some(node.endpoint.clone());
+            device.websocket = node.websocket.clone();
             device.relay = node.relay;
             op.tx.put_device(&id, &device)?;
             op.bump_generation()?;
@@ -1282,9 +1286,11 @@ where
         self.op(|op| {
             let mut device = op.device(&id)?;
             if device.endpoint.as_deref() != Some(node.endpoint.as_str())
+                || device.websocket != node.websocket
                 || device.relay != node.relay
             {
                 device.endpoint = Some(node.endpoint.clone());
+                device.websocket = node.websocket.clone();
                 device.relay = node.relay;
                 op.tx.put_device(&id, &device)?;
                 op.bump_generation()?;
@@ -2502,6 +2508,7 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
             managed,
             replica: None,
             endpoint: None,
+            websocket: None,
             relay: false,
             renew_requested: false,
             machine,
@@ -2918,7 +2925,10 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
             }
             if let Some(endpoint) = node.endpoint {
                 hosts.retain(|(a, _)| *a != address);
-                hosts.push((address, vec![endpoint]));
+                hosts.push((
+                    address,
+                    [endpoint].into_iter().chain(node.websocket).collect(),
+                ));
             }
         }
         (lighthouses, relays, hosts)
@@ -4039,6 +4049,7 @@ mod tests {
         let node = |replica: &str| ManagedNode {
             replica: replica.into(),
             endpoint: "lh.example.com:4242".into(),
+            websocket: None,
             relay: false,
         };
         let create = |server: &mut TestServer, replica| {
@@ -4427,6 +4438,7 @@ mod tests {
                 &ManagedNode {
                     replica: "a".into(),
                     endpoint: "lh.example.com:4242".into(),
+                    websocket: None,
                     relay: false,
                 },
                 key.public_key().clone(),
@@ -4821,6 +4833,7 @@ mod tests {
         let node = |replica: &str, endpoint: &str, relay| ManagedNode {
             replica: replica.into(),
             endpoint: endpoint.into(),
+            websocket: None,
             relay,
         };
         let id = server
@@ -4884,6 +4897,21 @@ mod tests {
                 .iter()
                 .any(|(a, e)| *a == other_address && e == &["lh3.example.com:4242".to_string()])
         );
+        // so does a WebSocket URL, which goes along with the endpoint
+        let url = "wss://lh3.example.com/relay";
+        let with_url = ManagedNode {
+            websocket: Some(url.into()),
+            ..node("b", "lh3.example.com:4242", false)
+        };
+        server.set_managed(other, &with_url).unwrap();
+        let bundle = config(&mut server, bundle.bundle().serial, 302);
+        let network = bundle.bundle().network.as_ref().unwrap();
+        let (_, endpoints) = network
+            .hosts
+            .iter()
+            .find(|(a, _)| *a == other_address)
+            .unwrap();
+        assert_eq!(endpoints, &["lh3.example.com:4242", url]);
         // its keys get nothing over the protocol, not even a renewal
         let new = SigningKey::generate();
         assert_eq!(

@@ -121,6 +121,22 @@ struct LighthouseArgs {
         default_value = "[::]:4242"
     )]
     lighthouse_listen: SocketAddr,
+    /// The URL devices whose network blocks UDP reach it at instead, through
+    /// a reverse proxy, e.g. wss://lh1.example.com/relay
+    #[arg(
+        long,
+        env = "PEERLARK_SERVER_LIGHTHOUSE_WEBSOCKET_URL",
+        requires = "lighthouse_websocket_listen"
+    )]
+    lighthouse_websocket_url: Option<String>,
+    /// The TCP address and port it takes these connections on, as plain
+    /// HTTP from the reverse proxy, e.g. 127.0.0.1:8081
+    #[arg(
+        long,
+        env = "PEERLARK_SERVER_LIGHTHOUSE_WEBSOCKET_LISTEN",
+        requires = "lighthouse_websocket_url"
+    )]
+    lighthouse_websocket_listen: Option<SocketAddr>,
     /// Also relay for the devices
     #[arg(long, env = "PEERLARK_SERVER_LIGHTHOUSE_RELAY", value_parser = FalseyValueParser::new())]
     lighthouse_relay: bool,
@@ -165,7 +181,7 @@ enum ServerCommand {
         #[arg(long, env = "PEERLARK_SERVER_URL")]
         url: Option<String>,
         #[command(flatten)]
-        lighthouse: LighthouseArgs,
+        lighthouse: Box<LighthouseArgs>,
     },
     /// Take a configuration file of the old form (server.toml) into a new
     /// database
@@ -317,6 +333,10 @@ pub fn main() -> io::Result<()> {
             lighthouse: l.lighthouse.then(|| lighthouse::LighthouseConfig {
                 listen: l.lighthouse_listen,
                 endpoint: l.lighthouse_endpoint.unwrap_or_default(),
+                websocket: l
+                    .lighthouse_websocket_listen
+                    .zip(l.lighthouse_websocket_url)
+                    .map(|(listen, url)| lighthouse::WebSocketConfig { listen, url }),
                 relay: l.lighthouse_relay,
                 lock_memory: l.lighthouse_lock_memory,
                 local_api: l.lighthouse_local_api,

@@ -306,6 +306,7 @@ mod tests {
                 managed: false,
                 replica: None,
                 endpoint: None,
+                websocket: None,
                 relay: false,
                 renew_requested: false,
                 hostnames: Vec::new(),

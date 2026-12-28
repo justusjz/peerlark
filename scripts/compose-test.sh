@@ -6,7 +6,8 @@
 # a browser (curl), two devices (busybox with the client image's binary)
 # enroll with invites from the web interface, and ping each other: they
 # find each other through the lighthouse in the server's container (which
-# runs only with its sandbox).
+# runs only with its sandbox). Then device a's firewall drops UDP, and they
+# still do, through the lighthouse's WebSocket URL and its relay.
 #
 #   podman build --target server -t localhost/peerlark-server:compose-test .
 #   podman build --target client -t localhost/peerlark:compose-test .
@@ -43,14 +44,15 @@ if [ "${OLD:-}" = 1 ]; then
   ENV=WEFT
   SERVER=weft
   OLD_NAMES='s|PEERLARK_SERVER_|WEFT_SERVER_|; s|/var/lib/peerlark-server|/var/lib/weft-server|
-    s|^  peerlark:|  weft:|; s|peerlark:8080|weft:8080|; s|peerlark-state|weft-state|'
+    s|^  peerlark:|  weft:|; s|peerlark:808|weft:808|; s|peerlark-state|weft-state|'
 fi
 
 # the file as users get it, with the test's domain, image and ports; the
 # devices reach the lighthouse inside the compose network
 sed -e "s|weft.example.com:4242|$SERVER:4242|" \
   -e "s|https://weft.example.com|https://weft.test:8443|" \
-  -e "s|\"weft.example.com\"|\"weft.test:8443\", \"--internal-certs\"|" \
+  -e "s|wss://weft.example.com|wss://weft.test:8443|" \
+  -e "s|^\( *\)weft.example.com {|\1weft.test:8443 {\n\1  tls internal|" \
   -e "s|ghcr.io/justusjz/peerlark-server:.*|$IMAGE|" \
   -e '/"80:80"/d; s|"443:443"|"8443:8443"|; /"443:443\/udp"/d' \
   -e "$OLD_NAMES" "$ROOT/docs/compose/compose.yaml" > compose.yaml
@@ -160,4 +162,30 @@ for i in $(seq 1 30); do
 done
 compose exec -T a ping -6 -c 3 -W 2 fd00::3 >/dev/null || fail "dev-a can't ping dev-b"
 compose exec -T b ping -6 -c 3 -W 2 fd00::2 >/dev/null || fail "dev-b can't ping dev-a"
+
+# a's network blocks UDP, except DNS: after 5 s, its tunnel to the
+# lighthouse goes through Caddy, and b reaches it through the relay. It
+# stops before that, so that b hears of it: b wouldn't connect to it while
+# it still has a tunnel to it.
+compose exec -T a killall peerlark
+sleep 1
+APID=$(podman inspect -f '{{.State.Pid}}' ${PROJECT}_a_1)
+podman unshare nsenter -t "$APID" -n nft -f - <<EOF
+table inet fw {
+  chain out {
+    type filter hook output priority 0;
+    oifname "eth*" udp dport != 53 drop
+  }
+}
+EOF
+podman exec -d ${PROJECT}_a_1 /peerlark run --config /dev.toml
+status() { compose exec -T a /peerlark status --config /dev.toml peer "$1"; }
+for i in $(seq 1 30); do
+  compose exec -T a ping -6 -c 1 -W 1 fd00::3 >/dev/null 2>&1 && break
+  sleep 1
+done
+compose exec -T a ping -6 -c 3 -W 2 fd00::3 >/dev/null || fail "without UDP, dev-a can't ping dev-b"
+compose exec -T b ping -6 -c 3 -W 2 fd00::2 >/dev/null || fail "without UDP, dev-b can't ping dev-a"
+status fd00::1 | grep "path:.*websocket" || fail "not through WebSocket: $(status fd00::1)"
+status fd00::3 | grep "path:.*relay" || fail "not through the relay: $(status fd00::3)"
 echo "--- passed (compose)"

@@ -157,6 +157,7 @@ fn import_server(tx: &Tx, bytes: &[u8]) -> io::Result<(usize, usize)> {
                 managed: false,
                 replica: None,
                 endpoint: None,
+                websocket: None,
                 relay: false,
                 renew_requested: false,
                 hostnames: Vec::new(),

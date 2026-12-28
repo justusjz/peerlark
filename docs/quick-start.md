@@ -15,8 +15,8 @@ You need:
 
 ## The Server
 
-In a new directory, get the compose file, and put your domain in it (three times: Caddy's, the
-server's URL, and where devices reach the lighthouse):
+In a new directory, get the compose file, and put your domain in it (four times: Caddy's, the
+server's URL, and where devices reach the lighthouse, over UDP and through WebSocket):
 
 ```
 mkdir weft && cd weft
@@ -58,6 +58,9 @@ without `cap_add` (`NET_ADMIN`, `IPC_LOCK`) and `devices` (`/dev/net/tun`), and 
 
 - An existing reverse proxy takes Caddy's place: it forwards HTTPS for your domain to
   `peerlark:8080`, and sets `X-Forwarded-For` (`PEERLARK_SERVER_FORWARDED`). Don't publish port 8080.
+- For devices whose network blocks UDP, it also forwards the path `/relay` (WebSocket) to
+  `peerlark:8081`, the lighthouse, with the path as it is. Without that, remove the two
+  `PEERLARK_SERVER_LIGHTHOUSE_WEBSOCKET_...` variables. Don't publish port 8081 either.
 - The network that carries the lighthouse's UDP port needs IPv6 (see above). If the container is
   in more than one network, that's the one Docker routes it through by default: with Docker 28
   or later, give it the highest `gw_priority`, e.g.
@@ -145,6 +148,11 @@ docker compose pull && docker compose up -d
 
 The compose file names a minor version (`ghcr.io/justusjz/peerlark-server:0.3`): it gets its fixes, not the
 next breaking release. For that, read the release notes first, then change the tag.
+
+A compose file from before the lighthouse had a WebSocket URL keeps working, too, but devices in
+networks that block UDP can't connect. To change that, add the two variables
+`PEERLARK_SERVER_LIGHTHOUSE_WEBSOCKET_...` and Caddy's new `command` from today's file, and
+restart Peerlark on the devices that are enrolled already.
 
 A compose file from before Weft was renamed to Peerlark keeps working as it is, with its
 `WEFT_SERVER_...` variables, its volume at `/var/lib/weft-server`, and the image

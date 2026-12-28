@@ -399,12 +399,34 @@ peerlark-server run --secret-file /etc/peerlark/server.secret --lighthouse --lig
 | `--lighthouse` | off | Run the lighthouse |
 | `--lighthouse-endpoint` | (required with `--lighthouse`) | Where devices reach it, as in a node's `[hosts]`: a host name or IP address with the port, e.g. `weft.example.com:4242`. With several replicas, each one's own: devices need every lighthouse's address, not the one of a load balancer |
 | `--lighthouse-listen` | `[::]:4242` | UDP address and port to listen on |
+| `--lighthouse-websocket-url` | none | The `wss://` URL where devices whose network blocks UDP reach it, see below. Needs `--lighthouse-websocket-listen` |
+| `--lighthouse-websocket-listen` | none | TCP address and port where it takes these connections from a reverse proxy, as plain HTTP, e.g. `127.0.0.1:8081`. Not on Windows |
 | `--lighthouse-relay` | off | Also relay for the devices: every device gets it as a relay |
 | `--lighthouse-lock-memory` | `true` | As a node's `lock_memory` (see [configuration.md](configuration.md)) |
 | `--lighthouse-local-api` | `/run/weft/server-lighthouse.sock`, on macOS `/var/run/weft/server-lighthouse.sock`, on Windows `\\.\pipe\weft-server-lighthouse` | The lighthouse's local API, e.g. for `peerlark status hostmap --local-api ...`; the server reloads it through it |
 
 As the other options, they can be environment variables too (`PEERLARK_SERVER_LIGHTHOUSE`,
 `PEERLARK_SERVER_LIGHTHOUSE_ENDPOINT`, ...).
+
+**Devices whose network blocks UDP** can reach the lighthouse through WebSocket on port 443 (see
+"WebSocket" in [configuration.md](configuration.md)), if it has a URL for that, and a reverse
+proxy that passes the URL's path on to it unchanged. Every device gets the URL in its bundle, and
+uses it once UDP gets no answer for 5 seconds. For other devices to reach such a device, the
+lighthouse has to be a relay, too. With `--lighthouse-relay`,
+`--lighthouse-websocket-url wss://weft.example.com/relay` and
+`--lighthouse-websocket-listen 127.0.0.1:8081`, and the server itself on `127.0.0.1:8080`, Caddy
+needs:
+
+```
+weft.example.com {
+    reverse_proxy /relay 127.0.0.1:8081
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+The path must be one the server doesn't use itself. With several replicas, each lighthouse needs a
+URL of its own, which leads to it and not to another one. Devices that were running before their
+network had such a URL use it after their next restart.
 
 The lighthouse's log goes to the server's standard error. It's an ordinary node, with the sandbox (see `sandbox` in
 [configuration.md](configuration.md)), so it needs what any node needs, e.g. in a

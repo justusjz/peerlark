@@ -2,7 +2,7 @@
 # (which gets a TLS certificate from Let's Encrypt). See
 # https://peerlark.dev/quick-start.html for the steps:
 #
-#   1. Replace weft.example.com (three times) with your domain, whose DNS record
+#   1. Replace weft.example.com (four times) with your domain, whose DNS record
 #      points at this machine. Open TCP ports 80 and 443 and UDP ports 443
 #      and 4242 in the firewall.
 #   2. Make the secret that encrypts the CA key in the database:
@@ -32,6 +32,10 @@ services:
       PEERLARK_SERVER_LIGHTHOUSE: "true"
       PEERLARK_SERVER_LIGHTHOUSE_ENDPOINT: weft.example.com:4242
       PEERLARK_SERVER_LIGHTHOUSE_RELAY: "true"
+      # for devices whose network blocks UDP: the lighthouse through
+      # WebSocket, on Caddy's port 443
+      PEERLARK_SERVER_LIGHTHOUSE_WEBSOCKET_URL: wss://weft.example.com/relay
+      PEERLARK_SERVER_LIGHTHOUSE_WEBSOCKET_LISTEN: "[::]:8081"
     secrets:
       - server.secret
     volumes:
@@ -55,7 +59,18 @@ services:
 
   caddy:
     image: caddy:2
-    command: ["caddy", "reverse-proxy", "--from", "weft.example.com", "--to", "peerlark:8080"]
+    # its configuration (a Caddyfile): /relay goes to the lighthouse,
+    # everything else to the server
+    command:
+      - sh
+      - -c
+      - |
+        exec caddy run --adapter caddyfile --config - <<EOF
+        weft.example.com {
+          reverse_proxy /relay peerlark:8081
+          reverse_proxy peerlark:8080
+        }
+        EOF
     restart: unless-stopped
     ports:
       - "80:80"

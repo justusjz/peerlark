@@ -30,6 +30,7 @@ use serde::Serialize;
 use crate::{
     Prefix,
     controlplane::sign::{MLDSA65_P384, SigningKey},
+    dataplane::websocket::client::WsUrl,
     enroll::{
         message::{Blocked, BlockedEntry, hex},
         server::{DeviceId, ManagedNode, ServedRoute, gateway_rules, renew_after},
@@ -81,12 +82,38 @@ pub struct LighthouseConfig {
     /// Where devices reach it, as in a node's `[hosts]` (a host name or IP
     /// address, and a port): every device gets every replica's.
     pub endpoint: String,
+    /// Its WebSocket listener, for devices whose network blocks UDP.
+    pub websocket: Option<WebSocketConfig>,
     /// Also relay for the devices (all of them use it).
     pub relay: bool,
     /// As a node's `lock_memory`.
     pub lock_memory: bool,
     /// The lighthouse's local API (each node on a machine needs its own).
     pub local_api: String,
+}
+
+/// How devices reach a replica's lighthouse through WebSocket (see
+/// docs/wire-format.md, WebSocket Paths), through a reverse proxy.
+#[derive(Debug)]
+pub struct WebSocketConfig {
+    /// TCP address and port to listen on: plain HTTP, for the proxy.
+    pub listen: SocketAddr,
+    /// The `wss://` URL devices use. The proxy passes its path on as it is.
+    pub url: String,
+}
+
+/// The path of a lighthouse's WebSocket URL (`websocket_path`). Only
+/// `wss://`: devices would send plain HTTP requests to a `ws://` one.
+fn websocket_path(url: &str) -> io::Result<String> {
+    let failed = |e: String| invalid(format!("lighthouse WebSocket URL: {e}"));
+    let parsed = WsUrl::parse(url).map_err(failed)?;
+    if !parsed.tls {
+        return Err(failed(format!("{url:?} must start with wss://")));
+    }
+    if parsed.path.contains('?') {
+        return Err(failed(format!("{url:?} must have no query")));
+    }
+    Ok(parsed.path)
 }
 
 /// The lighthouse's configuration file, as the server writes it.
@@ -98,6 +125,10 @@ struct NodeConfig<'a> {
     ca: Vec<String>,
     am_lighthouse: bool,
     am_relay: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    websocket_listen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    websocket_path: Option<String>,
     lock_memory: bool,
     local_api: &'a str,
     /// The network's routes go through the lighthouse: it serves them
@@ -245,9 +276,18 @@ impl Lighthouse {
     ) -> io::Result<Lighthouse> {
         crate::node::config::HostAddr::parse(&config.endpoint)
             .map_err(|e| invalid(format!("lighthouse endpoint: {e}")))?;
+        if let Some(websocket) = &config.websocket {
+            if !cfg!(unix) {
+                return Err(invalid(
+                    "the lighthouse can't listen for WebSocket connections on this system yet",
+                ));
+            }
+            websocket_path(&websocket.url)?;
+        }
         let node = ManagedNode {
             replica: replica_id(dir)?,
             endpoint: config.endpoint.clone(),
+            websocket: config.websocket.as_ref().map(|w| w.url.clone()),
             relay: config.relay,
         };
         // the key on disk, if it's the device's: otherwise (e.g. a crash
@@ -278,6 +318,7 @@ impl Lighthouse {
         log::info!(
             address:% = certificate.tbs().addresses[0].addr(),
             endpoint = node.endpoint.as_str(),
+            websocket = node.websocket.as_deref().unwrap_or("none"),
             relay = node.relay;
             "this replica's lighthouse"
         );
@@ -345,6 +386,7 @@ impl Lighthouse {
             })
             .collect();
         let inbound = node_rules(&server.settings().routes);
+        let websocket = self.config.websocket.as_ref();
         let config = NodeConfig {
             listen: self.config.listen.to_string(),
             key: self.dir.join(KEY_FILE).display().to_string(),
@@ -352,6 +394,8 @@ impl Lighthouse {
             ca: server.cas().iter().map(files::encode_ca).collect(),
             am_lighthouse: true,
             am_relay: self.config.relay,
+            websocket_listen: websocket.map(|w| w.listen.to_string()),
+            websocket_path: websocket.map(|w| websocket_path(&w.url)).transpose()?,
             lock_memory: self.config.lock_memory,
             local_api: &self.config.local_api,
             gateway_proxy: cfg!(target_os = "linux") && !inbound.is_empty(),
@@ -467,6 +511,10 @@ impl Lighthouse {
             "address": tbs.addresses[0].addr().to_string(),
             "endpoint": self.config.endpoint,
             "listen": self.config.listen.to_string(),
+            "websocket": self.config.websocket.as_ref().map(|w| serde_json::json!({
+                "url": w.url,
+                "listen": w.listen.to_string(),
+            })),
             "relay": self.config.relay,
             "certificate_expires": tbs.not_after,
             "running": status.running,
@@ -698,6 +746,22 @@ mod tests {
             prefix: prefix.parse().unwrap(),
             groups: groups.iter().map(|g| g.to_string()).collect(),
             gateways: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn websocket_urls() {
+        let path = |url| websocket_path(url).ok();
+        assert_eq!(path("wss://weft.example.com/relay").unwrap(), "/relay");
+        assert_eq!(path("wss://weft.example.com:8443").unwrap(), "/");
+        for url in [
+            "",
+            "ws://weft.example.com/relay",
+            "https://weft.example.com/relay",
+            "wss://weft.example.com/relay?x=1",
+            "weft.example.com:443",
+        ] {
+            assert_eq!(path(url), None, "{url}");
         }
     }
 

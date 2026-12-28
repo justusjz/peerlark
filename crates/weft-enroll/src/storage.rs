@@ -134,6 +134,8 @@ pub struct Device {
     /// reach it (`[hosts]`), and whether it relays for them.
     pub replica: Option<String>,
     pub endpoint: Option<String>,
+    /// Its WebSocket URL, for devices whose network blocks UDP.
+    pub websocket: Option<String>,
     pub relay: bool,
     /// Its groups, hostnames or segments changed: it's asked to renew now
     /// (see `renew_after` in its bundle), for a certificate with the new
@@ -830,6 +832,7 @@ pub fn conformance<S: Storage>(mut open: impl FnMut() -> S) {
             managed: false,
             replica: None,
             endpoint: None,
+            websocket: None,
             relay: false,
             renew_requested: false,
             machine: true,
@@ -881,6 +884,7 @@ pub fn conformance<S: Storage>(mut open: impl FnMut() -> S) {
     alice.managed = true;
     alice.replica = Some("r1".into());
     alice.endpoint = Some("192.0.2.1:4242".into());
+    alice.websocket = Some("wss://lh.example.com/relay".into());
     alice.relay = true;
     alice.renew_requested = true;
     alice.hostnames = vec!["a".into(), "web".into()];

@@ -15,6 +15,7 @@ interface Lighthouse {
   address: string;
   endpoint: string;
   listen: string;
+  websocket: { url: string; listen: string } | null;
   relay: boolean;
   certificate_expires: number;
   running: boolean;
@@ -143,6 +144,19 @@ function LighthouseStatus(props: { l: Lighthouse; now: number }) {
           <tr>
             <th>Listens on</th>
             <td class="mono">{l().listen}</td>
+          </tr>
+          <tr>
+            <th>Without UDP</th>
+            <td>
+              <Show when={l().websocket} fallback="not reachable (no WebSocket URL)">
+                {(w) => (
+                  <>
+                    <span class="mono">{w().url}</span>, passed on to{" "}
+                    <span class="mono">{w().listen}</span>
+                  </>
+                )}
+              </Show>
+            </td>
           </tr>
           <tr>
             <th>Relay</th>

@@ -228,6 +228,11 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE devices ADD COLUMN ca_version BIGINT NOT NULL DEFAULT 1;
     ",
+    // 11: the WebSocket URLs of the replicas' own lighthouses (see
+    // `Device::websocket`)
+    "
+    ALTER TABLE devices ADD COLUMN websocket TEXT;
+    ",
 ];
 
 /// The version in which enrollment codes became their hashes.
@@ -499,7 +504,8 @@ const DEVICE_COLUMNS: &str = "name, platform, owner, address_list, group_list, c
                               key_history, renewal, renewed_at, bundle, generation, dirty, \
                               notices, next_notice, removed, reauth, managed, replica, \
                               endpoint, relay, renew_requested, hostname_list, \
-                              machine, rule_list, confirmed, segment_list, ca_version";
+                              machine, rule_list, confirmed, segment_list, ca_version, \
+                              websocket";
 
 /// A device from a row of `DEVICE_COLUMNS` (after `skip` others).
 fn device_row(row: &Row, skip: usize) -> rusqlite::Result<Result<Device>> {
@@ -515,6 +521,7 @@ fn device_row(row: &Row, skip: usize) -> rusqlite::Result<Result<Device>> {
     let confirmed = uint(row, skip + 24)?;
     let segments: Option<Vec<u8>> = row.get(skip + 25)?;
     let ca_version = uint(row, skip + 26)?;
+    let websocket: Option<String> = row.get(skip + 27)?;
     let fields = (
         row.get::<_, String>(skip)?,
         row.get::<_, String>(skip + 1)?,
@@ -588,6 +595,7 @@ fn device_row(row: &Row, skip: usize) -> rusqlite::Result<Result<Device>> {
             managed,
             replica,
             endpoint,
+            websocket,
             relay,
             renew_requested,
             machine,
@@ -649,7 +657,7 @@ impl Transaction for Tx<'_> {
             &format!(
                 "INSERT OR REPLACE INTO devices (id, {DEVICE_COLUMNS})
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)"
+                         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)"
             ),
             params![
                 id.as_slice(),
@@ -680,6 +688,7 @@ impl Transaction for Tx<'_> {
                 int(d.confirmed),
                 encode_texts(&d.segments),
                 int(d.ca_version),
+                d.websocket,
             ],
         )?;
         Ok(())
@@ -1758,7 +1767,8 @@ mod tests {
         let before = (HASHED_CODES as u64 - 1).to_be_bytes();
         set_meta(&tx.0, "schema_version", &before).unwrap();
         // what later migrations add
-        let later = "ALTER TABLE devices DROP COLUMN ca_version";
+        let later = "ALTER TABLE devices DROP COLUMN ca_version;
+                     ALTER TABLE devices DROP COLUMN websocket;";
         tx.0.execute_batch(later).unwrap();
         tx.commit().unwrap();
         drop(store);
