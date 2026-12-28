@@ -17,6 +17,7 @@ mod instance;
 #[cfg(windows)]
 mod integrate;
 mod news;
+mod poll;
 mod theme;
 mod tray;
 mod widgets;
