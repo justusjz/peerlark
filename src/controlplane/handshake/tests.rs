@@ -28,9 +28,9 @@ impl Initiator {
 }
 
 impl Responder {
-    fn handle_message_3(mut self, message_3: &[u8]) -> Result<Established, HandshakeError> {
-        self.check_message_3(message_3)?;
-        Ok(self.accept())
+    fn handle_message_3(self, message_3: &[u8]) -> Result<Established, HandshakeError> {
+        let checked = self.check_message_3(message_3)?;
+        Ok(self.accept(checked))
     }
 }
 
@@ -754,7 +754,7 @@ fn v2_signatures_dont_count_for_v3() {
     let suite = Suite::MlKem1024P384V3;
     let p = pair_with(suite);
     let (_, m1) = Initiator::start(&p.a, suite, ip("fd00::2"), 1, NOW);
-    let (mut responder, m2) = respond(&p.b, &m1, NOW, allow_all, || Some(2)).unwrap();
+    let (responder, m2) = respond(&p.b, &m1, NOW, allow_all, || Some(2)).unwrap();
     for (context, data) in [
         (
             INITIATOR_CONTEXT,
@@ -1086,14 +1086,16 @@ fn hidden_handshake(
 ) -> Result<(Established, Established, [Vec<u8>; 3]), HandshakeError> {
     let (initiator, m1) = Initiator::start_hidden(&p.a, HIDDEN_SUITE, ip("fd00::2"), 11, NOW, key);
     assert!(initiator.is_hidden());
-    let (mut responder, m2) = respond_hidden(&p.b, accepted, &m1, NOW, || Some(22))?;
+    let (responder, m2) = respond_hidden(&p.b, accepted, &m1, NOW, || Some(22))?;
     assert!(responder.is_hidden());
     // the initiator is only known with message 3
     assert!(responder.peer().is_none());
     let (m3, a) = initiator.handle_message_2(&p.a, &m2, NOW)?;
-    responder.check_message_3(&m3)?;
-    assert_eq!(responder.peer().unwrap().tbs().address(), ip("fd00::1"));
-    let b = responder.accept();
+    let checked = responder.check_message_3(&m3)?;
+    assert_eq!(checked.peer.tbs().address(), ip("fd00::1"));
+    // checking it left the state as it was
+    assert!(responder.peer().is_none());
+    let b = responder.accept(checked);
     Ok((a, b, [m1, m2, m3]))
 }
 
@@ -1166,7 +1168,7 @@ fn hidden_messages_dont_pass_as_others() {
     let p = pair_with(HIDDEN_SUITE);
     let key = [5; 32];
     let (initiator, m1) = Initiator::start_hidden(&p.a, HIDDEN_SUITE, ip("fd00::2"), 1, NOW, &key);
-    let (mut responder, m2) = respond_hidden(&p.b, &[key], &m1, NOW, || Some(2)).unwrap();
+    let (responder, m2) = respond_hidden(&p.b, &[key], &m1, NOW, || Some(2)).unwrap();
     // message 2 replayed as a message 1, to the initiator or the responder
     assert_eq!(
         respond_hidden(&p.a, &[key], &m2, NOW, || Some(3)).err(),
@@ -1210,7 +1212,7 @@ fn hidden_handshakes_sign_under_their_contexts() {
     let p = pair_with(HIDDEN_SUITE);
     let key = [5; 32];
     let (initiator, m1) = Initiator::start_hidden(&p.a, HIDDEN_SUITE, ip("fd00::2"), 1, NOW, &key);
-    let (mut responder, m2) = respond_hidden(&p.b, &[key], &m1, NOW, || Some(2)).unwrap();
+    let (responder, m2) = respond_hidden(&p.b, &[key], &m1, NOW, || Some(2)).unwrap();
     let (m3, _) = initiator.handle_message_2(&p.a, &m2, NOW).unwrap();
     responder.check_message_3(&m3).unwrap();
     let item1 = wire::open(&key, AD_MESSAGE_1, &m1).unwrap();
@@ -1242,7 +1244,7 @@ fn hidden_message_3_must_be_signed_by_its_certificate() {
     let p = pair_with(HIDDEN_SUITE);
     let key = [5; 32];
     let (_, m1) = Initiator::start_hidden(&p.a, HIDDEN_SUITE, ip("fd00::2"), 1, NOW, &key);
-    let (mut responder, _) = respond_hidden(&p.b, &[key], &m1, NOW, || Some(2)).unwrap();
+    let (responder, _) = respond_hidden(&p.b, &[key], &m1, NOW, || Some(2)).unwrap();
     let ResponderKeys::Hidden(keys) = &responder.keys else {
         panic!("hidden");
     };

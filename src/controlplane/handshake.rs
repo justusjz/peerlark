@@ -543,6 +543,13 @@ struct InitiatorHidden {
     certificate: Vec<u8>,
 }
 
+/// A message 3 that passed `Responder::check_message_3`.
+pub struct CheckedMessage3 {
+    /// The initiator's certificate: for a hidden handshake not verified
+    /// yet (see `Responder::check_message_3`).
+    pub peer: Certificate,
+}
+
 /// A message 2 that passed all checks (see `Initiator::check_message_2`).
 pub struct CheckedMessage2 {
     message_2: Vec<u8>,
@@ -807,8 +814,8 @@ pub struct Responder {
     message_2: Vec<u8>,
     /// Message 2 as sent (for a hidden handshake, encrypted).
     sent_2: Vec<u8>,
-    /// The initiator's certificate: from message 1, or for a hidden
-    /// handshake from message 3, once it passed `check_message_3`.
+    /// The initiator's certificate, from message 1; none for a hidden
+    /// handshake, whose certificate comes in message 3.
     peer: Option<Certificate>,
     local_tunnel_id: u32,
     remote_tunnel_id: u32,
@@ -1039,9 +1046,8 @@ pub fn respond_hidden(
 }
 
 impl Responder {
-    /// The initiator's certificate: from message 1 (verified), or for a
-    /// hidden handshake from message 3, once it passed `check_message_3`
-    /// (not verified: see there).
+    /// The initiator's certificate from message 1 (verified); none for a
+    /// hidden handshake, until `check_message_3` returns it.
     pub fn peer(&self) -> Option<&Certificate> {
         self.peer.as_ref()
     }
@@ -1057,11 +1063,12 @@ impl Responder {
         &self.sent_2
     }
 
-    /// Check message 3. One that fails changes nothing: another one may
-    /// still pass. For a hidden handshake, this takes the initiator's
-    /// certificate from message 3 (see `peer`), whose signature the caller
-    /// must verify, and policy check, before `accept`.
-    pub fn check_message_3(&mut self, message_3: &[u8]) -> Result<(), HandshakeError> {
+    /// Check message 3. Changes nothing, so a message 3 that fails leaves
+    /// the handshake as it was, and another one may still pass. Returns
+    /// the initiator's certificate: for a hidden handshake, from message 3
+    /// and not verified yet, which the caller must do (and its policy
+    /// checks) before `accept`.
+    pub fn check_message_3(&self, message_3: &[u8]) -> Result<CheckedMessage3, HandshakeError> {
         if let ResponderKeys::Hidden(keys) = &self.keys {
             let item = wire::open(&keys.message_3, AD_MESSAGE_3, message_3)
                 .ok_or(HandshakeError::Undecryptable)?;
@@ -1077,8 +1084,7 @@ impl Responder {
             {
                 return Err(HandshakeError::BadSignature);
             }
-            self.peer = Some(peer);
-            return Ok(());
+            return Ok(CheckedMessage3 { peer });
         }
         let peer = self
             .peer
@@ -1093,12 +1099,12 @@ impl Responder {
         {
             return Err(HandshakeError::BadSignature);
         }
-        Ok(())
+        Ok(CheckedMessage3 { peer: peer.clone() })
     }
 
-    /// The tunnel, once a message 3 passed `check_message_3`; the
-    /// responder may send data from now on.
-    pub fn accept(self) -> Established {
+    /// The tunnel, with a message 3 of this handshake that passed
+    /// `check_message_3`; the responder may send data from now on.
+    pub fn accept(self, checked: CheckedMessage3) -> Established {
         let transcript = self.suite.transcript(&self.message_1, &self.message_2);
         let transcript_hash = self.suite.hash(&[&self.message_1, &self.message_2]);
         #[allow(clippy::manual_map)] // see the module docs
@@ -1112,7 +1118,7 @@ impl Responder {
             ResponderKeys::Hidden(keys) => keys.data,
         };
         Established {
-            peer: self.peer.expect("checked by check_message_3"),
+            peer: checked.peer,
             local_tunnel_id: self.local_tunnel_id,
             remote_tunnel_id: self.remote_tunnel_id,
             suite: self.suite,

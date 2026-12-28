@@ -502,10 +502,10 @@ pub fn handshake(data: &[u8]) {
         // anew every time (from the same message 1)
         static MESSAGE_1: OnceLock<Vec<u8>> = OnceLock::new();
         let message_1 = MESSAGE_1.get_or_init(|| message_1);
-        let (mut responder, _) =
+        let (responder, _) =
             respond_to(&ids.responder, message_1, NOW, |_| true, || Some(1)).unwrap();
-        if responder.check_message_3(message).is_ok() {
-            responder.accept();
+        if let Ok(checked) = responder.check_message_3(message) {
+            responder.accept(checked);
         }
     }
 }
@@ -1284,7 +1284,7 @@ pub fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         1,
         NOW,
     );
-    let (mut responder2, message_2b) =
+    let (responder2, message_2b) =
         respond_to(&ids.responder, &message_1b, NOW, |_| true, || Some(1)).unwrap();
     let checked = initiator2
         .check_message_2(&ids.initiator, &message_2b, NOW)
