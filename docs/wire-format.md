@@ -1472,8 +1472,8 @@ lighthouse in the other family instead of the tunnel's endpoint, with the `RELAY
 from the same UDP port as everything else, so that a NAT gives it the address that peers can use.
 It takes the lighthouse's addresses from its configuration, and sends none if they are all of one
 family, if it has no route to the other, or if the tunnel is relayed or uses a WebSocket path.
-If there are several to choose from, it sends to one at a time, and takes the next while the
-ReportAcks have no `alt_addr`.
+If there are several to choose from, it sends to one at a time, and takes the next after two
+ReportAcks in a row without `alt_addr` (the first may just have been faster than the AltPath).
 
 It sends one right before each Report, which also keeps the NAT open for the second address. The
 order matters: only the packet with the highest counter so far moves the endpoint (see Roaming), so

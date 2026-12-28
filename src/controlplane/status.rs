@@ -458,6 +458,9 @@ pub struct PeerStatus {
     pub report_acknowledged: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen_as: Option<String>,
+    /// And in the other address family.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also_seen_as: Option<String>,
     /// Where the tunnel we send through goes: the peer's underlay address,
     /// or `relay <overlay address>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

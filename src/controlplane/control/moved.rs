@@ -111,7 +111,7 @@ impl Control<'_, '_> {
             .map(|(_, &a)| a)
             .collect();
         let seq = moved.seq;
-        self.send_probes_to(peer, &addrs, Some(seq), now);
+        self.send_through(peer, &addrs, &Message::Probe { seq: Some(seq) }, now);
     }
 
     /// Probes that are due. The search ends when the tunnel falls back to a

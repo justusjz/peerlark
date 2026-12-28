@@ -196,6 +196,7 @@ pub const MAX_REPORT_INTERVAL: Duration = Duration::from_secs(600);
 /// A lighthouse keeps a Report for this many of the sender's intervals.
 const REPORTS_UNTIL_EXPIRY: u32 = 3;
 
+mod alt_path;
 mod gateways;
 pub mod hostnames;
 mod local;
@@ -313,12 +314,19 @@ struct ReportAck {
     at: Instant,
     /// Where it saw the Report come from.
     addr: Option<SocketAddr>,
+    /// And our address in the other family (see `alt_path`).
+    alt_addr: Option<SocketAddr>,
 }
 
 /// A node's report, kept by a lighthouse.
 struct Record {
     addrs: Vec<SocketAddr>,
     relays: Vec<Ipv6Addr>,
+    /// Where it came from, and the node's address in the other family.
+    seen: Option<SocketAddr>,
+    alt: Option<alt_path::AltAddr>,
+    /// How long it's kept, without a new one.
+    lasts: Duration,
     /// When it's forgotten, without a new one.
     expires: Instant,
 }
@@ -999,6 +1007,8 @@ pub struct Control<'n, 'a> {
     reload_failed: Option<(Instant, String)>,
     /// Our lighthouses' latest answers to our Reports, for `weft status`.
     report_acks: HashMap<Ipv6Addr, ReportAck>,
+    /// Our lighthouses that support AltPaths.
+    alt_paths: HashMap<Ipv6Addr, alt_path::Lighthouse>,
     /// The data plane's sinks, for their counters (see `watch_sinks`).
     udp_sinks: Vec<Arc<UdpSinkStats>>,
     tun_sinks: Vec<Arc<TunSinkStats>>,
@@ -1101,6 +1111,7 @@ impl<'n, 'a> Control<'n, 'a> {
             reloaded: None,
             reload_failed: None,
             report_acks: HashMap::new(),
+            alt_paths: HashMap::new(),
             udp_sinks: Vec::new(),
             tun_sinks: Vec::new(),
             websocket_stats: None,
@@ -1627,6 +1638,11 @@ impl<'n, 'a> Control<'n, 'a> {
             ControlEvent::Probe { tunnel, src, seq } => {
                 self.answer_probe(TunnelId::from_raw(tunnel), src, seq, now)
             }
+            ControlEvent::AltPath {
+                tunnel,
+                src,
+                counter,
+            } => self.handle_alt_path(TunnelId::from_raw(tunnel), src, counter, now),
         }
     }
 
@@ -3272,6 +3288,8 @@ impl<'n, 'a> Control<'n, 'a> {
         }
         if !rekey && self.uses_lighthouses() && self.is_lighthouse(peer) {
             if self.reports_to_lighthouses() {
+                // it may be another version since the last tunnel
+                self.alt_paths.remove(&peer);
                 self.report_to(peer, now);
             }
             let waiting: Vec<Ipv6Addr> = self.lookups.keys().copied().collect();
@@ -3720,20 +3738,20 @@ impl<'n, 'a> Control<'n, 'a> {
         probing.left -= 1;
         probing.next_probe = now + interval;
         let addrs = probing.addrs.clone();
-        self.send_probes_to(peer, &addrs, None, now);
+        self.send_through(peer, &addrs, &Message::Probe { seq: None }, now);
     }
 
-    /// Send a Probe through the tunnel to `peer`, but straight to each of
-    /// `addrs`.
-    fn send_probes_to(
+    /// Send `message` through the tunnel to `peer`, but straight to each of
+    /// `addrs`: a Probe or an AltPath, which don't move the peer's endpoint.
+    fn send_through(
         &mut self,
         peer: Ipv6Addr,
         addrs: &[SocketAddr],
-        seq: Option<u32>,
+        message: &Message,
         now: Instant,
     ) {
         let tick = self.tick(now);
-        let payload = Message::Probe { seq }.encode();
+        let payload = message.encode();
         for &addr in addrs {
             let Some(mut output) = Output::new(self.shared.output_pool) else {
                 return;
@@ -4253,15 +4271,6 @@ impl<'n, 'a> Control<'n, 'a> {
                 let lasts = Duration::from_secs(interval.into())
                     .clamp(Duration::from_secs(1), MAX_REPORT_INTERVAL)
                     * REPORTS_UNTIL_EXPIRY;
-                self.records.insert(
-                    from,
-                    Record {
-                        addrs,
-                        relays,
-                        expires: now + lasts,
-                    },
-                );
-                self.index_segments(from);
                 // where the Report came from (each authenticated datagram
                 // moves the tunnel's endpoint there)
                 let addr = self
@@ -4269,7 +4278,25 @@ impl<'n, 'a> Control<'n, 'a> {
                     .table
                     .with_id(tunnel, |t| t.endpoint().remote())
                     .flatten();
-                self.send_message(from, &Message::ReportAck { addr }, now);
+                let alt = Self::keep_alt(self.records.remove(&from), addr);
+                self.records.insert(
+                    from,
+                    Record {
+                        addrs,
+                        relays,
+                        seen: addr,
+                        alt,
+                        lasts,
+                        expires: now + lasts,
+                    },
+                );
+                self.index_segments(from);
+                let ack = Message::ReportAck {
+                    addr,
+                    alt_path: true,
+                    alt_addr: self.alt_addr(from),
+                };
+                self.send_message(from, &ack, now);
             }
             Message::SegmentQuery { segment } if self.lighthouse.am_lighthouse => {
                 self.answer_segment_query(from, segment, now);
@@ -4277,8 +4304,18 @@ impl<'n, 'a> Control<'n, 'a> {
             Message::SegmentAnswer { segment, members } if self.is_lighthouse(from) => {
                 self.segment_answer(from, segment, members, now);
             }
-            Message::ReportAck { addr } if self.is_lighthouse(from) => {
-                self.report_acks.insert(from, ReportAck { at: now, addr });
+            Message::ReportAck {
+                addr,
+                alt_path,
+                alt_addr,
+            } if self.is_lighthouse(from) => {
+                let ack = ReportAck {
+                    at: now,
+                    addr,
+                    alt_addr,
+                };
+                self.report_acks.insert(from, ack);
+                self.alt_path_acked(from, alt_path, alt_addr, now);
             }
             Message::Query { overlay, connect } if self.lighthouse.am_lighthouse => {
                 // asked for any of the node's addresses
@@ -4735,6 +4772,7 @@ impl<'n, 'a> Control<'n, 'a> {
                     address: addr.to_canonical().to_string(),
                     report_acknowledged: ack.map(|a| seconds(a.at)),
                     seen_as: ack.and_then(|a| a.addr).map(|a| a.to_string()),
+                    also_seen_as: ack.and_then(|a| a.alt_addr).map(|a| a.to_string()),
                     lighthouse: self.is_lighthouse(addr),
                     relay: self.is_relay(addr),
                     state: if self.unreachable.contains(&addr) {
@@ -4833,8 +4871,8 @@ impl<'n, 'a> Control<'n, 'a> {
     }
 
     /// Lighthouse: where a node can be reached. First the endpoint of our
-    /// tunnel to it (what its NAT shows to the world), then its reported
-    /// addresses, then static ones.
+    /// tunnel to it (what its NAT shows to the world), then the same in the
+    /// other address family, then its reported addresses, then static ones.
     fn locate(&self, overlay: Ipv6Addr) -> Vec<SocketAddr> {
         let mut addrs = Vec::new();
         let mut add = |addr: SocketAddr| {
@@ -4846,6 +4884,9 @@ impl<'n, 'a> Control<'n, 'a> {
             && let Some(remote) = endpoint.remote()
         {
             add(remote);
+        }
+        if let Some(alt) = self.alt_addr(overlay) {
+            add(alt);
         }
         for &addr in self
             .records
@@ -5204,6 +5245,9 @@ impl<'n, 'a> Control<'n, 'a> {
             // the lighthouse forgets us after a few missed Reports
             interval: u32::try_from(interval.as_secs()).unwrap_or(u32::MAX),
         };
+        // first: only the packet with the highest counter moves the tunnel,
+        // which has to be the Report if we moved
+        self.send_alt_path(lighthouse, now);
         self.send_message(lighthouse, &report, now);
         self.query_segments(lighthouse, now);
     }
@@ -5255,6 +5299,7 @@ impl<'n, 'a> Control<'n, 'a> {
         }
         self.send_punches(now);
         self.records.retain(|_, r| now < r.expires);
+        self.expire_alt_addrs(now);
     }
 
     /// Check the lifecycle of all tunnels.

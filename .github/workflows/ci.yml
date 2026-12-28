@@ -101,6 +101,8 @@ jobs:
       - run: .github/scripts/annotate-failure.sh unshare -Urn scripts/e2e/full-tunnel.sh target/release/peerlark
       # nodes that find each other in a local network
       - run: .github/scripts/annotate-failure.sh unshare -Urn scripts/e2e/lan.sh target/release/peerlark
+      # an IPv4-only node and one whose tunnel to the lighthouse uses IPv6
+      - run: .github/scripts/annotate-failure.sh unshare -Urn scripts/e2e/dual-stack.sh target/release/peerlark
       # DNS zones, in the ways Linux has: /etc/resolv.conf alone,
       # NetworkManager (with and without dnsmasq), systemd-resolved,
       # openresolv and Debian's resolvconf, with the systemd unit
