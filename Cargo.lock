@@ -3013,6 +3013,7 @@ dependencies = [
  "argon2",
  "arrayvec",
  "aws-lc-rs",
+ "aws-lc-sys",
  "base64 0.23.1",
  "caps",
  "cc",
