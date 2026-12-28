@@ -44,7 +44,7 @@ TOML.
 | `listen` | any free port | UDP address and port to listen on, e.g. `"[::]:4242"` (IPv6 and IPv4). Lighthouses and relays must set it. So must a node whose port others have to know: for a port forwarding, a rule in a firewall, or its address in `[hosts]` elsewhere |
 | `certificate` | (required) | The node's certificate |
 | `key` | (required) | The node's private key |
-| `ca` | none | Trusted CAs |
+| `ca` | none | Trusted CAs, each a file, or a table that also restricts it to `networks` (see "Several CAs") |
 | `trusted` | none | IDs of certificates trusted without a CA (see "Without a CA") |
 | `enrollment` | none | The directory `peerlark enroll` stored the enrollment in (e.g. `"/var/lib/peerlark/home"`): the node's certificate, key, CAs, blocklist, lighthouses and relays come from there, and from the enrollment server (see "Enrollment") |
 | `tun_name` | chosen by the kernel | Name of the TUN device, as the system takes them (on Linux, at most 15 bytes); not starting with `-`, and without `/`, `\` or control characters |
@@ -326,6 +326,32 @@ mistake later. Blocked peers are treated like peers with an invalid certificate:
 handshakes are rejected, and after a reload, existing tunnels to them are closed right away.
 
 Peerlark doesn't start with its own certificate blocked.
+
+### Several CAs
+
+A node can trust several CAs, e.g. to replace one, or to let a partner's nodes in, which have a CA
+of their own. Each may then sign certificates for any address, also for one that a node of another
+CA has, and the newer certificate gets it (see `wire-format.md`, "Address Collisions"). To keep a CA
+to its own nodes' addresses, name their networks:
+
+```toml
+ca = [
+    { file = "/etc/peerlark/ca.crt", networks = ["fd00::/64", "10.42.0.0/24"] },
+    { file = "/etc/peerlark/partner.crt", networks = ["fd12:3456:789a::/64"] },
+]
+```
+
+A certificate with any address outside its CA's networks isn't trusted, whatever its other
+addresses. That also goes for the node's own certificate: with one, it doesn't start. A reload applies
+changes, and closes tunnels with peers that aren't trusted anymore. `file` takes a file name or the
+file's contents, as everywhere, and without `networks`, a CA isn't restricted. Pinned certificates
+(see "Without a CA") aren't either: a pin is for exactly the addresses the certificate has.
+
+The networks are about addresses only. A CA still gives its nodes any groups it likes, so a rule
+for `groups = ["admins"]` also lets in the partner's nodes with that group: use `cidrs` in rules that
+aren't for them.
+
+An enrolled node has its CAs from the enrollment server, without such restrictions.
 
 ### Without a CA
 

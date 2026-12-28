@@ -219,6 +219,8 @@ struct NodeSpec {
     issuer: usize,
     /// The CAs the node trusts, with their expiry.
     trusted: Vec<(usize, Option<u64>)>,
+    /// The networks CAs are restricted to.
+    ca_networks: Vec<(usize, &'static str)>,
     /// Whether the node's certificate is unsigned (`issuer` is ignored).
     unsigned: bool,
     /// IDs of the certificates the node pins.
@@ -305,6 +307,7 @@ fn spec(
         groups: vec!["test"],
         issuer: 0,
         trusted: vec![(0, None), (1, None)],
+        ca_networks: vec![],
         unsigned: false,
         pinned: vec![],
         blocked: Blocklist::default(),
@@ -370,6 +373,10 @@ fn make_identity(cas: &[SigningKey], spec: &NodeSpec) -> Identity {
             public_key: cas[ca].public_key().clone(),
             name: None,
             not_after,
+        }))
+        .with_networks(spec.ca_networks.iter().map(|&(ca, network)| {
+            let ca = cas[ca].public_key().fingerprint();
+            (ca, vec![network.parse().unwrap()])
         }))
         .with_pinned(spec.pinned.iter().copied())
         .with_blocklist(spec.blocked.clone()),
@@ -3274,6 +3281,47 @@ fn reload_closes_tunnels_to_peers_that_are_no_longer_trusted() {
     sim.send(2, 1, b"again from C");
     sim.advance(Duration::from_secs(2));
     assert_eq!(sim.payloads(1).len(), 2);
+}
+
+/// Another CA's newer certificate takes a node's address, unless the CA is
+/// restricted to networks of its own: also once a reload does that.
+#[test]
+fn a_cas_networks_keep_it_from_others_addresses() {
+    for restricted in [false, true] {
+        let networks = vec![(1, "fd01::/64")];
+        let mut sim = Sim::new(vec![
+            spec("fd00::1", "10.0.0.1:4242", "fd00::2", "10.0.0.2:4242"),
+            NodeSpec {
+                hosts: vec![],
+                ca_networks: if restricted { networks.clone() } else { vec![] },
+                ..spec("fd00::2", "10.0.0.2:4242", "fd00::1", "10.0.0.1:4242")
+            },
+            // the second CA's, with A's address
+            NodeSpec {
+                issuer: 1,
+                ..spec("fd00::1", "10.0.0.3:4242", "fd00::2", "10.0.0.2:4242")
+            },
+        ]);
+        sim.send(0, 1, b"from A");
+        sim.advance(Duration::from_secs(1));
+        assert_eq!(sim.payloads(1), [b"from A".to_vec()]);
+        sim.send(2, 1, b"from the thief");
+        sim.advance(Duration::from_secs(2));
+        let got = sim.payloads(1);
+        assert_eq!(got.contains(&b"from the thief".to_vec()), !restricted);
+        if !restricted {
+            // it closes the thief's tunnel, and A gets its address back
+            sim.reload(1, false, |s| s.ca_networks = networks);
+        }
+        sim.send(0, 1, b"A again");
+        sim.advance(Duration::from_secs(20));
+        sim.send(0, 1, b"and again");
+        sim.send(2, 1, b"the thief again");
+        sim.advance(Duration::from_secs(2));
+        let got = sim.payloads(1);
+        assert!(got.contains(&b"and again".to_vec()));
+        assert!(!got.contains(&b"the thief again".to_vec()));
+    }
 }
 
 /// Two nodes with two tunnels between them, as during a rekey.

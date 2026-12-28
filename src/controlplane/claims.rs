@@ -22,7 +22,10 @@
 //! checked against the claims. What a node knows is what it has seen since
 //! it started.
 
-use std::{collections::HashMap, net::Ipv6Addr};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv6Addr},
+};
 
 use crate::{
     controlplane::{
@@ -34,9 +37,11 @@ use crate::{
 
 struct Claim {
     id: Fingerprint,
-    /// The CA's, and the certificate's key's: for `recheck`.
+    /// The CA's, the certificate's key's, and all of its addresses: for
+    /// `recheck`.
     issuer: Option<Fingerprint>,
     key: Fingerprint,
+    addresses: Vec<IpAddr>,
     issued_at: u64,
     /// Unix seconds: when the certificate expires, and the claim with it.
     not_after: u64,
@@ -102,6 +107,7 @@ impl Claims {
             id: *certificate.id(),
             issuer: certificate.issuer().copied(),
             key,
+            addresses: tbs.ips().collect(),
             issued_at: tbs.issued_at,
             not_after: tbs.not_after,
         };
@@ -132,11 +138,13 @@ impl Claims {
     }
 
     /// With other trust `anchors` (a reload): forget the claims of
-    /// certificates that aren't trusted anymore, e.g. blocked now, and what
+    /// certificates that aren't trusted anymore, e.g. blocked now or outside
+    /// their CA's networks, and what
     /// they superseded. They'd keep the addresses' rightful owner out until
     /// they expire, although nobody can use them.
     pub fn recheck(&mut self, anchors: &TrustAnchors, now: u64) {
-        let trusted = |c: &Claim| anchors.still_trusts(&c.id, c.issuer.as_ref(), &c.key, now);
+        let trusted =
+            |c: &Claim| anchors.still_trusts(&c.id, c.issuer.as_ref(), &c.key, &c.addresses, now);
         self.by_address.retain(|_, claim| trusted(claim));
         self.superseded.retain(|_, s| trusted(&s.by));
     }
@@ -313,6 +321,11 @@ mod tests {
             anchors(&[&ca]),
             anchors(&[&ca, &other_ca]).with_blocklist(certificates),
             anchors(&[&ca, &other_ca]).with_blocklist(keys),
+            // the thief's CA has nothing to say about the address anymore
+            anchors(&[&ca, &other_ca]).with_networks([(
+                other_ca.public_key().fingerprint(),
+                vec!["fd01::/64".parse().unwrap()],
+            )]),
         ] {
             let mut claims = Claims::default();
             claims.claim(&old, &both);

@@ -198,6 +198,9 @@ pub enum CertError {
     BadSignature,
     /// The certificate or its key is on the blocklist.
     Blocked,
+    /// The CA may not sign for one of the addresses (see
+    /// `TrustAnchors::with_networks`).
+    OutsideNetworks,
 }
 
 /// `not_after` of a certificate that never expires. Only `weft cert` makes
@@ -483,6 +486,9 @@ impl Certificate {
         if candidates.is_empty() {
             return Err(CertError::UnknownIssuer);
         }
+        if !anchors.may_sign_for(issuer, self.tbs.ips()) {
+            return Err(CertError::OutsideNetworks);
+        }
         // several CAs could share a fingerprint; any of them may vouch
         let signed = candidates.iter().any(|ca| {
             ca.public_key
@@ -583,6 +589,8 @@ pub struct TrustAnchors {
     /// IDs (`Certificate::id`) of certificates trusted without a CA.
     pinned: HashSet<Fingerprint>,
     blocked: Blocklist,
+    /// The networks some CAs (by fingerprint) are restricted to.
+    networks: HashMap<Fingerprint, Vec<Prefix>>,
 }
 
 impl TrustAnchors {
@@ -598,6 +606,7 @@ impl TrustAnchors {
             by_fingerprint,
             pinned: HashSet::new(),
             blocked: Blocklist::default(),
+            networks: HashMap::new(),
         }
     }
 
@@ -614,24 +623,51 @@ impl TrustAnchors {
         }
     }
 
+    /// Only trust these CAs (by fingerprint) with addresses in these
+    /// networks: a certificate with any other isn't valid. CAs that aren't
+    /// listed may sign for any address. Pinned certificates need no CA, and
+    /// so aren't restricted either.
+    pub fn with_networks(
+        self,
+        networks: impl IntoIterator<Item = (Fingerprint, Vec<Prefix>)>,
+    ) -> TrustAnchors {
+        TrustAnchors {
+            networks: networks.into_iter().collect(),
+            ..self
+        }
+    }
+
+    fn may_sign_for(&self, ca: &Fingerprint, mut addresses: impl Iterator<Item = IpAddr>) -> bool {
+        match self.networks.get(ca) {
+            None => true,
+            Some(networks) => addresses.all(|a| networks.iter().any(|n| n.contains(a))),
+        }
+    }
+
     /// Whether the certificate with this ID is pinned.
     pub fn is_pinned(&self, id: &Fingerprint) -> bool {
         self.pinned.contains(id)
     }
 
     /// Whether `verify` would still accept a certificate it accepted before,
-    /// from what's left of it: its ID, its CA's fingerprint, and its key's.
+    /// from what's left of it: its ID, its CA's fingerprint, its key's, and
+    /// its addresses.
     /// Its own expiry isn't checked.
     pub fn still_trusts(
         &self,
         id: &Fingerprint,
         issuer: Option<&Fingerprint>,
         key: &Fingerprint,
+        addresses: &[IpAddr],
         now: u64,
     ) -> bool {
         !self.blocked.certificates.contains(id)
             && !self.blocked.keys.contains(key)
-            && (self.is_pinned(id) || issuer.is_some_and(|ca| !self.find(ca, now).is_empty()))
+            && (self.is_pinned(id)
+                || issuer.is_some_and(|ca| {
+                    !self.find(ca, now).is_empty()
+                        && self.may_sign_for(ca, addresses.iter().copied())
+                }))
     }
 
     fn find(&self, fingerprint: &Fingerprint, now: u64) -> Vec<&TrustAnchor> {
@@ -710,6 +746,60 @@ mod tests {
             public_key: ca.public_key().clone(),
             name: Some("test CA".into()),
             not_after: None,
+        }
+    }
+
+    /// A CA restricted to networks can't sign for addresses elsewhere, not
+    /// even for one among others; a pin doesn't need it.
+    #[test]
+    fn cas_sign_only_for_their_networks() {
+        let (ca, other) = (SigningKey::generate(), SigningKey::generate());
+        let node = SigningKey::generate();
+        let issue = |ca: &SigningKey, addresses: &[&str]| {
+            let addresses = addresses.iter().map(|a| a.parse().unwrap()).collect();
+            Certificate::issue(
+                Tbs {
+                    addresses,
+                    ..tbs(&node)
+                },
+                ca,
+            )
+        };
+        let anchors = || {
+            let networks = ["fd00::/64", "10.42.0.0/24"];
+            TrustAnchors::new([anchor(&ca), anchor(&other)]).with_networks([(
+                ca.public_key().fingerprint(),
+                networks.map(|n| n.parse().unwrap()).to_vec(),
+            )])
+        };
+        let still = |anchors: &TrustAnchors, cert: &Certificate| {
+            let ips: Vec<IpAddr> = cert.tbs().ips().collect();
+            let key = cert.tbs().public_key.fingerprint();
+            anchors.still_trusts(cert.id(), cert.issuer(), &key, &ips, NOW)
+        };
+        for (addresses, valid) in [
+            (&["fd00::1/64"][..], true),
+            (&["fd00::1/64", "10.42.0.7/24"], true),
+            // where the node is counts, not how large it says its network is
+            (&["fd00::1/8"], true),
+            (&["fd00:0:0:1::1/64"], false),
+            (&["fd00::1/64", "10.42.1.7/24"], false),
+            // the same bits as IPv4 and IPv6 are different addresses
+            (&["::a2a:7/64"], false),
+        ] {
+            let cert = issue(&ca, addresses);
+            let result = cert.verify(&anchors(), NOW).map(|_| ());
+            let expected = match valid {
+                true => Ok(()),
+                false => Err(CertError::OutsideNetworks),
+            };
+            assert_eq!(result, expected, "{addresses:?}");
+            assert_eq!(still(&anchors(), &cert), valid, "{addresses:?}");
+            // not restricted: the other CA, and pins
+            assert!(issue(&other, addresses).verify(&anchors(), NOW).is_ok());
+            let pinned = anchors().with_pinned([*cert.id()]);
+            assert!(cert.verify(&pinned, NOW).is_ok());
+            assert!(still(&pinned, &cert));
         }
     }
 

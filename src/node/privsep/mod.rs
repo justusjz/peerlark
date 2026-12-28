@@ -817,7 +817,7 @@ mod tests {
         let (loaded, config) = Loaded::read(&dir.join("weft.toml"), |_| Ok(())).unwrap();
         assert_eq!(loaded.config.0.as_str(), text);
         assert_eq!(loaded.files.len(), 3);
-        assert_eq!(config.ca[0].read().unwrap(), "text of ca.crt");
+        assert_eq!(config.ca[0].source.read().unwrap(), "text of ca.crt");
         // the node gets the same, without the files
         std::fs::remove_dir_all(&dir).unwrap();
         let node = loaded.config().unwrap();

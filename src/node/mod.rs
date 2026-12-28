@@ -181,12 +181,24 @@ fn load_certificate(config: &Config) -> io::Result<Certificate> {
 /// The CAs, pins and blocklist, and whether our own `certificate` is valid
 /// with them.
 fn verify_own(config: &Config, certificate: &Certificate) -> io::Result<TrustAnchors> {
-    let anchors = config
-        .ca
-        .iter()
-        .map(|source| decode_ca(&source.read()?))
-        .collect::<io::Result<Vec<_>>>()?;
+    let mut anchors = Vec::with_capacity(config.ca.len());
+    let mut networks = std::collections::HashMap::new();
+    for ca in &config.ca {
+        let anchor = decode_ca(&ca.source.read()?)?;
+        let before = networks.insert(anchor.public_key.fingerprint(), &ca.networks);
+        if before.is_some_and(|before| *before != ca.networks) {
+            return Err(invalid(format!(
+                "{}: this CA is listed twice, with different networks",
+                ca.source.describe("CA")
+            )));
+        }
+        anchors.push(anchor);
+    }
+    let networks = networks
+        .into_iter()
+        .filter_map(|(ca, networks)| Some((ca, networks.clone()?)));
     let anchors = TrustAnchors::new(anchors)
+        .with_networks(networks)
         .with_pinned(config.trusted.iter().copied())
         .with_blocklist(config.blocklist());
     for entry in config.expired_blocks(now()) {
@@ -198,6 +210,12 @@ fn verify_own(config: &Config, certificate: &Certificate) -> io::Result<TrustAnc
     // an unsigned certificate is for our peers to pin, not us
     match certificate.verify(&anchors, now()) {
         Ok(_) | Err(CertError::NotPinned) => {}
+        Err(CertError::OutsideNetworks) => {
+            return Err(invalid(
+                "our own certificate has an address outside the networks its CA may sign for \
+                 (networks in ca)",
+            ));
+        }
         Err(e) => return Err(invalid(format!("our own certificate is not valid: {e:?}"))),
     }
     Ok(anchors)
@@ -443,8 +461,23 @@ mod tests {
         let ca_path = dir.join("ca.crt");
         std::fs::write(&ca_path, &ca).unwrap();
         let mixed = config(&format!("{:?}", ca_path.display().to_string()));
-        assert_eq!(mixed.ca[0].path(), Some(ca_path.as_path()));
+        assert_eq!(mixed.ca[0].source.path(), Some(ca_path.as_path()));
         load_identity(&mixed).unwrap();
+
+        // restricted to networks, which our own certificate must be in, too
+        let table = |networks: &str| format!("{{ file = {ca_path:?}, networks = [{networks}] }}");
+        let restricted = config(&table("\"10.0.0.0/8\", \"fd00::/64\""));
+        let anchors = load_identity(&restricted).unwrap().anchors;
+        assert!(cert.verify(&anchors, now()).is_ok());
+        let error = |ca: &str| load_identity(&config(ca)).err().unwrap().to_string();
+        let outside = error(&table("\"fd01::/64\""));
+        assert!(outside.contains("outside the networks"), "{outside}");
+        // twice: only the same way
+        let (one, other) = (table("\"fd00::/64\""), table("\"fd00::/8\""));
+        load_identity(&config(&format!("{one}, {one}"))).unwrap();
+        for twice in [format!("{one}, {other}"), format!("{one}, {ca_path:?}")] {
+            assert!(error(&twice).contains("listed twice"));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

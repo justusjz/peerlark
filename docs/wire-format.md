@@ -723,7 +723,9 @@ everyone who sees the traffic.
 
 CAs are not certificates: a CA is a trust anchor, configured locally on every peer, consisting of
 a signature algorithm, a public key, and optionally a name and an expiry time for planned
-rotation. Several CAs can be trusted at the same time.
+rotation. Several CAs can be trusted at the same time. A peer may restrict a CA to networks: it then
+only accepts the CA's certificates if all their addresses are in them. That's the peer's own
+decision, like which CAs it trusts, and nothing about it goes over the wire.
 
 There are no certificate chains (intermediate CAs), and there won't be: with post-quantum
 signatures, every certificate in a chain adds kilobytes to every handshake (an SLH-DSA-128s
@@ -736,8 +738,9 @@ certificate's security rests on the signature check against that CA's key.
 
 A certificate is valid if its version is known, the current time isn't after `not_after`,
 neither the certificate nor its key is blocked (see below), and either its ID is pinned (see
-Pinned Certificates), or its issuer is a configured CA (whose optional expiry hasn't passed) and
-the signature verifies with that CA's key.
+Pinned Certificates), or its issuer is a configured CA (whose optional expiry hasn't passed, and
+whose networks, if it's restricted to some, have all of the certificate's addresses) and the
+signature verifies with that CA's key.
 
 #### Pinned Certificates
 
@@ -831,7 +834,8 @@ Short-lived certificates keep both windows short.
 
 So the order is up to the CA's clock: a certificate with an `issued_at` in the future would win
 every collision until it expires, and with several trusted CAs, a newer certificate of either takes
-an address from the other's nodes.
+an address from the other's nodes, unless each CA is restricted to networks of its own (see
+Certificates).
 
 Pinned certificates win every collision with ones that aren't pinned, whatever their `issued_at`:
 a pin is an explicit local decision, and an unsigned certificate's `issued_at` is whatever its
