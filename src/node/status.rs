@@ -91,10 +91,12 @@ fn zone_line(z: &crate::controlplane::status::OfferedZone) -> String {
         RouteState::Accepted => "used".to_string(),
         RouteState::Rejected => format!("rejected{}", to_use(argument)),
         RouteState::Undecided => format!("not used until accepted{}", to_accept(argument)),
-        RouteState::LeftOut => format!(
-            "left out: {}",
-            printable(z.reason.as_deref().unwrap_or("?"))
-        ),
+        RouteState::LeftOut => {
+            let reason = printable(z.reason.as_deref().unwrap_or("?"));
+            let take = argument.filter(|_| z.taken_by.is_some());
+            let take = take.map(|a| format!(" (peerlark accept {a} to use this one's instead)"));
+            format!("left out: {reason}{}", take.unwrap_or_default())
+        }
     };
     format!(
         "{zone} via {}{public}: {state}",
@@ -656,11 +658,15 @@ pub fn dns(status: &Status) -> String {
     if dns.zones.is_empty() {
         out.push_str("no zones with servers of their own\n");
     } else {
+        let several = dns.zones.iter().any(|z| z.network.is_some());
         let mut rows = vec![vec![
             "ZONES".to_string(),
             "SERVERS".to_string(),
             "FALLBACK".to_string(),
         ]];
+        if several {
+            rows[0].push("NETWORK".into());
+        }
         for zone in &dns.zones {
             let servers: Vec<String> = zone
                 .servers
@@ -670,13 +676,29 @@ pub fn dns(status: &Status) -> String {
                     false => s.address.clone(),
                 })
                 .collect();
-            rows.push(vec![
+            let mut row = vec![
                 printable(&zone.zones.join(", ")),
                 servers.join(", "),
                 if zone.fallback { "yes" } else { "no" }.into(),
-            ]);
+            ];
+            if several {
+                row.push(printable(zone.network.as_deref().unwrap_or("")));
+            }
+            rows.push(row);
         }
         table(&mut out, &rows);
+    }
+    if !dns.left_out.is_empty() {
+        out.push_str("\nleft out:\n");
+    }
+    for z in &dns.left_out {
+        let _ = writeln!(
+            out,
+            "  {} of the network {}: {}",
+            printable(&z.zone),
+            printable(&z.network),
+            printable(&z.reason)
+        );
     }
     let shown: Vec<_> = fields(&dns.counters)
         .into_iter()
@@ -1187,6 +1209,7 @@ fd00::9  - (relay)  down   -                 -       -         -
                         state: RouteState::Undecided,
                         public: false,
                         reason: None,
+                        taken_by: None,
                     },
                     OfferedZone {
                         zone: "example.org".into(),
@@ -1194,6 +1217,7 @@ fd00::9  - (relay)  down   -                 -       -         -
                         state: RouteState::LeftOut,
                         public: true,
                         reason: Some("the configuration has it itself".into()),
+                        taken_by: None,
                     },
                 ],
                 ..Default::default()
@@ -1424,7 +1448,9 @@ handshakes failed:
 
     #[test]
     fn dns_zones_and_counters() {
-        use crate::controlplane::status::{DnsCounters, DnsStatus, ZoneServerStatus, ZoneStatus};
+        use crate::controlplane::status::{
+            DnsCounters, DnsStatus, LeftOutZone, ZoneServerStatus, ZoneStatus,
+        };
         let mut status = status();
         assert_eq!(dns(&status), "no DNS resolver ([dns] resolver is off)\n");
         let server = |address: &str, overlay| ZoneServerStatus {
@@ -1434,16 +1460,19 @@ handshakes failed:
         status.dns = Some(DnsStatus {
             zones: vec![
                 ZoneStatus {
+                    network: None,
                     zones: vec!["corp.example".into(), "10.in-addr.arpa".into()],
                     servers: vec![server("fd42::53", true), server("192.0.2.53", false)],
                     fallback: false,
                 },
                 ZoneStatus {
+                    network: None,
                     zones: vec!["lab".into()],
                     servers: vec![server("10.0.0.53", true)],
                     fallback: true,
                 },
             ],
+            left_out: Vec::new(),
             counters: DnsCounters {
                 queries: 12,
                 zone_answers: 4,
@@ -1471,6 +1500,27 @@ queries:
         assert!(
             super::overview(&status, 0, None)
                 .contains("dns:         resolver, 3 zones (see `peerlark status dns`)")
+        );
+        // with several networks, whose they are
+        let several = status.dns.as_mut().unwrap();
+        several.counters = DnsCounters::default();
+        several.zones[0].network = Some("home".into());
+        several.zones[1].network = Some("work".into());
+        several.left_out = vec![LeftOutZone {
+            zone: "lab".into(),
+            network: "home".into(),
+            reason: "the network work has it".into(),
+        }];
+        assert_eq!(
+            dns(&status),
+            "\
+ZONES                          SERVERS                         FALLBACK  NETWORK
+corp.example, 10.in-addr.arpa  fd42::53 (overlay), 192.0.2.53  no        home
+lab                            10.0.0.53 (overlay)             yes       work
+
+left out:
+  lab of the network home: the network work has it
+"
         );
     }
 
@@ -1584,6 +1634,22 @@ fd00::2  fd00::3  0s
         use crate::controlplane::status::{
             OfferedDestination, OfferedRoute, OfferedZone, RouteState,
         };
+        let taken = |zone: &str| {
+            zone_line(&OfferedZone {
+                zone: zone.into(),
+                servers: vec!["fd00::1".into()],
+                state: RouteState::LeftOut,
+                public: false,
+                reason: Some("the network work has it".into()),
+                taken_by: Some("work".into()),
+            })
+        };
+        assert_eq!(
+            taken("lab"),
+            "lab via fd00::1: left out: the network work has it (peerlark accept lab to use this \
+             one's instead)"
+        );
+        assert!(!taken("$(id)").contains("peerlark accept"));
         let line = |zone: &str| {
             zone_line(&OfferedZone {
                 zone: zone.into(),
@@ -1591,6 +1657,7 @@ fd00::2  fd00::3  0s
                 state: RouteState::Undecided,
                 public: false,
                 reason: None,
+                taken_by: None,
             })
         };
         assert!(line("corp.example").contains(": peerlark accept corp.example (or"));

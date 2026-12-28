@@ -1198,9 +1198,9 @@ mod tests {
         use crate::dataplane::resolver::Ports;
         let mut s = setup();
         let (tx, rx) = bounded(4);
-        let mut ports = Ports::new();
-        ports.insert(true, false, 40000);
-        s.zone_tap = Some(Box::leak(Box::new(ZoneTap::new(&[US.into()], ports, tx))));
+        let mut ports = Ports::default();
+        ports.insert(US.into(), false, 40000);
+        s.zone_tap = Some(Box::leak(Box::new(ZoneTap::new(ports, tx))));
         let udp = |src_port: u16| {
             let mut body = src_port.to_be_bytes().to_vec();
             body.extend(40000u16.to_be_bytes());

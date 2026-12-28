@@ -64,6 +64,9 @@ pub struct Decisions {
     pub rejected_segments: Vec<Carried>,
     pub accepted_zones: Vec<Zone>,
     pub rejected_zones: Vec<Zone>,
+    /// Accepted zones that another of the device's networks has, too, and
+    /// that are this one's nevertheless.
+    pub preferred_zones: Vec<Zone>,
 }
 
 /// A split-DNS zone's name, e.g. `internal`.
@@ -134,6 +137,8 @@ struct DecisionsFile {
     accepted_zones: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rejected_zones: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    preferred_zones: Vec<String>,
 }
 
 /// What the user decided on a route, a zone, or what a segment carries.
@@ -172,6 +177,7 @@ impl Decisions {
             rejected_segments: entries(file.rejected_segments),
             accepted_zones: entries(file.accepted_zones),
             rejected_zones: entries(file.rejected_zones),
+            preferred_zones: entries(file.preferred_zones),
         })
     }
 
@@ -211,6 +217,7 @@ impl Decisions {
             rejected_segments: strings(&self.rejected_segments),
             accepted_zones: strings(&self.accepted_zones),
             rejected_zones: strings(&self.rejected_zones),
+            preferred_zones: strings(&self.preferred_zones),
         };
         toml::to_string(&file).expect("strings serialize")
     }
@@ -274,8 +281,21 @@ impl Decisions {
         }
     }
 
+    /// Whether the zone is this network's, though another one has it.
+    pub fn prefers_zone(&self, zone: &str) -> bool {
+        self.preferred_zones.iter().any(|z| z.0 == zone)
+    }
+
+    /// Accept a DNS zone from now on, and take it from another network that
+    /// has it, too.
+    pub fn prefer_zone(&mut self, zone: Zone) {
+        self.decide_zone(zone.clone(), true);
+        self.preferred_zones.push(zone);
+    }
+
     /// Accept (or reject) a DNS zone from now on.
     pub fn decide_zone(&mut self, zone: Zone, accept: bool) {
+        self.preferred_zones.retain(|z| *z != zone);
         self.accepted_zones.retain(|z| *z != zone);
         self.rejected_zones.retain(|z| *z != zone);
         match accept {
@@ -638,6 +658,14 @@ mod tests {
         assert_eq!(decisions.zone("a.internal"), Decision::Undecided);
         assert_eq!(decisions.zone("example.org"), Decision::Rejected);
         assert_eq!(Decisions::parse(&decisions.text()), Ok(decisions));
+        // taken from another network, until it's rejected
+        let mut decisions = Decisions::default();
+        decisions.prefer_zone("internal".parse().unwrap());
+        assert!(decisions.prefers_zone("internal") && !decisions.prefers_zone("lan"));
+        assert_eq!(decisions.zone("internal"), Decision::Accepted);
+        assert_eq!(Decisions::parse(&decisions.text()), Ok(decisions.clone()));
+        decisions.decide_zone("internal".parse().unwrap(), false);
+        assert!(!decisions.prefers_zone("internal"));
         let parsed = Decisions::parse("accepted_zones = [\"lan\", \"no zone\", \"\", \"a/b\"]");
         assert_eq!(parsed.unwrap().accepted_zones.len(), 1);
         // a machine stays one, whatever is decided on its routes

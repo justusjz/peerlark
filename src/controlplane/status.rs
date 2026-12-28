@@ -93,15 +93,30 @@ pub enum GatewayState {
 pub struct DnsStatus {
     /// `[[dns.forward]]`, the bundle's accepted ones included, in order.
     pub zones: Vec<ZoneStatus>,
+    /// With several networks: zones that aren't used.
+    pub left_out: Vec<LeftOutZone>,
     pub counters: DnsCounters,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ZoneStatus {
+    /// Whose they are, with several networks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
     pub zones: Vec<String>,
     pub servers: Vec<ZoneServerStatus>,
     pub fallback: bool,
+}
+
+/// A zone of one of several networks that isn't used, e.g. because another
+/// one has it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LeftOutZone {
+    pub zone: String,
+    pub network: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +238,10 @@ pub struct OfferedZone {
     /// Why it's left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Another of the node's networks that has the zone, too, and keeps it
+    /// until the user accepts this one's (again).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_by: Option<String>,
 }
 
 /// What became of a route, of a segment's destination, or of a zone.

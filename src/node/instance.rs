@@ -91,7 +91,7 @@ pub struct Interface {
 pub fn inspect(config: &Config) -> io::Result<Interface> {
     let networks = load_networks(config)?;
     let name = networks[0].identity.certificate.tbs().name.clone();
-    interface(config, name, all_addresses(&networks))
+    interface(config, name, &addresses_by_network(&networks))
 }
 
 /// What `inspect` says, for a configuration without enrollment, with the
@@ -105,11 +105,16 @@ pub fn describe(config: &Config) -> io::Result<Interface> {
         .map(super::load_certificate)
         .collect::<io::Result<Vec<_>>>()?;
     let name = certificates[0].tbs().name.clone();
-    let addresses = certificates.iter().flat_map(|c| c.tbs().addresses.clone());
-    interface(config, name, addresses.collect())
+    let per_network: Vec<_> = certificates
+        .iter()
+        .map(|c| c.tbs().addresses.clone())
+        .collect();
+    interface(config, name, &per_network)
 }
 
-fn interface(config: &Config, name: String, addresses: Vec<Prefix>) -> io::Result<Interface> {
+/// With our addresses in each network.
+fn interface(config: &Config, name: String, per_network: &[Vec<Prefix>]) -> io::Result<Interface> {
+    let addresses = per_network.concat();
     let mut routes: Vec<Prefix> = Vec::new();
     let networks = addresses.iter().map(|a| a.network());
     for route in networks.chain(config.routes.iter().map(|r| r.prefix)) {
@@ -117,7 +122,7 @@ fn interface(config: &Config, name: String, addresses: Vec<Prefix>) -> io::Resul
             routes.push(route);
         }
     }
-    let dns = resolver_addresses(config, &addresses)?;
+    let dns = resolver_addresses(config, per_network)?;
     Ok(Interface {
         name,
         addresses,
@@ -134,34 +139,51 @@ fn addresses_by_network(networks: &[NetworkSettings]) -> Vec<Vec<Prefix>> {
 }
 
 /// With `[dns] resolver`, the zones that have servers of their own (the
-/// profile's and the bundle's, `[[dns.forward]]`), for a system that asks
+/// profile's and the bundle's, of all networks), for a system that asks
 /// its DNS servers only for the names of some zones (iOS). Not part of
 /// `Interface`: a running node takes new ones on a reload.
 pub fn zones(config: &Config) -> Vec<String> {
     if !config.dns.resolver {
         return Vec::new();
     }
-    let zones = config.dns.forward.iter().flat_map(|f| &f.zones);
-    zones.map(ToString::to_string).collect()
+    config.zones()
 }
 
-/// With `[dns] resolver`, the resolver's addresses for our `addresses`
+/// The zones for the resolver, with our addresses in each network.
+fn resolver_zones(config: &Config, per_network: &[Vec<Prefix>]) -> io::Result<resolver::Zones> {
+    let networks = config.all_networks().zip(per_network);
+    let networks: Vec<_> = networks
+        .map(|(n, addresses)| resolver::ZoneNetwork {
+            name: n.name.as_deref(),
+            forwards: &n.dns.forward,
+            addresses,
+        })
+        .collect();
+    let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
+    resolver::Zones::new(&networks, &routes).map_err(invalid)
+}
+
+/// With `[dns] resolver`, the resolver's addresses for ours in each network
 /// (see `node::resolver`); an error where it can't run. Without it, but
 /// where the resolver runs anyway (see `Config::runs_resolver`), none if it
 /// can't.
-fn resolver_addresses(config: &Config, addresses: &[Prefix]) -> io::Result<Vec<std::net::IpAddr>> {
+fn resolver_addresses(
+    config: &Config,
+    per_network: &[Vec<Prefix>],
+) -> io::Result<Vec<std::net::IpAddr>> {
     if !config.runs_resolver() {
         return Ok(Vec::new());
     }
+    let addresses = per_network.concat();
     let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
     if !config.dns.resolver {
-        return Ok(resolver::addresses(addresses, &routes).unwrap_or_default());
+        return Ok(resolver::addresses(&addresses, &routes).unwrap_or_default());
     }
     if let Some(reason) = &config.no_resolver {
         return Err(invalid(format!("[dns] resolver can't be used: {reason}")));
     }
-    resolver::overlay_servers(&config.dns.forward, addresses, &routes).map_err(invalid)?;
-    resolver::addresses(addresses, &routes).map_err(invalid)
+    resolver_zones(config, per_network)?;
+    resolver::addresses(&addresses, &routes).map_err(invalid)
 }
 
 /// Where the node's TUN device comes from.
@@ -221,8 +243,8 @@ pub struct Prepared {
     zone_sockets: resolver::ZoneSockets,
     /// The zones' servers in the overlay, and the ports on our addresses
     /// that the resolver asks them from.
-    overlay_servers: Vec<std::net::IpAddr>,
-    overlay_reserved: Vec<resolver::overlay::Reserved>,
+    resolver_zones: resolver::Zones,
+    overlay_sources: Vec<resolver::overlay::Source>,
     stop: Stop,
     /// For the "started" line: getting these may need system calls the
     /// sandbox doesn't allow.
@@ -288,7 +310,7 @@ impl Prepared {
         let networks = load_networks(&config)?;
         let addresses = all_addresses(&networks);
         warn_overlapping_routes(&config, &addresses);
-        let resolver = resolver_addresses(&config, &addresses)?;
+        let resolver = resolver_addresses(&config, &addresses_by_network(&networks))?;
         // the files' texts (keys among them) aren't needed anymore
         config.forget_files();
         #[cfg(unix)]
@@ -380,31 +402,19 @@ impl Prepared {
             false => resolver::ZoneSockets::new(),
         };
         // on the TUN device's addresses: only now that it has them
-        let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
-        let overlay_servers = match resolver.is_empty() {
-            true => Vec::new(),
-            false => resolver::overlay_servers(&config.dns.forward, &addresses, &routes)
-                .map_err(invalid)?,
+        let per_network = addresses_by_network(&networks);
+        let (resolver_zones, overlay_sources) = match resolver.is_empty() {
+            true => Default::default(),
+            false => (
+                resolver_zones(&config, &per_network)?,
+                resolver::overlay::Source::reserve(&per_network)?,
+            ),
         };
+        resolver_zones.log();
         // in the apps, the app asks the system
         let usual_servers = config
             .sets_system_dns()
             .then(|| resolver::usual_servers(&dns_servers(&config, &system.usual_servers)));
-        let sources = match resolver.is_empty() {
-            true => Vec::new(),
-            false => resolver::overlay_sources(&addresses),
-        };
-        let overlay_reserved = sources
-            .into_iter()
-            .map(|address| {
-                resolver::overlay::Reserved::new(address).map_err(|e| {
-                    io::Error::new(
-                        e.kind(),
-                        format!("can't reserve ports on {address} for the DNS resolver: {e}"),
-                    )
-                })
-            })
-            .collect::<io::Result<Vec<_>>>()?;
         Ok(Prepared {
             config: Arc::new(config),
             networks,
@@ -422,8 +432,8 @@ impl Prepared {
             zones: bounded(resolver::ZONES_QUEUE),
             dns_status: bounded(1),
             zone_sockets,
-            overlay_servers,
-            overlay_reserved,
+            resolver_zones,
+            overlay_sources,
             resolver,
             stop: Stop::new()?,
             port,
@@ -547,8 +557,8 @@ impl Prepared {
             zones: (_, new_zones),
             dns_status: (_, dns_status),
             zone_sockets,
-            overlay_servers,
-            overlay_reserved,
+            resolver_zones,
+            overlay_sources,
             stop,
             websocket_listener,
             websocket_max_connections,
@@ -561,7 +571,7 @@ impl Prepared {
         let gateway: Option<()> = None;
         // with WebSocket connections, their thread is one more input
         // and with zones' servers in the overlay, the resolver
-        let overlay = !overlay_reserved.is_empty();
+        let overlay = !overlay_sources.is_empty();
         // and so is a lighthouse's DNS server
         let serve = config.dns.serve.is_some();
         let inputs = config.udp_sockets
@@ -619,10 +629,9 @@ impl Prepared {
         let tap = (!resolver.is_empty()).then(|| ResolverTap::new(&resolver, resolver_tx));
         // the replies of zones' servers in the overlay, from the workers
         let (zone_tap_tx, zone_tap_rx) = bounded(crate::dataplane::resolver::QUEUE);
-        let sources: Vec<_> = overlay_reserved.iter().map(|r| r.address()).collect();
         let zone_tap = overlay.then(|| {
-            let ports = resolver::overlay::Reserved::ports(&overlay_reserved);
-            ZoneTap::new(&sources, ports, zone_tap_tx)
+            let ports = resolver::overlay::Source::ports(&overlay_sources);
+            ZoneTap::new(ports, zone_tap_tx)
         });
         // peers' DNS queries, from the workers to our server
         let (serve_tx, serve_rx) = bounded(crate::dataplane::resolver::QUEUE);
@@ -943,10 +952,6 @@ impl Prepared {
                         .spawn_scoped(scope, move || dns::receive(&sockets, &zone_tx, stop))?;
                     let quit = quit_rx.clone();
                     let (resolver, device, mtu) = (&resolver, &devices[0], config.mtu);
-                    let zones = resolver::Zones {
-                        forwards: config.dns.forward.clone(),
-                        overlay_servers,
-                    };
                     let overlay = resolver_pipeline
                         .as_ref()
                         .zip(resolver_producer)
@@ -955,7 +960,7 @@ impl Prepared {
                             resolver::Overlay::new(
                                 Injector::new(&recv_pool, pipeline, producer, work),
                                 zone_tap_rx,
-                                overlay_reserved,
+                                overlay_sources,
                                 mtu,
                             )
                         });
@@ -972,7 +977,7 @@ impl Prepared {
                                 device,
                                 resolver_rx,
                                 asking,
-                                zones,
+                                resolver_zones,
                                 new_zones,
                                 zone_sockets,
                                 zone_rx,
@@ -1174,28 +1179,18 @@ impl Node {
             ));
         }
         let addresses = all_addresses(&networks);
+        let per_network = addresses_by_network(&networks);
         warn_overlapping_routes(&config, &addresses);
-        resolver_addresses(&config, &addresses)?;
+        resolver_addresses(&config, &per_network)?;
         // the resolver takes new zones right away (starting it needs a
         // restart, and in the apps, turning it off, too)
         let zones = match &self.zones {
             Some(tx) if config.dns.resolver || !self.fixed_device => {
-                let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
-                let forwards = config.dns.forward.clone();
-                let overlay_servers =
-                    resolver::overlay_servers(&forwards, &self.addresses, &routes)
-                        .map_err(invalid)?;
-                Some((
-                    tx,
-                    resolver::Zones {
-                        forwards,
-                        overlay_servers,
-                    },
-                ))
+                Some((tx, resolver_zones(&config, &per_network)?))
             }
             _ => None,
         };
-        if addresses_by_network(&networks) != self.per_network {
+        if per_network != self.per_network {
             return Err(invalid(
                 "the new certificate has other addresses; changing them needs a restart",
             ));
@@ -1271,13 +1266,14 @@ impl Node {
             local.settings = config.local_discovery.clone();
             self.select_local(&mut local, false);
         }
-        if let Some((tx, zones)) = zones
-            && tx.try_send(zones).is_err()
-        {
-            return Err(io::Error::other(
-                "the DNS resolver didn't take the new [[dns.forward]] zones (stopped, or too \
-                 many reloads at once)",
-            ));
+        if let Some((tx, zones)) = zones {
+            zones.log();
+            if tx.try_send(zones).is_err() {
+                return Err(io::Error::other(
+                    "the DNS resolver didn't take the new [[dns.forward]] zones (stopped, or too \
+                     many reloads at once)",
+                ));
+            }
         }
         Ok(())
     }
@@ -1522,15 +1518,35 @@ mod tests {
             e.contains("network work") && e.contains("larger than"),
             "{e}"
         );
-        // gateways and zones' servers: only in the first one yet
+        // gateways: only in the first one yet
         let route = |via| format!("[[routes]]\nprefix = \"192.168.1.0/24\"\nvia = \"{via}\"\n");
         inspect(&two_networks("fd0b::/64", &route("fd0a::1"))).unwrap();
         let e = error("fd0b::/64", &route("fd0b::1"));
         assert!(e.contains("the gateway fd0b::1"), "{e}");
-        let forward = "[dns]\nresolver = true\n[[dns.forward]]\nzones = [\"work.internal\"]\n\
-                       servers = [\"fd0b::1\"]\n";
-        let e = error("fd0b::/64", forward);
-        assert!(e.contains("the server fd0b::1"), "{e}");
+    }
+
+    #[test]
+    fn zones_of_all_networks() {
+        // inside the entry of the network work, which is the last
+        let config = |work: &str, home: &str| {
+            let zones = format!("[[networks.dns.forward]]\n{work}\n[dns]\nresolver = true\n");
+            two_networks("fd0b::/64", &format!("{zones}{home}"))
+        };
+        let work = "zones = [\"internal\", \"corp\"]\nservers = [\"fd0b::53\"]\n";
+        let home = "[[dns.forward]]\nzones = [\"internal\"]\nservers = [\"fd0a::53\"]\n";
+        let both = config(work, home);
+        assert_eq!(zones(&both), ["internal", "corp"]);
+        assert_eq!(
+            inspect(&both).unwrap().dns,
+            vec![IpAddr::V6(resolver::IPV6)]
+        );
+        // a mistake in either is an error
+        let own = "zones = [\"corp\"]\nservers = [\"fd0b::2\"]\n";
+        let error = inspect(&config(own, home)).unwrap_err().to_string();
+        assert!(error.contains("our own address"), "{error}");
+        // a server in the other network isn't one that keeps us from running
+        let astray = "[[dns.forward]]\nzones = [\"lan\"]\nservers = [\"fd0b::53\"]\n";
+        inspect(&config(work, astray)).unwrap();
     }
 
     #[test]

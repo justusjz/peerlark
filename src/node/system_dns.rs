@@ -10,7 +10,7 @@
 //! restore-dns`.
 //!
 //! The resolver's addresses are the same for every node, so only one per
-//! machine can have zones.
+//! machine can have zones: those of all its networks.
 
 use std::{
     io,
@@ -103,12 +103,7 @@ impl SystemDns {
         if !self.runs || !config.dns.resolver {
             return None;
         }
-        let zones: Vec<String> = config
-            .dns
-            .forward
-            .iter()
-            .flat_map(|f| f.zones.clone())
-            .collect();
+        let zones = config.zones();
         let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
         // the node has checked that already
         let addresses = resolver::addresses(&self.addresses, &routes).ok()?;
@@ -190,7 +185,7 @@ fn route_error(address: IpAddr, e: io::Error) -> io::Error {
     let text = match e.kind() {
         io::ErrorKind::AlreadyExists => format!(
             "the DNS zones can't be used: something else on this machine has the address of \
-             Peerlark's resolver ({address}), probably another Peerlark network. Only one network per \
+             Peerlark's resolver ({address}), probably another Peerlark that's running. Only one per \
              machine can have DNS zones: turn those of the others off with peerlark reject"
         ),
         _ => format!("can't route the DNS resolver's address {address}: {e}"),

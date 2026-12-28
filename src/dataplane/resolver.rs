@@ -13,7 +13,10 @@
 //! (see `node::serve`): peers' queries (`ServeTap`), and its replies (an
 //! `Injector`).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::{
+    collections::HashSet,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 
 use arrayvec::ArrayVec;
 use crossbeam_channel::{Sender, TrySendError};
@@ -81,46 +84,23 @@ impl ResolverTap {
 }
 
 /// The ports the resolver reserved on our addresses for its queries to
-/// zones' servers in the overlay, by family and protocol: one bit per
-/// port.
+/// zones' servers in the overlay: by address, since applications may have
+/// the same port on another one.
+#[derive(Default)]
 pub struct Ports {
-    /// IPv6 UDP, IPv6 TCP, IPv4 UDP, IPv4 TCP.
-    bits: Box<[[u64; 1024]; 4]>,
+    /// With whether it's TCP's (or UDP's).
+    ports: HashSet<(IpAddr, bool, u16)>,
 }
 
 impl Ports {
-    pub fn new() -> Ports {
-        Ports {
-            bits: Box::new([[0; 1024]; 4]),
-        }
+    /// Add `port` for TCP (or UDP) on our `address`.
+    pub fn insert(&mut self, address: IpAddr, tcp: bool, port: u16) {
+        self.ports.insert((address, tcp, port));
     }
 
-    fn index(ipv6: bool, protocol: u8) -> Option<usize> {
-        let protocol = match protocol {
-            PROTO_UDP => 0,
-            PROTO_TCP => 1,
-            _ => return None,
-        };
-        Some(if ipv6 { 0 } else { 2 } + protocol)
-    }
-
-    /// Add `port` for `protocol` (UDP or TCP) on our address of the family.
-    pub fn insert(&mut self, ipv6: bool, tcp: bool, port: u16) {
-        let protocol = if tcp { PROTO_TCP } else { PROTO_UDP };
-        if let Some(i) = Ports::index(ipv6, protocol) {
-            self.bits[i][usize::from(port / 64)] |= 1 << (port % 64);
-        }
-    }
-
-    fn contains(&self, ipv6: bool, protocol: u8, port: u16) -> bool {
-        Ports::index(ipv6, protocol)
-            .is_some_and(|i| self.bits[i][usize::from(port / 64)] & (1 << (port % 64)) != 0)
-    }
-}
-
-impl Default for Ports {
-    fn default() -> Ports {
-        Ports::new()
+    fn contains(&self, address: IpAddr, protocol: u8, port: u16) -> bool {
+        matches!(protocol, PROTO_UDP | PROTO_TCP)
+            && self.ports.contains(&(address, protocol == PROTO_TCP, port))
     }
 }
 
@@ -135,9 +115,7 @@ const DNS_PORT: u16 = 53;
 /// resolver binds real sockets to them), so these packets are nobody
 /// else's.
 pub struct ZoneTap {
-    /// Ours, at most one per family: where the resolver's queries come
-    /// from.
-    addresses: ArrayVec<IpAddr, 2>,
+    /// Where the resolver's queries come from.
     ports: Ports,
     /// Plain IP packets, as they came (checksums possibly partial: they
     /// were authenticated).
@@ -145,12 +123,8 @@ pub struct ZoneTap {
 }
 
 impl ZoneTap {
-    pub fn new(addresses: &[IpAddr], ports: Ports, packets: Sender<Vec<u8>>) -> ZoneTap {
-        ZoneTap {
-            addresses: addresses.iter().copied().take(2).collect(),
-            ports,
-            packets,
-        }
+    pub fn new(ports: Ports, packets: Sender<Vec<u8>>) -> ZoneTap {
+        ZoneTap { ports, packets }
     }
 
     /// If `packet` (a plain IP packet, checked) is a reply for the
@@ -162,10 +136,7 @@ impl ZoneTap {
         let (dst, protocol, transport) = transport(packet)?;
         let src_port = u16::from_be_bytes([*transport.first()?, *transport.get(1)?]);
         let dst_port = u16::from_be_bytes([*transport.get(2)?, *transport.get(3)?]);
-        if src_port != DNS_PORT
-            || !self.ports.contains(dst.is_ipv6(), protocol, dst_port)
-            || !self.addresses.contains(&dst)
-        {
+        if src_port != DNS_PORT || !self.ports.contains(dst, protocol, dst_port) {
             return None;
         }
         Some(self.packets.try_send(packet.to_vec()).is_ok())
@@ -347,15 +318,18 @@ mod tests {
         let us4: IpAddr = "10.0.0.1".parse().unwrap();
         let server6: IpAddr = "fd00::53".parse().unwrap();
         let server4: IpAddr = "10.0.0.53".parse().unwrap();
-        let mut ports = Ports::new();
-        ports.insert(true, false, 40000);
-        ports.insert(true, true, 65535);
-        ports.insert(false, true, 40001);
-        let tap = ZoneTap::new(&[us6, us4], ports, tx);
+        let work: IpAddr = "fd0b::1".parse().unwrap();
+        let mut ports = Ports::default();
+        ports.insert(us6, false, 40000);
+        ports.insert(us6, true, 65535);
+        ports.insert(us4, true, 40001);
+        ports.insert(work, false, 40002);
+        let tap = ZoneTap::new(ports, tx);
         for p in [
             reply(server6, us6, PROTO_UDP, 40000),
             reply(server6, us6, PROTO_TCP, 65535),
             reply(server4, us4, PROTO_TCP, 40001),
+            reply(server6, work, PROTO_UDP, 40002),
         ] {
             assert_eq!(tap.take(&p), Some(true));
             assert_eq!(rx.try_recv().unwrap(), p);
@@ -372,6 +346,9 @@ mod tests {
             reply(server6, us6, PROTO_TCP, 40001),
             reply(server4, us4, PROTO_UDP, 40000),
             reply(server6, other, PROTO_UDP, 40000),
+            // reserved on another of our addresses: an application's
+            reply(server6, work, PROTO_UDP, 40000),
+            reply(server6, us6, PROTO_UDP, 40002),
             from_elsewhere,
             fragment,
             vec![0x60, 0, 0],

@@ -73,6 +73,7 @@ impl Demo {
                     state: RouteState::Accepted,
                     public: false,
                     reason: None,
+                    taken_by: None,
                 }],
                 ..Enrollment::default()
             }),

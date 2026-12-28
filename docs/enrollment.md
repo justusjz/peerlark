@@ -381,8 +381,9 @@ server is one of its own addresses or is in the overlay without an address of it
 overlay network or route covers the resolver's addresses. These aren't reasons to refuse the
 bundle, which would hold back the rest, renewals included. A renewed bundle's zones replace
 the old ones in the running resolver; when that, or a decision, turns
-the resolver on or off, the app sets the VPN up anew (on computers, nothing restarts). A device in
-several networks can use the zones of only one of them for now (see "DNS Resolver" there).
+the resolver on or off, the app sets the VPN up anew (on computers, nothing restarts). A zone
+that another of the device's networks has already stays that one's, until the user accepts this
+one's knowing that (see "Several Networks" there).
 
 The reference server uses this for the devices' own names, too: it adds its network's zone
 (`internal`), with its lighthouses as the servers (see "Names" in

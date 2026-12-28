@@ -36,7 +36,9 @@ use query::{NotForwarded, Query, RCODE_SERVFAIL};
 use stack::{From, Incoming, Stack};
 use zones::{Forward, Routes};
 
-use crate::controlplane::status::{DnsCounters, DnsStatus, ZoneServerStatus, ZoneStatus};
+use crate::controlplane::status::{
+    DnsCounters, DnsStatus, LeftOutZone, ZoneServerStatus, ZoneStatus,
+};
 
 pub use crate::weft_enroll::zones::{IPV4, IPV6};
 
@@ -67,42 +69,143 @@ pub fn addresses(addresses: &[Prefix], routes: &[Prefix]) -> Result<Vec<IpAddr>,
     Ok(resolvers)
 }
 
-/// The zones' servers that go through the overlay, like an application's
-/// packets to them: those in an overlay network (of `addresses`, ours) or
-/// a route (`routes`, a default route included). The others are asked from
-/// the node's own sockets, outside the VPN. An error if one is our own
-/// address, or we have no address of its family to ask it from.
-pub fn overlay_servers(
-    forwards: &[Forward],
-    addresses: &[Prefix],
-    routes: &[Prefix],
-) -> Result<Vec<IpAddr>, String> {
-    let networks = addresses.iter().map(|a| a.network());
-    let overlay: Vec<Prefix> = networks.chain(routes.iter().copied()).collect();
-    let mut servers = Vec::new();
-    for &server in forwards.iter().flat_map(|f| &f.servers) {
-        if addresses.iter().any(|a| a.addr() == server) {
-            return Err(format!(
-                "[[dns.forward]] server {server} is our own address"
-            ));
+/// Our networks' zones, as the resolver uses them (see `Zones::new`): its
+/// at the start, and again on a reload.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Zones {
+    pub forwards: Vec<Forward>,
+    /// For each of `forwards`, the network whose it is; empty with a
+    /// single network.
+    networks: Vec<String>,
+    /// Those of the servers that go through the overlay, like an
+    /// application's packets to them: in one of our overlay networks or a
+    /// route (a default route included). The others are asked from the
+    /// node's own sockets, outside the VPN.
+    overlay_servers: Vec<IpAddr>,
+    /// Zones of a network that aren't used.
+    left_out: Vec<LeftOutZone>,
+}
+
+/// One of our networks, for its zones.
+pub struct ZoneNetwork<'a> {
+    pub name: Option<&'a str>,
+    /// Its `[[dns.forward]]`, the bundle's accepted ones included.
+    pub forwards: &'a [Forward],
+    /// Ours in it.
+    pub addresses: &'a [Prefix],
+}
+
+impl Zones {
+    /// The zones of `networks`, the first one first, whose nodes `routes`
+    /// lead to. A zone several networks have is the first one's among
+    /// them. A network can't send the names' queries into another one: its
+    /// zones whose servers are there are left out. An error if a server is
+    /// our own address, or we have no address of its family to ask it from.
+    pub fn new(networks: &[ZoneNetwork], routes: &[Prefix]) -> Result<Zones, String> {
+        let mut zones = Zones::default();
+        let several = networks.len() > 1;
+        let name = |i: usize| networks[i].name.unwrap_or("at the top").to_string();
+        let contains = |i: usize, server| networks[i].addresses.iter().any(|a| a.contains(server));
+        let mut taken: HashMap<&String, usize> = HashMap::new();
+        for (i, network) in networks.iter().enumerate() {
+            for forward in network.forwards {
+                let elsewhere = forward.servers.iter().find_map(|&server| {
+                    let other = (0..networks.len()).find(|&j| j != i && contains(j, server))?;
+                    Some((server, other))
+                });
+                let mut used = Vec::new();
+                for zone in &forward.zones {
+                    let reason = match (elsewhere, taken.get(zone)) {
+                        (Some((server, other)), _) => {
+                            format!("its server {server} is in the network {}", name(other))
+                        }
+                        (None, Some(&other)) => format!("the network {} has it", name(other)),
+                        (None, None) => {
+                            taken.insert(zone, i);
+                            used.push(zone.clone());
+                            continue;
+                        }
+                    };
+                    zones.left_out.push(LeftOutZone {
+                        zone: zone.clone(),
+                        network: name(i),
+                        reason,
+                    });
+                }
+                if used.is_empty() {
+                    continue;
+                }
+                for &server in &forward.servers {
+                    let first = networks[0].addresses;
+                    if in_overlay(server, network.addresses, first, routes)?
+                        && !zones.overlay_servers.contains(&server)
+                    {
+                        zones.overlay_servers.push(server);
+                    }
+                }
+                zones.forwards.push(Forward {
+                    zones: used,
+                    ..forward.clone()
+                });
+                if several {
+                    zones.networks.push(name(i));
+                }
+            }
         }
-        let Some(prefix) = overlay.iter().find(|p| p.contains(server)) else {
-            continue;
-        };
-        if !addresses
-            .iter()
-            .any(|a| a.addr().is_ipv6() == server.is_ipv6())
-        {
-            return Err(format!(
-                "[[dns.forward]] server {server} is in {prefix}, which goes to the overlay, \
-                 but we have no address of its family to ask it from"
-            ));
-        }
-        if !servers.contains(&server) {
-            servers.push(server);
+        Ok(zones)
+    }
+
+    /// Say which zones aren't used.
+    pub fn log(&self) {
+        for z in &self.left_out {
+            log::warn!(
+                zone = z.zone.as_str(), network = z.network.as_str(), reason = z.reason.as_str();
+                "a network's DNS zone is left out"
+            );
         }
     }
-    Ok(servers)
+}
+
+/// Whether `forward`, the zones of a network where we have `addresses`, can
+/// be used at all, with our `routes`: see `Zones::new`.
+pub fn check_servers(
+    forward: &Forward,
+    addresses: &[Prefix],
+    routes: &[Prefix],
+) -> Result<(), String> {
+    let mut servers = forward.servers.iter();
+    servers.try_for_each(|&s| in_overlay(s, addresses, addresses, routes).map(|_| ()))
+}
+
+/// Whether a zone's `server` is asked through the overlay: it's in a
+/// network of `addresses`, ours in the zone's, or in one of `routes`, whose
+/// gateways we reach from our addresses in the `first` network. An error if
+/// it's our own address, or there's none of its family to ask it from.
+fn in_overlay(
+    server: IpAddr,
+    addresses: &[Prefix],
+    first: &[Prefix],
+    routes: &[Prefix],
+) -> Result<bool, String> {
+    if addresses.iter().any(|a| a.addr() == server) {
+        return Err(format!(
+            "[[dns.forward]] server {server} is our own address"
+        ));
+    }
+    if addresses.iter().any(|a| a.contains(server)) {
+        return Ok(true);
+    }
+    let Some(route) = routes.iter().find(|r| r.contains(server)) else {
+        return Ok(false);
+    };
+    let mut first = first.iter().map(|a| a.addr());
+    if !first.any(|a| a.is_ipv6() == server.is_ipv6()) {
+        return Err(format!(
+            "[[dns.forward]] server {server} is in {route}, which goes to the overlay, but we \
+             have no address of its family to ask it from"
+        ));
+    }
+    Ok(true)
 }
 
 /// Whether the resolver can run here, or why not: something must send the
@@ -127,27 +230,6 @@ pub fn usual_servers(servers: &[SocketAddr]) -> Vec<SocketAddr> {
     ];
     let usual = servers.iter().filter(|s| !asks_us.contains(&s.ip()));
     usual.copied().collect()
-}
-
-/// Our addresses that queries to zones' servers in the overlay come
-/// from: the first of each family.
-pub fn overlay_sources(addresses: &[Prefix]) -> Vec<IpAddr> {
-    let mut sources: Vec<IpAddr> = Vec::new();
-    for address in addresses.iter().map(|a| a.addr()) {
-        if !sources.iter().any(|s| s.is_ipv6() == address.is_ipv6()) {
-            sources.push(address);
-        }
-    }
-    sources
-}
-
-/// The zones (`[[dns.forward]]`), and those of their servers that go
-/// through the overlay (see `overlay_servers`): the resolver's at the
-/// start, and again on a reload.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Zones {
-    pub forwards: Vec<Forward>,
-    pub overlay_servers: Vec<IpAddr>,
 }
 
 /// New zones on their way to the resolver at most.
@@ -296,30 +378,27 @@ struct Out {
 /// The resolver's way to zones' servers in the overlay: its stack, the way
 /// into the send path, and the replies the receive path took out.
 pub struct Overlay<'n, 'a> {
-    pub client: overlay::Client,
+    pub client: overlay::Clients,
     pub injector: Injector<'n, 'a>,
     pub replies: Receiver<Vec<u8>>,
-    /// The ports the client uses, reserved as long as this lives.
-    _reserved: Vec<overlay::Reserved>,
 }
 
 impl<'n, 'a> Overlay<'n, 'a> {
     /// The way into the overlay, from the addresses and ports of
-    /// `reserved`, for a device with `mtu`.
+    /// `sources`, for a device with `mtu`.
     pub fn new(
         injector: Injector<'n, 'a>,
         replies: Receiver<Vec<u8>>,
-        reserved: Vec<overlay::Reserved>,
+        sources: Vec<overlay::Source>,
         mtu: u16,
     ) -> Overlay<'n, 'a> {
         let mut seed = [0; 8];
         // only for TCP's initial sequence numbers
         let _ = SystemRandom::new().fill(&mut seed);
         Overlay {
-            client: overlay::Client::new(&reserved, mtu, u64::from_ne_bytes(seed)),
+            client: overlay::Clients::new(sources, mtu, u64::from_ne_bytes(seed)),
             injector,
             replies,
-            _reserved: reserved,
         }
     }
 
@@ -406,7 +485,7 @@ pub fn run(
     // only for TCP's initial sequence numbers and ports
     let _ = SystemRandom::new().fill(&mut seed);
     let mut stack = Stack::new(addresses, mtu, u64::from_ne_bytes(seed));
-    let mut resolver = Resolver::new(upstream, &zones.forwards, zones.overlay_servers);
+    let mut resolver = Resolver::new(upstream, zones);
     resolver.usual = own.servers.take();
     let mut tcp = tcp::Pool::new();
     let overlay_replies = overlay.as_ref().map_or_else(never, |o| o.replies.clone());
@@ -549,7 +628,7 @@ pub fn run(
 /// The queries on their way to their answers.
 struct Resolver {
     upstream: Asking,
-    forwards: Vec<Forward>,
+    zones: Zones,
     /// For each forward, the server that queries start at: the first one,
     /// until it stays silent, then the next one, and so on. So a server
     /// that's gone only delays the queries on their way by then. The last
@@ -568,26 +647,23 @@ struct Resolver {
     case: HashMap<SocketAddr, ServerCase>,
     /// Queries to send to zones' servers.
     zone_out: Vec<Out>,
-    /// The servers in the overlay (see `overlay_servers`).
-    overlay_servers: Vec<IpAddr>,
     counters: DnsCounters,
     random: SystemRandom,
 }
 
 impl Resolver {
-    fn new(upstream: Asking, forwards: &[Forward], overlay_servers: Vec<IpAddr>) -> Resolver {
+    fn new(upstream: Asking, zones: Zones) -> Resolver {
         Resolver {
             upstream,
-            forwards: forwards.to_vec(),
-            routes: Routes::new(forwards),
-            current: vec![0; forwards.len() + 1],
+            routes: Routes::new(&zones.forwards),
+            current: vec![0; zones.forwards.len() + 1],
+            zones,
             usual: None,
             waiting: HashMap::new(),
             next_id: 0,
             zone_ids: HashMap::new(),
             case: HashMap::new(),
             zone_out: Vec::new(),
-            overlay_servers,
             counters: DnsCounters::default(),
             random: SystemRandom::new(),
         }
@@ -596,13 +672,13 @@ impl Resolver {
     /// New zones (if they are): the queries waiting for zones' servers
     /// start over under them (those waiting for upstream keep waiting).
     fn update(&mut self, stack: &mut Stack, zones: Zones, now: Instant) {
-        if zones.forwards == self.forwards && zones.overlay_servers == self.overlay_servers {
+        let old = std::mem::replace(&mut self.zones, zones);
+        if old.forwards == self.zones.forwards && old.overlay_servers == self.zones.overlay_servers
+        {
             return;
         }
-        self.routes = Routes::new(&zones.forwards);
-        self.forwards = zones.forwards;
-        self.current = vec![0; self.forwards.len() + 1];
-        self.overlay_servers = zones.overlay_servers;
+        self.routes = Routes::new(&self.zones.forwards);
+        self.current = vec![0; self.zones.forwards.len() + 1];
         self.start_over(stack, now);
     }
 
@@ -612,7 +688,7 @@ impl Resolver {
             return;
         }
         self.usual = Some(servers);
-        self.current[self.forwards.len()] = 0;
+        self.current[self.zones.forwards.len()] = 0;
         self.start_over(stack, now);
     }
 
@@ -645,17 +721,17 @@ impl Resolver {
 
     /// The zones and counters, for `weft status`.
     fn status(&self) -> DnsStatus {
-        let zones = self
-            .forwards
-            .iter()
-            .map(|f| ZoneStatus {
+        let forwards = self.zones.forwards.iter().enumerate();
+        let zones = forwards
+            .map(|(i, f)| ZoneStatus {
+                network: self.zones.networks.get(i).cloned(),
                 zones: f.zones.clone(),
                 servers: f
                     .servers
                     .iter()
                     .map(|s| ZoneServerStatus {
                         address: s.to_string(),
-                        overlay: self.overlay_servers.contains(s),
+                        overlay: self.zones.overlay_servers.contains(s),
                     })
                     .collect(),
                 fallback: f.fallback,
@@ -663,6 +739,7 @@ impl Resolver {
             .collect();
         DnsStatus {
             zones,
+            left_out: self.zones.left_out.clone(),
             counters: self.counters,
         }
     }
@@ -717,7 +794,7 @@ impl Resolver {
                 return;
             }
             Some(_) => {
-                self.try_first(stack, key, self.forwards.len(), now);
+                self.try_first(stack, key, self.zones.forwards.len(), now);
                 return;
             }
             None => {}
@@ -776,7 +853,7 @@ impl Resolver {
             waiting.spelled = Some(msg[question].to_vec());
         }
         let until = now
-            + match (tcp, forward == self.forwards.len()) {
+            + match (tcp, forward == self.zones.forwards.len()) {
                 (true, _) => tcp::TRY,
                 (false, true) => USUAL_TRY,
                 (false, false) => ZONE_TRY,
@@ -842,7 +919,7 @@ impl Resolver {
     /// through the overlay: the usual ones go wherever the system's routes
     /// lead.
     fn in_overlay(&self, forward: usize, address: SocketAddr) -> bool {
-        forward < self.forwards.len() && self.overlay_servers.contains(&address.ip())
+        forward < self.zones.forwards.len() && self.zones.overlay_servers.contains(&address.ip())
     }
 
     /// The waiting query `key` doesn't wait for this server anymore.
@@ -857,7 +934,7 @@ impl Resolver {
 
     /// The address of the `server`th server of the `forward`th forward.
     fn server_address(&self, forward: usize, server: usize) -> SocketAddr {
-        match self.forwards.get(forward) {
+        match self.zones.forwards.get(forward) {
             Some(forward) => SocketAddr::new(forward.servers[server], 53),
             None => self.usual()[server],
         }
@@ -865,7 +942,8 @@ impl Resolver {
 
     /// How many servers the `forward`th forward has.
     fn server_count(&self, forward: usize) -> usize {
-        self.forwards
+        self.zones
+            .forwards
             .get(forward)
             .map_or(self.usual().len(), |f| f.servers.len())
     }
@@ -897,7 +975,7 @@ impl Resolver {
             ..
         }) = self.waiting.get(&key)
         {
-            if forward < self.forwards.len() {
+            if forward < self.zones.forwards.len() {
                 self.counters.silent += 1;
             }
             // not if another query found out already
@@ -928,7 +1006,7 @@ impl Resolver {
         let last = waiting.last.clone();
         self.forget(key, forward, server, id);
         let next = (server + 1) % self.server_count(forward);
-        let fallback = self.forwards.get(forward).is_some_and(|f| f.fallback);
+        let fallback = self.zones.forwards.get(forward).is_some_and(|f| f.fallback);
         if next != first {
             self.try_server(stack, key, forward, next, first, now);
         } else if fallback {
@@ -1030,7 +1108,7 @@ impl Resolver {
             Some(_) => {
                 if let Some(waiting) = self.waiting.get_mut(&key) {
                     if matches!(waiting.stage, Stage::Zone { forward, .. }
-                        if forward < self.forwards.len())
+                        if forward < self.zones.forwards.len())
                     {
                         self.counters.passed_on += 1;
                     }
@@ -1079,7 +1157,7 @@ impl Resolver {
         let reply = match reply {
             Some(mut reply) if reply.len() >= query::HEADER_LEN => {
                 match stage {
-                    Stage::Zone { forward, .. } if forward < self.forwards.len() => {
+                    Stage::Zone { forward, .. } if forward < self.zones.forwards.len() => {
                         self.counters.zone_answers += 1;
                     }
                     _ => self.counters.upstream_answers += 1,
@@ -1185,7 +1263,11 @@ mod tests {
 
     fn with_forwards(forwards: &[Forward]) -> (Stack, Resolver, Upstream) {
         let (asking, upstream) = super::upstream();
-        let resolver = Resolver::new(asking, forwards, Vec::new());
+        let zones = Zones {
+            forwards: forwards.to_vec(),
+            ..Zones::default()
+        };
+        let resolver = Resolver::new(asking, zones);
         (Stack::new(&[IPV6.into()], 1280, 1), resolver, upstream)
     }
 
@@ -1450,7 +1532,7 @@ mod tests {
             let forwards = [forward(&["internal"], &["192.0.2.53"], false)];
             let (mut stack, mut r, _upstream) = with_forwards(&forwards);
             if overlay {
-                r.overlay_servers = vec!["192.0.2.53".parse().unwrap()];
+                r.zones.overlay_servers = vec!["192.0.2.53".parse().unwrap()];
             }
             let q = query(1, "host.internal", None);
             exchange(&mut stack, &mut r, vec![packet(17, 4000, 53, &q)], vec![]);
@@ -1638,33 +1720,110 @@ mod tests {
         ];
         // our networks, and the routes
         let routes = prefixes(&["10.0.0.0/8"]);
-        let servers = overlay_servers(&forwards, &ours, &routes).unwrap();
+        let zones = |ours: &[Prefix], forwards: &[Forward], routes: &[Prefix]| {
+            let network = ZoneNetwork {
+                name: None,
+                forwards,
+                addresses: ours,
+            };
+            Zones::new(&[network], routes)
+        };
+        let used = zones(&ours, &forwards, &routes).unwrap();
         let expected: Vec<IpAddr> = vec!["fd42::53".parse().unwrap(), "10.0.0.53".parse().unwrap()];
-        assert_eq!(servers, expected);
-        assert_eq!(
-            overlay_sources(&ours),
-            vec![
-                "fd42::2".parse::<IpAddr>().unwrap(),
-                "10.42.0.2".parse().unwrap()
-            ]
-        );
+        assert_eq!(used.overlay_servers, expected);
+        assert_eq!(used.forwards, forwards);
+        assert!(used.networks.is_empty() && used.left_out.is_empty());
         // a full tunnel takes them all
-        let all = overlay_servers(&forwards, &ours, &prefixes(&["::/0", "0.0.0.0/0"])).unwrap();
-        assert_eq!(all.len(), 4);
+        let all = zones(&ours, &forwards, &prefixes(&["::/0", "0.0.0.0/0"])).unwrap();
+        assert_eq!(all.overlay_servers.len(), 4);
         // without an IPv4 address of ours, an IPv4 server in a route
         let v6 = prefixes(&["fd42::2/64"]);
-        let error = overlay_servers(&forwards, &v6, &routes).unwrap_err();
+        let error = zones(&v6, &forwards, &routes).unwrap_err();
         assert!(error.contains("10.0.0.53"), "{error}");
         // or our own address
         let own = [forward(&["c"], &["fd42::2"], true)];
-        assert!(overlay_servers(&own, &ours, &[]).is_err());
+        assert!(zones(&ours, &own, &[]).is_err());
+    }
+
+    #[test]
+    fn zones_of_several_networks() {
+        let (home, work) = (
+            prefixes(&["fd0a::2/64"]),
+            prefixes(&["fd0b::2/64", "10.2.0.2/16"]),
+        );
+        let routes = prefixes(&["192.168.0.0/16"]);
+        let zones = |first: &[Forward], second: &[Forward]| {
+            let network = |name, forwards, addresses| ZoneNetwork {
+                name: Some(name),
+                forwards,
+                addresses,
+            };
+            let networks = [
+                network("home", first, &home),
+                network("work", second, &work),
+            ];
+            Zones::new(&networks, &routes)
+        };
+        let first = [forward(&["internal", "lan"], &["fd0a::53"], true)];
+        let second = [
+            forward(&["internal", "corp"], &["fd0b::53", "192.0.2.53"], false),
+            forward(&["lan"], &["10.2.0.53"], true),
+        ];
+        // each with its own servers; the first one's of a zone both have
+        let both = zones(&first, &second).unwrap();
+        assert_eq!(
+            both.forwards,
+            [
+                first[0].clone(),
+                forward(&["corp"], &["fd0b::53", "192.0.2.53"], false)
+            ]
+        );
+        assert_eq!(both.networks, ["home", "work"]);
+        let expected: Vec<IpAddr> = vec!["fd0a::53".parse().unwrap(), "fd0b::53".parse().unwrap()];
+        assert_eq!(both.overlay_servers, expected);
+        let left_out = |zones: &Zones| -> Vec<String> {
+            let left_out = zones.left_out.iter();
+            left_out
+                .map(|z| format!("{} of {}: {}", z.zone, z.network, z.reason))
+                .collect()
+        };
+        assert_eq!(
+            left_out(&both),
+            [
+                "internal of work: the network home has it",
+                "lan of work: the network home has it"
+            ]
+        );
+        // the status says so
+        let (asking, _upstream) = super::upstream();
+        let status = Resolver::new(asking, both.clone()).status();
+        assert_eq!(status.zones[1].network.as_deref(), Some("work"));
+        assert_eq!(status.left_out, both.left_out);
+        // servers in the other network, our own address there included: left
+        // out, so the other's zone is used
+        for server in ["fd0b::53", "fd0b::2"] {
+            let first = [forward(&["internal"], &["fd0a::53", server], true)];
+            let swapped = zones(&first, &second[..1]).unwrap();
+            assert_eq!(swapped.forwards, second[..1]);
+            let expected = format!("internal of home: its server {server} is in the network work");
+            assert_eq!(left_out(&swapped), [expected]);
+        }
+        // behind a gateway, which is in the first network: there's no IPv4
+        // address of ours to ask from
+        let behind = [forward(&["corp"], &["192.168.1.53"], true)];
+        assert!(zones(&[], &behind).is_err());
     }
 
     #[test]
     fn overlay_servers_are_marked() {
         let forwards = [forward(&["corp"], &["192.0.2.53", "fd42::53"], true)];
         let (asking, _upstream) = super::upstream();
-        let mut r = Resolver::new(asking, &forwards, vec!["fd42::53".parse().unwrap()]);
+        let zones = Zones {
+            forwards: forwards.to_vec(),
+            overlay_servers: vec!["fd42::53".parse().unwrap()],
+            ..Zones::default()
+        };
+        let mut r = Resolver::new(asking, zones);
         let mut stack = Stack::new(&[IPV6.into()], 1280, 1);
         let q = query(1, "x.corp", None);
         exchange(&mut stack, &mut r, vec![packet(17, 4000, 53, &q)], vec![]);
@@ -1771,6 +1930,7 @@ mod tests {
         let zones = Zones {
             forwards: vec![forward(&["x.corp"], &["fd42::53"], false)],
             overlay_servers: vec!["fd42::53".parse().unwrap()],
+            ..Zones::default()
         };
         r.update(&mut stack, zones, now);
         let moved = r.zone_out.remove(0);

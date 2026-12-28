@@ -205,7 +205,7 @@ fn load_networks(config: &Config) -> io::Result<Vec<NetworkSettings>> {
     if let Some(e) = networks_error(named) {
         return Err(invalid(e));
     }
-    // what only works in the first network yet
+    // gateways only work in the first network yet
     let elsewhere = |addr: IpAddr| {
         let mut further = networks.iter().skip(1);
         further.any(|n| {
@@ -219,13 +219,6 @@ fn load_networks(config: &Config) -> io::Result<Vec<NetworkSettings>> {
             "[[routes]]: the gateway {} is in one of the [[networks]], but only nodes of the \
              first network can be gateways yet",
             via.to_canonical()
-        )));
-    }
-    let mut servers = config.dns.forward.iter().flat_map(|f| &f.servers);
-    if let Some(server) = servers.find(|s| elsewhere(**s)) {
-        return Err(invalid(format!(
-            "[[dns.forward]]: the server {server} is in one of the [[networks]], but only those \
-             of the first network can be asked yet"
         )));
     }
     Ok(networks)

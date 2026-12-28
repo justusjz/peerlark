@@ -1,7 +1,8 @@
 //! The resolver's queries to zones' servers in the overlay: a small IP
 //! stack (smoltcp) of its own on our overlay addresses, whose packets go
 //! into the send path like an application's, and whose replies the receive
-//! path takes out for it (see `dataplane::resolver`).
+//! path takes out for it (see `dataplane::resolver`). With several networks,
+//! there's a stack for each.
 //!
 //! The ports it uses are reserved with real sockets bound to our addresses
 //! (never listening, never read), so that the system gives them to no
@@ -21,12 +22,15 @@ use smoltcp::{
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 use super::{stack::Packets, tcp};
-use crate::dataplane::resolver::Ports;
+use crate::{dataplane::resolver::Ports, util::prefix::Prefix};
 
-/// TCP ports reserved per address: queries over TCP at once at most. A
+/// TCP ports reserved per address in the first network: queries over TCP at once at most. A
 /// port is free again once its connection is gone, 10 s after we closed it
 /// (TIME-WAIT).
-pub const TCP_PORTS: usize = 64;
+const TCP_PORTS: usize = 64;
+/// The same in each further network: fewer, since each takes a file
+/// descriptor, whether the network has zones or not.
+const TCP_PORTS_FURTHER: usize = 16;
 /// Datagrams the UDP buffers hold at most, and their bytes.
 const UDP_PACKETS: usize = 64;
 const UDP_BYTES: usize = 64 * 1024;
@@ -37,9 +41,9 @@ const TCP_TX: usize = 2 * 1024;
 /// Packets waiting for the stack at most.
 const MAX_INPUT: usize = 256;
 
-/// Ports reserved on one of our addresses: one for UDP, `TCP_PORTS` for
+/// Ports reserved on one of our addresses: one for UDP, the others for
 /// TCP; reserved as long as this lives.
-pub struct Reserved {
+struct Reserved {
     address: IpAddr,
     udp: u16,
     tcp: Vec<u16>,
@@ -47,9 +51,9 @@ pub struct Reserved {
 }
 
 impl Reserved {
-    /// Reserve ports on `address` (ours, on the TUN device), bound by the
-    /// system's choice.
-    pub fn new(address: IpAddr) -> io::Result<Reserved> {
+    /// Reserve ports on `address` (ours, on the TUN device), `tcp_ports` of
+    /// them for TCP, bound by the system's choice.
+    fn new(address: IpAddr, tcp_ports: usize) -> io::Result<Reserved> {
         let bind = |kind, protocol| -> io::Result<(Socket, u16)> {
             let socket = Socket::new(
                 Domain::for_address(SocketAddr::new(address, 0)),
@@ -62,8 +66,8 @@ impl Reserved {
         };
         let (udp_socket, udp) = bind(Type::DGRAM, Protocol::UDP)?;
         let mut sockets = vec![udp_socket];
-        let mut tcp = Vec::with_capacity(TCP_PORTS);
-        for _ in 0..TCP_PORTS {
+        let mut tcp = Vec::with_capacity(tcp_ports);
+        for _ in 0..tcp_ports {
             let (socket, port) = bind(Type::STREAM, Protocol::TCP)?;
             sockets.push(socket);
             tcp.push(port);
@@ -75,22 +79,153 @@ impl Reserved {
             _sockets: sockets,
         })
     }
+}
 
-    /// The address the ports are on.
-    pub fn address(&self) -> IpAddr {
-        self.address
+/// One of our networks, with the ports to ask zones' servers in it from.
+pub struct Source {
+    /// Ours in the network.
+    addresses: Vec<Prefix>,
+    /// On the first of them of each family.
+    reserved: Vec<Reserved>,
+}
+
+impl Source {
+    /// Reserve the ports in each network: `networks` are our addresses in
+    /// them, the first network's first.
+    pub fn reserve(networks: &[Vec<Prefix>]) -> io::Result<Vec<Source>> {
+        let networks = networks.iter().enumerate();
+        networks
+            .map(|(i, addresses)| {
+                let tcp_ports = match i {
+                    0 => TCP_PORTS,
+                    _ => TCP_PORTS_FURTHER,
+                };
+                let reserved = sources(addresses).into_iter().map(|address| {
+                    Reserved::new(address, tcp_ports).map_err(|e| {
+                        io::Error::new(
+                            e.kind(),
+                            format!("can't reserve ports on {address} for the DNS resolver: {e}"),
+                        )
+                    })
+                });
+                Ok(Source {
+                    reserved: reserved.collect::<io::Result<_>>()?,
+                    addresses: addresses.clone(),
+                })
+            })
+            .collect()
     }
 
-    /// The ports of `reserved`, for the receive path.
-    pub fn ports(reserved: &[Reserved]) -> Ports {
-        let mut ports = Ports::new();
-        for r in reserved {
-            ports.insert(r.address.is_ipv6(), false, r.udp);
+    /// The ports of all `sources`, for the receive path.
+    pub fn ports(sources: &[Source]) -> Ports {
+        let mut ports = Ports::default();
+        for r in sources.iter().flat_map(|s| &s.reserved) {
+            ports.insert(r.address, false, r.udp);
             for &port in &r.tcp {
-                ports.insert(r.address.is_ipv6(), true, port);
+                ports.insert(r.address, true, port);
             }
         }
         ports
+    }
+}
+
+/// Our addresses that queries to zones' servers in a network come from: the
+/// first of each family of `addresses`, ours there.
+fn sources(addresses: &[Prefix]) -> Vec<IpAddr> {
+    let mut sources: Vec<IpAddr> = Vec::new();
+    for address in addresses.iter().map(|a| a.addr()) {
+        if !sources.iter().any(|s| s.is_ipv6() == address.is_ipv6()) {
+            sources.push(address);
+        }
+    }
+    sources
+}
+
+/// A stack per network, so that each server gets its queries from our
+/// address in its own network: others' are dropped on the way.
+pub struct Clients {
+    clients: Vec<(Vec<Prefix>, Client)>,
+    /// The ports they use, reserved as long as this lives.
+    _sources: Vec<Source>,
+}
+
+impl Clients {
+    /// For `sources` (at least one), and a device with `mtu`.
+    pub fn new(sources: Vec<Source>, mtu: u16, seed: u64) -> Clients {
+        let clients = sources.iter().zip(0..).map(|(source, i)| {
+            let client = Client::new(&source.reserved, mtu, seed.wrapping_add(i));
+            (source.addresses.clone(), client)
+        });
+        Clients {
+            clients: clients.collect(),
+            _sources: sources,
+        }
+    }
+
+    /// The one that asks `server`: its network's, or the first network's,
+    /// whose gateways lead to everything else.
+    fn of(&mut self, server: IpAddr) -> Option<&mut Client> {
+        let mut networks = self.clients.iter();
+        let i = networks.position(|(addresses, _)| addresses.iter().any(|a| a.contains(server)));
+        let i = i.unwrap_or(0);
+        self.clients.get_mut(i).map(|(_, client)| client)
+    }
+
+    /// Take a packet from the receive path; `false` if it's dropped: too
+    /// many wait.
+    pub fn input(&mut self, packet: Vec<u8>) -> bool {
+        let Some(dst) = destination(&packet) else {
+            return false;
+        };
+        let mut clients = self.clients.iter_mut().map(|(_, client)| client);
+        clients
+            .find(|c| c.udp.iter().any(|(ours, _)| *ours == dst))
+            .is_some_and(|c| c.input(packet))
+    }
+
+    /// See `Client::send_udp`.
+    pub fn send_udp(&mut self, server: SocketAddr, msg: &[u8]) -> bool {
+        let client = self.of(server.ip());
+        client.is_some_and(|c| c.send_udp(server, msg))
+    }
+
+    /// See `Client::send_tcp`.
+    pub fn send_tcp(&mut self, job: tcp::Job, now: std::time::Instant) -> bool {
+        let client = self.of(job.server.ip());
+        client.is_some_and(|c| c.send_tcp(job, now))
+    }
+
+    /// See `Client::poll`.
+    pub fn poll(&mut self, now: Instant) -> Vec<Event> {
+        let clients = self.clients.iter_mut();
+        clients.flat_map(|(_, c)| c.poll(now)).collect()
+    }
+
+    /// See `Client::output`.
+    pub fn output(&mut self) -> Vec<Vec<u8>> {
+        let clients = self.clients.iter_mut();
+        clients.flat_map(|(_, c)| c.output()).collect()
+    }
+
+    /// See `Client::poll_delay`.
+    pub fn poll_delay(&mut self, now: Instant) -> Option<Duration> {
+        let clients = self.clients.iter_mut();
+        clients.filter_map(|(_, c)| c.poll_delay(now)).min()
+    }
+}
+
+/// An IP packet's destination.
+fn destination(packet: &[u8]) -> Option<IpAddr> {
+    match packet.first()? >> 4 {
+        4 => {
+            let dst: [u8; 4] = packet.get(16..20)?.try_into().ok()?;
+            Some(dst.into())
+        }
+        6 => {
+            let dst: [u8; 16] = packet.get(24..40)?.try_into().ok()?;
+            Some(dst.into())
+        }
+        _ => None,
     }
 }
 
@@ -121,9 +256,9 @@ struct TcpQuery {
     done: bool,
 }
 
-/// The stack, with a UDP socket per address, and connections for queries
-/// over TCP.
-pub struct Client {
+/// A network's stack, with a UDP socket per address, and connections for
+/// queries over TCP.
+struct Client {
     iface: Interface,
     sockets: SocketSet<'static>,
     device: Packets,
@@ -136,7 +271,7 @@ pub struct Client {
 impl Client {
     /// A stack on the addresses of `reserved` (at most one per family),
     /// with their ports, for a device with `mtu`.
-    pub fn new(reserved: &[Reserved], mtu: u16, seed: u64) -> Client {
+    fn new(reserved: &[Reserved], mtu: u16, seed: u64) -> Client {
         let mut device = Packets::new(mtu, true);
         let mut config = Config::new(HardwareAddress::Ip);
         config.random_seed = seed;
@@ -187,7 +322,7 @@ impl Client {
     }
 
     /// Take a packet from the receive path; `false` if too many wait.
-    pub fn input(&mut self, packet: Vec<u8>) -> bool {
+    fn input(&mut self, packet: Vec<u8>) -> bool {
         if self.device.input.len() >= MAX_INPUT {
             return false;
         }
@@ -197,7 +332,7 @@ impl Client {
 
     /// Send `msg` to `server` over UDP; `false` if it can't go (no address
     /// of the family, or the buffer is full).
-    pub fn send_udp(&mut self, server: SocketAddr, msg: &[u8]) -> bool {
+    fn send_udp(&mut self, server: SocketAddr, msg: &[u8]) -> bool {
         let Some(&(_, handle)) = self
             .udp
             .iter()
@@ -211,7 +346,7 @@ impl Client {
 
     /// Send `job` over TCP, on a connection of its own; `false` if it can't
     /// go (no address of the family, or no free port).
-    pub fn send_tcp(&mut self, job: tcp::Job, now: std::time::Instant) -> bool {
+    fn send_tcp(&mut self, job: tcp::Job, now: std::time::Instant) -> bool {
         let Ok(len) = u16::try_from(job.msg.len()) else {
             return false;
         };
@@ -259,7 +394,7 @@ impl Client {
 
     /// Process the packets that came in, and send what's ready to go out
     /// (see `output`); returns what came back.
-    pub fn poll(&mut self, now: Instant) -> Vec<Event> {
+    fn poll(&mut self, now: Instant) -> Vec<Event> {
         self.iface.poll(now, &mut self.device, &mut self.sockets);
         let mut events = Vec::new();
         for &(_, handle) in &self.udp {
@@ -338,13 +473,13 @@ impl Client {
     }
 
     /// The packets that are ready to go out (into the send path).
-    pub fn output(&mut self) -> Vec<Vec<u8>> {
+    fn output(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.device.output)
     }
 
     /// How soon `poll` needs to run again (`None`: only once a packet
     /// comes in).
-    pub fn poll_delay(&mut self, now: Instant) -> Option<Duration> {
+    fn poll_delay(&mut self, now: Instant) -> Option<Duration> {
         let stack = self.iface.poll_delay(now, &self.sockets);
         let until = self
             .queries
@@ -423,7 +558,7 @@ mod tests {
 
     #[test]
     fn reserves_ports() {
-        let reserved = Reserved::new("127.0.0.1".parse().unwrap()).unwrap();
+        let reserved = Reserved::new("127.0.0.1".parse().unwrap(), TCP_PORTS).unwrap();
         assert_eq!(reserved.tcp.len(), TCP_PORTS);
         let mut tcp = reserved.tcp.clone();
         tcp.sort();
@@ -434,8 +569,89 @@ mod tests {
         let port = reserved.udp;
         assert!(std::net::UdpSocket::bind(("127.0.0.1", port)).is_err());
         assert!(std::net::TcpListener::bind(("127.0.0.1", tcp[0])).is_err());
-        let ports = Reserved::ports(&[reserved]);
-        drop(ports);
+    }
+
+    #[test]
+    fn a_source_per_family() {
+        let ours = ["fd42::2/64", "10.42.0.2/24", "fd43::2/64"].map(|a| a.parse().unwrap());
+        let expected: [IpAddr; 2] = ["fd42::2", "10.42.0.2"].map(|a| a.parse().unwrap());
+        assert_eq!(sources(&ours), expected);
+    }
+
+    /// Each server is asked from our address in its network, one that's in
+    /// none (behind a gateway) from the first network's; and the replies
+    /// find the way back.
+    #[test]
+    fn asks_from_the_servers_network() {
+        let source = |address: &str, udp| {
+            let address: Prefix = address.parse().unwrap();
+            Source {
+                addresses: vec![address],
+                reserved: vec![Reserved {
+                    address: address.addr(),
+                    udp,
+                    tcp: vec![41000],
+                    _sockets: Vec::new(),
+                }],
+            }
+        };
+        let sources = vec![source("fd0a::2/64", 40000), source("fd0b::2/64", 40001)];
+        let mut c = Clients::new(sources, 1280, 1);
+        let now = Instant::now();
+        for (server, us, port) in [
+            ("fd0a::53", "fd0a::2", 40000),
+            ("fd0b::53", "fd0b::2", 40001),
+            ("fd77::53", "fd0a::2", 40000),
+        ] {
+            let ip: IpAddr = server.parse().unwrap();
+            let server = SocketAddr::new(ip, 53);
+            let mut s = Stack::new(&[ip], 1280, 2);
+            assert!(c.send_udp(server, b"query"));
+            assert!(c.poll(now).is_empty());
+            for p in c.output() {
+                assert_eq!(
+                    IpAddr::from(<[u8; 16]>::try_from(&p[8..24]).unwrap()),
+                    us.parse::<IpAddr>().unwrap()
+                );
+                s.input(p);
+            }
+            let queries = s.poll(now);
+            let [Incoming { from, .. }] = &queries[..] else {
+                panic!("{}", queries.len())
+            };
+            assert!(matches!(from, From::Udp(meta) if meta.endpoint.port == port));
+            s.reply(b"answer", *from);
+            s.poll(now);
+            for p in s.output() {
+                assert!(c.input(p));
+            }
+            let expected = Event::Udp {
+                from: server,
+                msg: b"answer".to_vec(),
+            };
+            assert_eq!(c.poll(now), vec![expected]);
+            // over TCP, too
+            let until = std::time::Instant::now() + tcp::TRY;
+            let job = tcp::Job {
+                key: 1,
+                id: 1,
+                server,
+                msg: b"query".to_vec(),
+                until,
+            };
+            if ip != "fd77::53".parse::<IpAddr>().unwrap() {
+                assert!(c.send_tcp(job, std::time::Instant::now()));
+                c.poll(now);
+                let syn = c.output().remove(0);
+                assert_eq!(
+                    IpAddr::from(<[u8; 16]>::try_from(&syn[8..24]).unwrap()),
+                    us.parse::<IpAddr>().unwrap()
+                );
+            }
+        }
+        // for nobody
+        assert!(!c.input(vec![0x60; 48]));
+        assert!(!c.input(vec![]));
     }
 
     #[test]

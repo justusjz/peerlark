@@ -697,6 +697,14 @@ impl Offer<'_> {
         match (self, accept, self.state()) {
             (Offer::Route(p, r), true, RouteState::LeftOut) => left_out(p, &r.reason),
             (Offer::Carried(c, d), true, RouteState::LeftOut) => left_out(c, &d.reason),
+            (Offer::Zone(zone, z), true, _) if z.taken_by.is_some() => {
+                let servers = for_terminal(&z.servers.join(", ")).into_owned();
+                let other = for_terminal(z.taken_by.as_deref().unwrap_or("?")).into_owned();
+                format!(
+                    "accepted {zone}: this network's DNS servers ({servers}) answer for its names \
+                     now, not those of the network {other} (peerlark reject {zone} gives it back)"
+                )
+            }
             (Offer::Zone(zone, z), true, RouteState::LeftOut) => left_out(zone, &z.reason),
             (Offer::Zone(zone, z), true, _) => {
                 let servers = for_terminal(&z.servers.join(", ")).into_owned();
@@ -795,6 +803,10 @@ pub fn decide(
         match offer {
             Offer::Route(prefix, _) => decisions.decide_route(*prefix, accept),
             Offer::Carried(c, _) => decisions.decide_carried(c.clone(), accept),
+            // the user was told that another network has it
+            Offer::Zone(zone, z) if accept && z.taken_by.is_some() => {
+                decisions.prefer_zone(zone.clone());
+            }
             Offer::Zone(zone, _) => decisions.decide_zone(zone.clone(), accept),
         }
     }
@@ -1003,6 +1015,7 @@ mod tests {
             },
             public,
             reason: None,
+            taken_by: None,
         });
         let offers: Vec<Offer> = routes
             .iter()

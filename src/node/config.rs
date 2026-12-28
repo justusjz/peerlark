@@ -835,7 +835,7 @@ fn suites<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Suite>, D::Error> {
 
 /// What a `[[networks]]` entry can have: everything else is the whole
 /// node's, and in the configuration once.
-const NETWORK_SETTINGS: [&str; 23] = [
+const NETWORK_SETTINGS: [&str; 24] = [
     "name",
     "certificate",
     "key",
@@ -859,6 +859,8 @@ const NETWORK_SETTINGS: [&str; 23] = [
     "allow_icmp",
     "inbound_action",
     "outbound_action",
+    // only the zones (see `complete_networks`)
+    "dns",
 ];
 
 /// Networks a node can be in at most.
@@ -928,10 +930,25 @@ impl Config {
             network.suite = self.suite;
             network.accepted_suites = self.accepted_suites.clone();
             network.aeads = self.aeads.clone();
+            if network.dns.resolver || network.dns.serve.is_some() {
+                return Err(format!(
+                    "network {name}: only [[networks.dns.forward]] can be in [[networks]]: \
+                     resolver and [dns.serve] are for the top of the configuration"
+                ));
+            }
+            network.dns.resolver = self.dns.resolver;
             network
                 .validate()
                 .and_then(|()| network.validate_network())
                 .map_err(|e| format!("network {name}: {e}"))?;
+        }
+        use crate::node::resolver::zones::{MAX_FORWARDS, MAX_ZONES};
+        let (forwards, zones) = self.count_zones();
+        if forwards > MAX_FORWARDS || zones > MAX_ZONES {
+            return Err(format!(
+                "more than {MAX_FORWARDS} [[dns.forward]] entries or {MAX_ZONES} zones in all \
+                 networks together"
+            ));
         }
         Ok(())
     }
@@ -939,6 +956,26 @@ impl Config {
     /// This network and the further ones, in the order they have everywhere.
     pub fn all_networks(&self) -> impl Iterator<Item = &Config> {
         std::iter::once(self).chain(&self.networks)
+    }
+
+    /// How many `[[dns.forward]]` there are in all networks, and their zones.
+    fn count_zones(&self) -> (usize, usize) {
+        let forwards = self.all_networks().flat_map(|n| &n.dns.forward);
+        forwards.fold((0, 0), |(f, z), forward| (f + 1, z + forward.zones.len()))
+    }
+
+    /// The zones the resolver answers for, of all networks, each once (see
+    /// `resolver::Zones` for which network's it is).
+    pub fn zones(&self) -> Vec<String> {
+        let mut zones: Vec<String> = Vec::new();
+        for forward in self.all_networks().flat_map(|n| &n.dns.forward) {
+            for zone in &forward.zones {
+                if !zones.contains(zone) {
+                    zones.push(zone.clone());
+                }
+            }
+        }
+        zones
     }
 
     /// Whether we relay in any of the networks.
@@ -1724,7 +1761,9 @@ impl Config {
     /// those with servers we can't use (one of our `addresses`, or in the
     /// overlay without an address of ours of its family), what doesn't fit
     /// into the limits anymore, and all of them if the resolver can't run
-    /// (an overlay network or route covers its addresses).
+    /// (an overlay network or route covers its addresses). And those that
+    /// another of our networks has, unless the user accepted them knowing
+    /// that (`Decisions::prefers_zone`): what's in use stays.
     fn add_bundle_zones(
         &mut self,
         forwards: &[crate::node::resolver::zones::Forward],
@@ -1748,16 +1787,15 @@ impl Config {
             .iter()
             .flat_map(|f| f.zones.clone())
             .collect();
-        let mut count = ours.len();
+        let (mut entries, mut count) = self.count_zones();
         for forward in forwards {
-            let usable = resolver.clone().and_then(|()| {
-                resolver::overlay_servers(std::slice::from_ref(forward), addresses, &routes)
-                    .map(|_| ())
-            });
+            let usable = resolver
+                .clone()
+                .and_then(|()| resolver::check_servers(forward, addresses, &routes));
             let mut used = Vec::new();
             for zone in &forward.zones {
                 let mut take = || {
-                    if (used.is_empty() && self.dns.forward.len() >= zones::MAX_FORWARDS)
+                    if (used.is_empty() && entries >= zones::MAX_FORWARDS)
                         || count >= zones::MAX_ZONES
                     {
                         return Err("too many zones with the configuration's own".to_string());
@@ -1766,10 +1804,25 @@ impl Config {
                     used.push(zone.clone());
                     Ok(RouteState::Accepted)
                 };
+                let other = self.networks.iter().find(|n| {
+                    let mut forwards = n.dns.forward.iter();
+                    forwards.any(|f| f.zones.contains(zone))
+                });
+                let other = other.and_then(|n| n.name.clone());
+                let mut taken_by = None;
                 let state = match &usable {
                     Err(e) => Err(e.clone()),
                     Ok(()) if ours.contains(zone) => {
                         Err("the configuration has it itself".to_string())
+                    }
+                    Ok(()) if other.is_some() && !decisions.prefers_zone(zone) => {
+                        let reason =
+                            format!("the network {} has it", other.as_deref().unwrap_or("?"));
+                        taken_by = other;
+                        match decisions.zone(zone) {
+                            Decision::Rejected => Ok(RouteState::Rejected),
+                            _ => Err(reason),
+                        }
                     }
                     Ok(()) => match decisions.zone(zone) {
                         Decision::Accepted => take(),
@@ -1788,9 +1841,11 @@ impl Config {
                     state,
                     public: !zones::is_private(zone),
                     reason,
+                    taken_by,
                 });
             }
             if !used.is_empty() {
+                entries += 1;
                 self.dns.forward.push(zones::Forward {
                     zones: used,
                     ..forward.clone()
@@ -2063,6 +2118,42 @@ local_cidrs = ["192.168.7.0/24"]
         assert!(e.starts_with("network work: nothing is trusted"), "{e}");
         let e = error("hosts = {", "report_interval = 9000000\nhosts = {");
         assert!(e.starts_with("network work: report_interval"), "{e}");
+    }
+
+    #[test]
+    fn networks_have_zones() {
+        let zones = |work: &str, top: &str| {
+            Config::parse(&format!(
+                "{TWO_NETWORKS}{work}\n[dns]\nresolver = true\n{top}"
+            ))
+        };
+        let entry = |names: &str| format!("zones = [{names}]\nservers = [\"fd0b::53\"]\n");
+        let work = format!(
+            "[[networks.dns.forward]]\n{}",
+            entry("\"internal\", \"corp\"")
+        );
+        // both can have the same one: which one's it is, the resolver says
+        let top = format!("[[dns.forward]]\n{}", entry("\"lan\", \"internal\""));
+        let config = zones(&work, &top).unwrap();
+        assert_eq!(config.zones(), ["lan", "internal", "corp"]);
+        assert_eq!(config.networks[0].dns.forward.len(), 1);
+        // but not twice in one, nor without the resolver
+        let twice = format!("{work}[[networks.dns.forward]]\n{}", entry("\"corp\""));
+        let e = zones(&twice, "").unwrap_err();
+        assert!(e.contains("network work: zone corp is listed twice"), "{e}");
+        let e = Config::parse(&format!("{TWO_NETWORKS}{work}")).unwrap_err();
+        assert!(e.contains("resolver = true"), "{e}");
+        // the limits are for all together
+        let many: Vec<String> = (0..40).map(|i| format!("\"z{i}.internal\"")).collect();
+        let many = entry(&many.join(", "));
+        let top = format!("[[dns.forward]]\n{many}");
+        let e = zones(&format!("[[networks.dns.forward]]\n{many}"), &top).unwrap_err();
+        assert!(e.contains("in all networks together"), "{e}");
+        // the rest of [dns] is the whole node's
+        for setting in ["resolver = true", "serve = { zone = \"internal\" }"] {
+            let e = zones(&format!("[networks.dns]\n{setting}\n"), "").unwrap_err();
+            assert!(e.contains("only [[networks.dns.forward]]"), "{e}");
+        }
     }
 
     #[test]
@@ -2874,6 +2965,34 @@ ca = ["ca.crt"]
         config.add_bundle_zones(&bundle, &all, &covering);
         assert!(config.dns.forward.is_empty() && !config.dns.resolver);
         assert_eq!(states(&config), [LeftOut; 4]);
+        // another network of ours has one: it keeps it, until the user
+        // accepts this one knowing that
+        let with_work = || {
+            let mut config = base("[dns]\nresolver = true\n");
+            let mut work = base("");
+            work.name = Some("work".into());
+            work.dns.forward = vec![forward(&["internal"], &["fd0b::53"])];
+            config.networks = vec![work];
+            config
+        };
+        let mut decisions = accepting(&["internal", "lab"]);
+        let mut config = with_work();
+        config.add_bundle_zones(&bundle, &decisions, &ours);
+        assert_eq!(states(&config), [LeftOut, Accepted, LeftOut, Undecided]);
+        let taken = &config.offered_zones[0];
+        assert_eq!(taken.reason.as_deref(), Some("the network work has it"));
+        assert_eq!(taken.taken_by.as_deref(), Some("work"));
+        assert_eq!(config.zones(), ["lab", "internal"]);
+        decisions.prefer_zone("internal".parse().unwrap());
+        let mut config = with_work();
+        config.add_bundle_zones(&bundle, &decisions, &ours);
+        assert_eq!(states(&config), [Accepted, Accepted, LeftOut, Undecided]);
+        assert_eq!(config.offered_zones[0].taken_by, None);
+        assert_eq!(config.zones(), ["internal", "lab"]);
+        decisions.decide_zone("internal".parse().unwrap(), false);
+        let mut config = with_work();
+        config.add_bundle_zones(&bundle, &decisions, &ours);
+        assert_eq!(states(&config), [Rejected, Accepted, LeftOut, Undecided]);
         // no more than fit, with the configuration's own
         let names: Vec<String> = (0..MAX_ZONES).map(|i| format!("z{i}.internal")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();

@@ -512,7 +512,7 @@ network (see "Full Tunnel").
 DNS zones work the same way: the network may have DNS servers of its own for names like those in
 `internal` (see "Split DNS" in [enrollment.md](enrollment.md)), and a device only sends them its
 queries once its user accepted the zone, with `peerlark accept internal`. How the system
-then looks them up is under "DNS Resolver". Only one network per machine can use zones.
+then looks them up is under "DNS Resolver". Of several networks' services on a machine, only one can use zones.
 
 #### Machines
 
@@ -624,15 +624,42 @@ The networks have nothing to do with each other:
 An entry has a `name` (required), `certificate`, `key`, `ca`, `trusted`, `blocked`, `lighthouses`,
 `am_lighthouse`, `report_interval`, `relays`, `am_relay`, `advertise`, `segments`, `psk`,
 `accepted_psks`, `require_psk`, `require_contact_key`, `hosts`, `inbound`, `outbound`, `allow_icmp`,
-`inbound_action` and `outbound_action`, with the same meaning and defaults as at the top. All other
-settings are the whole node's. Changes apply on reload, but adding or removing a network needs a
+`inbound_action`, `outbound_action` and `[[networks.dns.forward]]`, with the same meaning and defaults
+as at the top. All other settings are the whole node's. Changes apply on reload, but adding or removing a network needs a
 restart, like changing the node's addresses.
+
+Each network can have DNS zones, which its own servers answer for (see "Split DNS"). The resolver is
+the whole node's, so it's turned on at the top:
+
+```toml
+[dns]
+resolver = true
+
+[[dns.forward]]
+zones = ["internal"]
+servers = ["fd0a::1"]
+
+# in the entry of the network work
+[[networks.dns.forward]]
+zones = ["corp"]
+servers = ["fd0b::1"]
+```
+
+- Servers in the overlay are asked from the node's address in their network. A zone with a server in
+  another of the node's networks is left out: a network has no say in what goes to the others.
+- If several networks have the same zone, only one can answer for it: the first one of them in the
+  configuration. The zone of the others is left out; `peerlark status dns` lists it, with the reason,
+  and the log has a warning. To swap them, remove the zone from the one that has it, and reload.
+  (`a.internal` and `internal` are different zones: a name goes to the longest one.)
+- A zone from an enrollment never takes one from another network by itself: that one keeps it, and
+  `peerlark status` shows the enrollment's as left out. `peerlark accept <zone>` then takes it over,
+  and `peerlark reject <zone>` gives it back.
+- The limits on entries and zones are for all networks together.
 
 Some things only work in the first network for now:
 
 - `enrollment`: the further networks have certificates from files.
-- DNS: `[dns.serve]` answers for the first network's nodes, and the servers in `[[dns.forward]]` can't
-  be in another network.
+- `[dns.serve]`: a lighthouse in several networks only answers for the first one's nodes.
 - Gateways: the nodes in `via` of `[[routes]]` must be in the first network, and a default route isn't
   possible with several networks. On Linux, the routes tell the system to send from the node's address
   in the first network. Other systems choose the address themselves: if they pick another network's,
@@ -827,11 +854,12 @@ node can't ask DNS servers on the same machine (`127.0.0.1`): Windows doesn't le
 Where Peerlark can't set the system up, `peerlark status` lists the network's zones as left out, with the
 reason, and a configuration with `resolver = true` is refused.
 
-**Only one network per machine can have zones for now.** The resolver's addresses are the same
-in every Peerlark network, so when a machine runs several networks, only the one that starts first
-gets its zones. The other one logs an error that says so, and works without its zones. To choose,
-turn the zones of the others off, with `peerlark reject` or by removing their `[[dns.forward]]`, and
-then reload the one that should have them (`peerlark reload --network <name>`).
+**Several networks:** a node in several networks (see "Several Networks") has one resolver, which
+answers for the zones of all of them. That takes a single Peerlark: the resolver's addresses are the
+same everywhere, so when several run on a machine, each with a network of its own, only the one that
+starts first gets its zones. The others log an error that says so, and work without theirs. To
+choose, turn the zones of the others off, with `peerlark reject` or by removing their
+`[[dns.forward]]`, and then reload the one that should have them (`peerlark reload --network <name>`).
 
 An enrolled node has its resolver ready from the start, so that zones accepted later work at once.
 In a configuration without an enrollment, setting `resolver = true` needs a restart.
@@ -891,10 +919,10 @@ outside its zone with only the CNAME, so applications can't resolve that name (e
 Servers can be in the overlay, or anywhere else. A server goes through the overlay like an
 application's packets would: if it's in one of the overlay's networks or the profile's routes
 (a default route included), Peerlark asks it from its own overlay address of the server's family
-(the first one in the certificate), through the tunnels, with the firewall rules applying as
+(the first one in the certificate; with several networks, the one of the server's network), through the tunnels, with the firewall rules applying as
 for any other packet; a server there without an address of ours of its family is an error. For
-this, Peerlark reserves ports on that address (one for UDP, 64 for TCP, which limits queries over
-TCP to 64 at once, each port free again 10 seconds after its connection), so that no
+this, Peerlark reserves ports on that address (one for UDP, 64 for TCP, 16 in each of the
+`[[networks]]`, which limits queries over TCP to as many at once, each port free again 10 seconds after its connection), so that no
 application gets them, and takes the replies to them out of the tunnels. Replies split into
 IPv4 fragments aren't taken: their servers seem silent. Other servers are asked from Peerlark's
 own sockets, which use the underlying network, also with a full tunnel (see "Full Tunnel"; on
