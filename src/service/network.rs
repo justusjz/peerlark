@@ -278,10 +278,10 @@ lock_memory = false
 ";
 
 /// The configuration of a network joined with the app.
-fn config_text(name: &str, label: &str, port: u16) -> String {
-    let text = networks::config_text(name, label, port);
+fn config_text(name: &str, label: &str) -> String {
+    let text = networks::config_text(name, label);
     if cfg!(any(windows, target_os = "macos")) {
-        text.replacen("\nlisten = ", &format!("\n{UNLOCKED}listen = "), 1)
+        text.replacen("\nenrollment = ", &format!("\n{UNLOCKED}enrollment = "), 1)
     } else {
         text
     }
@@ -295,7 +295,7 @@ pub fn create(enrolled: &embedded::State, machine: bool) -> io::Result<String> {
     let existed = dir.exists();
     let decisions = machine.then(state::Decisions::machine);
     let stored = enrolled.store(&dir, decisions.as_ref()).and_then(|()| {
-        let text = config_text(&name, &label, networks::free_port());
+        let text = config_text(&name, &label);
         networks::create_config(&name, &text)
     });
     if let Err(e) = stored {
@@ -385,9 +385,8 @@ groups = ['admins']
     #[test]
     fn joined_networks_can_start() {
         // a name that looks like the setting
-        let text = config_text("home", "listen = ", 4242);
+        let text = config_text("home", "enrollment = ");
         let config = Config::parse(&text).unwrap();
-        assert_eq!(config.listen.port(), 4242);
         let unlocked = cfg!(any(windows, target_os = "macos"));
         assert_eq!(config.lock_memory, !unlocked);
         assert_eq!(text.contains(UNLOCKED), unlocked);

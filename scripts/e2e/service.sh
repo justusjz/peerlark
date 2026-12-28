@@ -145,7 +145,7 @@ expect alice "$NETWORKS" '[(x["prefix"], x["state"]) for x in n["e2e-ca"]["enrol
 echo "- a network that can't start says why"
 CONFIG=/var/lib/peerlark/e2e-ca/config.toml
 cp -p $CONFIG config.before
-sed -i "s/^listen = .*/listen = '203.0.113.1:4242'/" $CONFIG
+sed -i "s/^enrollment = .*/&\nlisten = '203.0.113.1:4242'/" $CONFIG
 expect alice '{"command": "connect", "network": "e2e-ca"}' 'r["ok"]' True
 failed() { ask bob "$NETWORKS" 'n["e2e-ca"]["state"], n["e2e-ca"].get("error")' | grep "'failed', '.*assign"; }
 wait_for "no error" failed

@@ -366,7 +366,7 @@ pub fn enroll(args: EnrollArgs) -> io::Result<()> {
                 };
                 let dir = networks::dir(&name);
                 state::store_enrollment(&dir, &key, &bundle, decisions.as_ref())?;
-                let text = networks::config_text(&name, &label, networks::free_port());
+                let text = networks::config_text(&name, &label);
                 let config = networks::create_config(&name, &text)?;
                 safe_println!(
                     "The network's configuration is {}.\nStart it with:\n\n  {}\n",

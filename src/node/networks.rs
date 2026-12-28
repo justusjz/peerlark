@@ -242,49 +242,9 @@ pub fn suggest(network: &str) -> String {
     }
 }
 
-/// The first port a network's configuration listens on.
-pub const FIRST_PORT: u16 = 4242;
-
-/// A port for a new network's configuration: 4242, or the next one that
-/// no other configuration (of a network, or e.g. `/etc/weft/config.toml`)
-/// listens on, so that networks can run side by side.
-pub fn free_port() -> u16 {
-    let mut files = Vec::new();
-    for base in all() {
-        let base = Path::new(base);
-        files.push(base.join(CONFIG_FILE));
-        if let Ok(entries) = std::fs::read_dir(base) {
-            files.extend(
-                entries
-                    .filter_map(Result::ok)
-                    .map(|e| e.path().join(CONFIG_FILE)),
-            );
-        }
-    }
-    let used: Vec<u16> = files.iter().filter_map(|path| listen_port(path)).collect();
-    free_port_of(&used)
-}
-
-fn free_port_of(used: &[u16]) -> u16 {
-    (FIRST_PORT..=u16::MAX)
-        .find(|port| !used.contains(port))
-        .unwrap_or(FIRST_PORT)
-}
-
-/// The port a configuration file listens on, if it can be read.
-fn listen_port(path: &Path) -> Option<u16> {
-    #[derive(serde::Deserialize)]
-    struct Listen {
-        listen: std::net::SocketAddr,
-    }
-    let text = zeroize::Zeroizing::new(std::fs::read_to_string(path).ok()?);
-    let listen: Listen = toml::from_str(&text).ok()?;
-    Some(listen.listen.port())
-}
-
 /// The configuration `weft enroll` writes for a network: the enrollment
-/// in its directory, its own port and local API, and examples.
-pub fn config_text(name: &str, network: &str, port: u16) -> String {
+/// in its directory, its own local API, and examples.
+pub fn config_text(name: &str, network: &str) -> String {
     let start = if cfg!(target_os = "linux") {
         format!("systemctl enable --now peerlark@{name}")
     } else {
@@ -304,9 +264,12 @@ pub fn config_text(name: &str, network: &str, port: u16) -> String {
          # and after changes here, `peerlark reload --network {name}`. All settings:\n\
          # https://github.com/justusjz/peerlark/blob/main/docs/configuration.md\n\
          \n\
-         listen = '[::]:{port}'\n\
          enrollment = '{dir}'\n\
          local_api = '{api}'\n\
+         \n\
+         # It uses any free UDP port. For a fixed one, e.g. for a port forwarding:\n\
+         #\n\
+         # listen = '[::]:4242'\n\
          \n\
          # The certificate, CAs, lighthouses and relays come from the enrollment\n\
          # server; firewall rules are this device's own. Replies and pings are\n\
@@ -428,9 +391,9 @@ mod tests {
 
     #[test]
     fn generated_configurations() {
-        let text = config_text("home", "Home \"lab\"\n", 4243);
+        let text = config_text("home", "Home \"lab\"\n");
         let config = crate::node::config::Config::parse(&text).unwrap();
-        assert_eq!(config.listen.port(), 4243);
+        assert_eq!(config.listen.port(), 0);
         assert_eq!(config.enrollment.as_deref(), Some(dir("home").as_path()));
         assert_eq!(config.local_api, local_api("home"));
         assert!(text.contains("peerlark@home") || text.contains("peerlark run --network home"));
@@ -443,8 +406,7 @@ mod tests {
         let uncommented = format!("{}{examples}", text);
         let config = crate::node::config::Config::parse(&uncommented).unwrap();
         assert_eq!(config.inbound.len(), 1);
-        assert_eq!(free_port_of(&[]), FIRST_PORT);
-        assert_eq!(free_port_of(&[4242, 4243, 4245]), 4244);
+        assert_eq!(config.listen.port(), 4242);
     }
 
     #[test]

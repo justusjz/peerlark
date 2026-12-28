@@ -41,7 +41,7 @@ TOML.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `listen` | (required) | UDP address and port to listen on, e.g. `"[::]:4242"` (IPv6 and IPv4) |
+| `listen` | any free port | UDP address and port to listen on, e.g. `"[::]:4242"` (IPv6 and IPv4). Lighthouses and relays must set it. So must a node whose port others have to know: for a port forwarding, a rule in a firewall, or its address in `[hosts]` elsewhere |
 | `certificate` | (required) | The node's certificate |
 | `key` | (required) | The node's private key |
 | `ca` | none | Trusted CAs |
@@ -389,7 +389,6 @@ With `--state <dir>`, `peerlark enroll` stores only the key and the bundle, in t
 configuration of one's own, which names it:
 
 ```toml
-listen = "[::]:4242"
 enrollment = "/var/lib/peerlark"
 ```
 
