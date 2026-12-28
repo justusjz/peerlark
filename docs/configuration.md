@@ -546,7 +546,8 @@ take `--network` too. Without it (or
 `--config`, `--local-api`), they talk to the one node running, and with several running, ask
 which.
 
-Only one of a machine's networks can have DNS zones for now, see "On Computers" under "DNS Resolver".
+Only one node per machine can have DNS zones, see "On Computers" under "DNS Resolver": for zones in
+several networks, one node is in all of them, see "Several Networks".
 
 Before Peerlark was renamed, these directories were `/var/lib/weft` and `/etc/weft`, and the unit
 `weft@home`. An existing installation needs no changes: networks in the old directories are found

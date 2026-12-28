@@ -570,7 +570,11 @@ mod tests {
         // nobody else gets them
         let port = reserved.udp;
         assert!(std::net::UdpSocket::bind(("127.0.0.1", port)).is_err());
-        assert!(std::net::TcpListener::bind(("127.0.0.1", tcp[0])).is_err());
+        // (without SO_REUSEADDR, which `TcpListener` sets: on the BSDs and
+        // macOS, that takes a port on one address from who has it on all)
+        let other = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], tcp[0]));
+        assert!(other.bind(&address.into()).is_err());
     }
 
     #[test]

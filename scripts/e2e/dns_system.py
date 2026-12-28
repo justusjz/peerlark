@@ -226,7 +226,7 @@ else:
 print("- a second network", flush=True)
 configure("second", ["other"])
 start("second")
-wait_for("no message about it", lambda: "Only one network per machine" in log("second"))
+wait_for("no message about it", lambda: "Only one per machine can have DNS zones" in log("second"))
 expect("home.internal", "10.42.0.2", "with a second network")
 stop("second")
 expect("home.internal", "10.42.0.2", "after a second network")

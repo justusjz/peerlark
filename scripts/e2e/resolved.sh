@@ -148,7 +148,7 @@ echo "- a second network"
 zones second '"other"'
 systemctl start peerlark@second
 wait_for "no message about the second network" \
-  sh -c 'journalctl -u peerlark@second | grep -q "Only one network per machine"'
+  sh -c 'journalctl -u peerlark@second | grep -q "Only one per machine can have DNS zones"'
 systemctl is-active -q peerlark@second || fail "the second network doesn't run"
 resolvectl flush-caches
 expect home.internal 10.42.0.2 "with a second network"

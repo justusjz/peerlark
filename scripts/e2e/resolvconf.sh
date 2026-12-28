@@ -149,7 +149,7 @@ expect printer.internal 192.0.2.12 "the other server, through Weft"
 echo "- a second network"
 zones second '"other"'
 start second; SECOND=$!
-until_true "no message about the second network" grep -q "Only one network per machine" second.log
+until_true "no message about the second network" grep -q "Only one per machine can have DNS zones" second.log
 expect home.internal 10.42.0.2 "with a second network"
 stop $SECOND
 ours || fail "the second network's end took the first's settings"
