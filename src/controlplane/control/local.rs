@@ -175,7 +175,7 @@ impl Control<'_, '_> {
         addrs
     }
 
-    fn on_link(&self, ip: IpAddr) -> bool {
+    pub(super) fn on_link(&self, ip: IpAddr) -> bool {
         self.local.networks.iter().any(|n| n.contains(ip))
     }
 

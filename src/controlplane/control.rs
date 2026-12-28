@@ -199,11 +199,13 @@ const REPORTS_UNTIL_EXPIRY: u32 = 3;
 mod gateways;
 pub mod hostnames;
 mod local;
+mod moved;
 mod segments;
 use gateways::Gateways;
 pub use local::LocalAddresses;
 pub use local::is_private;
 use local::{Failed, Path};
+use moved::Moved;
 use segments::SegmentState;
 
 /// Relay configuration.
@@ -721,6 +723,8 @@ struct Peer {
     retry_at: Option<Instant>,
     /// Path MTU discovery towards the peer.
     pmtu: PeerPmtu,
+    /// Looking for the peer after it or we changed networks.
+    moved: Option<Moved>,
     /// The fragment size (payload) for our next handshakes, after one
     /// went unanswered over IPv4 (see `shrink_handshake`).
     handshake_fragment: Option<usize>,
@@ -1574,6 +1578,11 @@ impl<'n, 'a> Control<'n, 'a> {
                 let probe = (probing.left > 0).then_some(probing.next_probe);
                 Some(probe.map_or(probing.next_round, |t| t.min(probing.next_round)))
             }))
+            .chain(
+                self.peers
+                    .values()
+                    .filter_map(|p| p.moved.as_ref().map(Moved::deadline)),
+            )
             .chain(self.peers.values().filter_map(|p| {
                 // only the current path is probed (the last one used)
                 p.pmtu.paths.last().and_then(|path| path.mtu.deadline())
@@ -3574,14 +3583,7 @@ impl<'n, 'a> Control<'n, 'a> {
     /// a round of Probes starting now.
     fn probe_addrs(&mut self, peer: Ipv6Addr, addrs: Vec<SocketAddr>, now: Instant) {
         let (probes, round) = (self.timers.probes, self.timers.probe_round);
-        let configured = self.host_addrs(peer);
-        let addrs: Vec<SocketAddr> = addrs
-            .into_iter()
-            .filter(|&a| {
-                configured.contains(&a)
-                    || (self.reachable(a) && !self.failed_paths.avoid(peer, a, now))
-            })
-            .collect();
+        let addrs = self.worth_probing(peer, addrs, now);
         let Some(probing) = self.peers.get_mut(&peer).and_then(|p| p.probing.as_mut()) else {
             return;
         };
@@ -3589,11 +3591,7 @@ impl<'n, 'a> Control<'n, 'a> {
         let mut changed = false;
         for addr in addrs {
             let better = probing.local_rounds.is_none() || is_private(addr.ip());
-            if better
-                && is_usable(&addr)
-                && !probing.addrs.contains(&addr)
-                && probing.addrs.len() < MAX_ADDRS
-            {
+            if better && !probing.addrs.contains(&addr) && probing.addrs.len() < MAX_ADDRS {
                 probing.addrs.push(addr);
                 changed = true;
             }
@@ -3606,6 +3604,25 @@ impl<'n, 'a> Control<'n, 'a> {
         probing.left = probes;
         probing.next_probe = now;
         self.send_probes(peer, now);
+    }
+
+    /// Those of `addrs` that `peer` may be reached at: not our own, for
+    /// example, or a local one that keeps failing.
+    fn worth_probing(
+        &self,
+        peer: Ipv6Addr,
+        addrs: Vec<SocketAddr>,
+        now: Instant,
+    ) -> Vec<SocketAddr> {
+        let configured = self.host_addrs(peer);
+        addrs
+            .into_iter()
+            .filter(|&a| {
+                is_usable(&a)
+                    && (configured.contains(&a)
+                        || (self.reachable(a) && !self.failed_paths.avoid(peer, a, now)))
+            })
+            .collect()
     }
 
     /// Start probing rounds that are due, and send the Probes that are due.
@@ -3682,15 +3699,8 @@ impl<'n, 'a> Control<'n, 'a> {
                 let known = p.addrs.clone();
                 let addrs: Vec<SocketAddr> =
                     self.host_addrs(peer).into_iter().chain(known).collect();
-                // a lighthouse itself is no node to ask lighthouses for
-                if self.uses_lighthouses() && !self.is_lighthouse(peer) {
-                    for lighthouse in self.lighthouse.lighthouses.clone() {
-                        let query = Message::Query {
-                            overlay: peer,
-                            connect: false,
-                        };
-                        self.send_message(lighthouse, &query, now);
-                    }
+                for lighthouse in self.lighthouse.lighthouses.clone() {
+                    self.ask_again(lighthouse, peer, now);
                 }
                 self.probe_addrs(peer, addrs, now);
             }
@@ -3710,13 +3720,24 @@ impl<'n, 'a> Control<'n, 'a> {
         probing.left -= 1;
         probing.next_probe = now + interval;
         let addrs = probing.addrs.clone();
+        self.send_probes_to(peer, &addrs, None, now);
+    }
+
+    /// Send a Probe through the tunnel to `peer`, but straight to each of
+    /// `addrs`.
+    fn send_probes_to(
+        &mut self,
+        peer: Ipv6Addr,
+        addrs: &[SocketAddr],
+        seq: Option<u32>,
+        now: Instant,
+    ) {
         let tick = self.tick(now);
-        let payload = Message::Probe { seq: None }.encode();
-        for addr in addrs {
+        let payload = Message::Probe { seq }.encode();
+        for &addr in addrs {
             let Some(mut output) = Output::new(self.shared.output_pool) else {
                 return;
             };
-            // through the tunnel, but straight to the address
             let sealed = self.shared.table.with_overlay(&peer, |t| {
                 seal_payload_to(
                     &self.shared.table,
@@ -3963,6 +3984,7 @@ impl<'n, 'a> Control<'n, 'a> {
 
     /// `peer` acknowledged the Probe `seq`.
     fn probe_acked(&mut self, peer: Ipv6Addr, seq: u32, now: Instant) {
+        self.found_again(peer, seq, now);
         let Some(p) = self.peers.get_mut(&peer) else {
             return;
         };
@@ -4163,6 +4185,7 @@ impl<'n, 'a> Control<'n, 'a> {
         }
         self.lighthouse_timeouts(now);
         self.relay_timeouts(now);
+        self.moved_timeouts(now);
         self.probe_timeouts(now);
         self.pmtu_timeouts(now);
         if now >= self.next_expiry {
@@ -4339,6 +4362,9 @@ impl<'n, 'a> Control<'n, 'a> {
                 // local one if it's direct already, and authenticated Probes
                 // open our NAT (or firewall) as well as PUNCH packets (see
                 // "Hole Punching")
+                if self.is_elsewhere(overlay, &addrs) {
+                    self.find_again(overlay, addrs.clone(), now);
+                }
                 match self.path_to(overlay) {
                     // a requester that asks to be connected to can't take
                     // UDP: its relays only (lighthouses up to 0.2.2 still
@@ -4425,6 +4451,7 @@ impl<'n, 'a> Control<'n, 'a> {
             let p = self.peers.get_mut(&peer).unwrap();
             p.pmtu.paths.clear();
             p.probing = None;
+            p.moved = None;
             for info in &p.tunnels {
                 let t = &info.tunnel;
                 if let Endpoint::Udp(udp) = t.endpoint()
@@ -4455,6 +4482,15 @@ impl<'n, 'a> Control<'n, 'a> {
         self.lighthouse_timeouts(now);
         for peer in self.peers.keys().copied().collect::<Vec<_>>() {
             self.start_probing(peer, now, now);
+            // the peer's NAT or firewall may drop the keepalive, or the
+            // address it went to may be out of reach here
+            self.find_again(peer, Vec::new(), now);
+            if self.path_to(peer) == Some(Path::Local) {
+                for lighthouse in self.lighthouse.lighthouses.clone() {
+                    self.ask_again(lighthouse, peer, now);
+                }
+            }
+            // asks the lighthouses, too
             self.look_for_local_path(peer, now);
         }
         self.gateways.network_changed();
@@ -4893,14 +4929,15 @@ impl<'n, 'a> Control<'n, 'a> {
             if self
                 .peers
                 .get(&overlay)
-                .is_some_and(|p| p.probing.is_some())
+                .is_some_and(|p| p.probing.is_some() || p.moved.is_some())
             {
                 let relays = self.usable_relays(overlay, relays);
                 let p = self.peers.get_mut(&overlay).unwrap();
                 if !relays.is_empty() {
                     p.relays = relays;
                 }
-                self.probe_addrs(overlay, addrs, now);
+                self.probe_addrs(overlay, addrs.clone(), now);
+                self.find_again_at(overlay, addrs, now);
             }
             return;
         };
