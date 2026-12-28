@@ -73,24 +73,24 @@
       <ComponentRef Id="Menu"/>
     </Feature>
 
-    <!-- As the user, and before Windows looks for files in use: it would ask
-         to close the app's window. The app that's installed does it itself,
-         as taskkill would open a window. -->
+    <!-- Only the app is started here, never a console program: that would
+         open a window, also as SYSTEM. The app runs those without (setup.rs).
+
+         As the user, and before Windows looks for files in use: it would ask
+         to close the app's window. The app that's installed does it itself. -->
     <CustomAction Id="FindApp" Property="INSTALLEDAPP" Value="[INSTALLDIR]peerlark-desktop.exe"/>
     <CustomAction Id="QuitApp" Property="INSTALLEDAPP" ExeCommand="--quit" Return="ignore"/>
-    <!-- As SYSTEM. First the app, its icon, and their predecessors, for
-         all users, if they still run; there, the console programs open no
-         window. -->
+    <!-- As SYSTEM. The other users' apps: when it's removed, also by an
+         upgrade. -->
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable"/>
-    <CustomAction Id="FindTaskkill" Property="TASKKILL" Value="[System64Folder]taskkill.exe"/>
-    <CustomAction Id="CloseApp" Property="TASKKILL" Execute="deferred" Impersonate="no" Return="ignore"
-                  ExeCommand="/F /IM peerlark-desktop.exe /IM weft-desktop.exe"/>
-    <CustomAction Id="UndoService" FileKey="PeerlarkExe" ExeCommand="service uninstall"
+    <CustomAction Id="CloseApps" FileKey="DesktopExe" ExeCommand="--setup close-apps"
+                  Execute="deferred" Impersonate="no" Return="ignore"/>
+    <CustomAction Id="UndoService" FileKey="DesktopExe" ExeCommand="--setup uninstall-service"
                   Execute="rollback" Impersonate="no" Return="ignore"/>
-    <CustomAction Id="InstallService" FileKey="PeerlarkExe" ExeCommand="service install"
+    <CustomAction Id="InstallService" FileKey="DesktopExe" ExeCommand="--setup install-service"
                   Execute="deferred" Impersonate="no" Return="check"/>
     <!-- for the test (scripts/e2e/msi.ps1): fail after everything else -->
-    <CustomAction Id="FailForTest" FileKey="PeerlarkExe" ExeCommand="fail-for-test"
+    <CustomAction Id="FailForTest" FileKey="DesktopExe" ExeCommand="--setup fail"
                   Execute="deferred" Impersonate="no" Return="check"/>
     <!-- as the user -->
     <CustomAction Id="OpenApp" FileKey="DesktopExe" ExeCommand="" Return="asyncNoWait"/>
@@ -98,14 +98,13 @@
     <!-- By number where wixl would put them elsewhere (it sorts what has only
          After as late as it can); package.sh checks the order. -->
     <InstallExecuteSequence>
-      <Custom Action="FindTaskkill" Sequence="1010"/>
       <Custom Action="FindApp" Sequence="1020"/>
       <Custom Action="QuitApp" Sequence="1030">(Installed OR WIX_UPGRADE_DETECTED) AND NOT UPGRADINGPRODUCTCODE</Custom>
       <!-- in the transaction: if the new version fails, the old one stays -->
       <!-- (Nothing that changes something may come between the two: error
-           2613. The old version closes its app itself.) -->
+           2613. The old version closes its apps itself.) -->
       <RemoveExistingProducts Sequence="1510"/>
-      <Custom Action="CloseApp" Sequence="1520"/>
+      <Custom Action="CloseApps" Sequence="1520">REMOVE</Custom>
       <Custom Action="UndoService" After="InstallFiles">NOT REMOVE</Custom>
       <Custom Action="InstallService" After="UndoService">NOT REMOVE</Custom>
       <Custom Action="FailForTest" After="InstallService">PEERLARKTESTFAIL</Custom>

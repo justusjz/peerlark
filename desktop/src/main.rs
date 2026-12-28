@@ -16,6 +16,8 @@ mod icon;
 mod instance;
 mod news;
 mod poll;
+#[cfg(windows)]
+mod setup;
 mod theme;
 mod tray;
 mod widgets;
@@ -50,6 +52,11 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    // the installer's
+    #[cfg(windows)]
+    if let Some(what) = std::env::args().skip_while(|a| a != "--setup").nth(1) {
+        return setup::run(&what);
+    }
     let (mut demo, mut only_tray, mut invite) = (false, false, None);
     for arg in std::env::args_os().skip(1) {
         let arg = arg.into_string().map_err(|_| USAGE)?;

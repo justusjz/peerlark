@@ -50,8 +50,8 @@ msibuild out.msi -q "INSERT INTO \`RemoveFile\` (\`FileKey\`, \`Component_\`, \`
 msibuild out.msi -q "INSERT INTO \`RemoveFile\` (\`FileKey\`, \`Component_\`, \`DirProperty\`, \`InstallMode\`) VALUES ('PeerlarkDir', 'Service', 'INSTALLDIR', 2)"
 # in this order, each once
 order=$(msiinfo export out.msi InstallExecuteSequence | tr -d '\r' | sort -t "$(printf '\t')" -k3n | cut -f1 \
-    | grep -xE 'CostFinalize|FindTaskkill|FindApp|QuitApp|CloseApp|InstallValidate|InstallInitialize|RemoveExistingProducts|StopServices|InstallFiles|UndoService|InstallService|FailForTest|InstallFinalize|OpenApp' | xargs)
-wanted="CostFinalize FindTaskkill FindApp QuitApp InstallValidate InstallInitialize RemoveExistingProducts CloseApp StopServices InstallFiles UndoService InstallService FailForTest InstallFinalize OpenApp"
+    | grep -xE 'CostFinalize|FindApp|QuitApp|CloseApps|InstallValidate|InstallInitialize|RemoveExistingProducts|StopServices|InstallFiles|UndoService|InstallService|FailForTest|InstallFinalize|OpenApp' | xargs)
+wanted="CostFinalize FindApp QuitApp InstallValidate InstallInitialize RemoveExistingProducts CloseApps StopServices InstallFiles UndoService InstallService FailForTest InstallFinalize OpenApp"
 if [ "$order" != "$wanted" ]; then
     echo "the actions' order is wrong: $order"
     exit 1
