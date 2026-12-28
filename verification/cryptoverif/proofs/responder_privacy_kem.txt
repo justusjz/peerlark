@@ -1,0 +1,32 @@
+proof {
+  crypto uf_cma(sign) s1;
+  crypto uf_cma(sign) s0;
+  crypto prf(kdf) ck1;
+  crypto prf(kdf) ck0;
+  simplify;
+  crypto int_ctxt(enc) *;
+  simplify;
+  (* the encapsulated secret the initiator decapsulates is the
+     responder's *)
+  replace at_nth 1 1 "kk: kss <- {_}1-proj-kpair({_}encap_r({_}kpkgen({_}ks_2)" "kk'[u_41]";
+  replace at_nth 1 1 "kk: kss <- {_}1-proj-kpair({_}encap_r({_}kpkgen({_}ks_1)" "kk'[u_39]";
+  remove_assign binder kk;
+  crypto ind_cpa(encap) *;
+  remove_assign binder kpk;
+  simplify;
+  crypto prf(hmacK) *;
+  simplify;
+  (* and so is its K *)
+  replace at_nth 1 1 "kI0: key <- {_}xor" "kR0[u_41]";
+  replace at_nth 1 1 "kI0: key <- {_}xor" "kR0[u_39]";
+  simplify;
+  crypto remove_xor(xor) *;
+  simplify;
+  crypto prf(hkdf) *;
+  simplify;
+  crypto int_ctxt(enc) *;
+  simplify;
+  crypto ind_cpa(enc) *;
+  simplify;
+  success
+}
