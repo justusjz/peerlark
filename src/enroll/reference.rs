@@ -21,7 +21,7 @@ use crossbeam_channel::{Sender, bounded, never, select, tick, unbounded};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::enroll::store::Transaction as _;
+use crate::enroll::{https, store::Transaction as _};
 use crate::{
     controlplane::sign::Fingerprint,
     enroll::{
@@ -371,10 +371,7 @@ pub fn run(mut config: RunOptions) -> io::Result<()> {
         generation: 0,
         // not needed without OIDC (or with a provider at http://), and the
         // image has none of its own: missing ones only fail discoveries
-        roots: match crate::enroll::https::system_roots() {
-            Ok(roots) => Ok(Arc::new(roots)),
-            Err(e) => Err(e.to_string()),
-        },
+        roots: https::system_roots().map_err(|e| e.to_string()),
         discovered,
         checks: None,
         results,
@@ -554,7 +551,7 @@ struct SignIn {
     /// Discoveries for older settings are ignored.
     generation: u64,
     /// The system's root certificates, or why there are none.
-    roots: Result<Arc<Vec<Vec<u8>>>, String>,
+    roots: Result<https::RootCerts, String>,
     discovered: Sender<(u64, Result<Provider, String>)>,
     /// The checker thread of the current provider (which ends once this
     /// is dropped).
@@ -566,10 +563,10 @@ struct SignIn {
 /// a provider at http:// can answer.
 fn discover(
     config: &OidcConfig,
-    roots: &Result<Arc<Vec<Vec<u8>>>, String>,
+    roots: &Result<https::RootCerts, String>,
 ) -> Result<Provider, String> {
-    let none = Vec::new();
-    let found = Provider::discover(config, roots.as_deref().unwrap_or(&none));
+    let none = https::no_roots();
+    let found = Provider::discover(config, roots.as_ref().unwrap_or(&none));
     found.map_err(|e| match roots {
         Err(why) => format!("{e} ({why})"),
         Ok(_) => e.to_string(),

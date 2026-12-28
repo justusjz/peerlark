@@ -1256,7 +1256,7 @@ mod tests {
             code: Some(code),
             machine: false,
         };
-        let mut client = Client::new(Https::new(&[], None));
+        let mut client = Client::new(Https::new(&crate::enroll::https::no_roots(), None));
         let enrollment = client
             .enroll(
                 &invite,

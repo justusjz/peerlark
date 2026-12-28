@@ -258,7 +258,7 @@ fn run_node(config_path: &Path) -> io::Result<()> {
     let agent = config.enrolled.as_ref().map(Agent::new).transpose()?;
     let roots = match agent {
         Some(_) => https::system_roots()?,
-        None => Vec::new(),
+        None => https::no_roots(),
     };
     let proxy = config.enrollment_proxy();
     let system = SystemInfo::read(&config)?;

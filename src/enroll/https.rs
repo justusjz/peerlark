@@ -1,7 +1,7 @@
 //! The enrollment client's HTTPS transport: `ureq` with rustls on
 //! aws-lc-rs, TLS 1.3 only, preferring the hybrid post-quantum key exchange
 //! X25519MLKEM768, and checking servers against the root certificates it's
-//! given (normally the system's, see `system_roots`).
+//! given, or having the system check them (see `system_roots`).
 
 use std::{
     fmt,
@@ -15,7 +15,7 @@ use ureq::{
     Agent,
     config::Config,
     http::Uri,
-    tls::{Certificate, RootCerts, TlsConfig, TlsProvider},
+    tls::{TlsConfig, TlsProvider},
     unversioned::{
         resolver::{ResolvedSocketAddrs, Resolver},
         transport::{
@@ -29,6 +29,9 @@ use crate::{
     enroll::{client::Transport, message::MAX_ANSWER},
     node::dns,
 };
+
+/// Which servers to trust: these root certificates, or what the system says.
+pub use ureq::tls::RootCerts;
 
 /// How long a request may take, all in all.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -81,13 +84,13 @@ impl Resolver for Lookup {
     }
 }
 
-/// An HTTPS client that trusts these root certificates (DER): TLS 1.3
+/// An HTTPS client that trusts these root certificates: TLS 1.3
 /// only, no redirects, HTTP errors as answers. With `lookup`, host names
 /// are looked up with it (in the sandbox), else with the system's
 /// resolver. Also the reference server's client for OIDC.
-pub fn agent(roots: &[Vec<u8>], lookup: Option<dns::Blocking>) -> Agent {
+pub fn agent(roots: &RootCerts, lookup: Option<dns::Blocking>) -> Agent {
     agent_with(
-        root_certs(roots),
+        roots.clone(),
         lookup.map(|l| Lookup(Some(l))),
         &Proxy::Environment,
     )
@@ -104,11 +107,17 @@ pub enum Proxy {
     Configured(Option<String>),
 }
 
+/// No server: for those that need none at https://.
+pub fn no_roots() -> RootCerts {
+    RootCerts::Specific(Arc::default())
+}
+
 /// These root certificates (DER).
+#[cfg(not(any(windows, target_os = "ios")))]
 fn root_certs(roots: &[Vec<u8>]) -> RootCerts {
     let roots = roots
         .iter()
-        .map(|der| Certificate::from_der(der).to_owned())
+        .map(|der| ureq::tls::Certificate::from_der(der).to_owned())
         .collect();
     RootCerts::Specific(Arc::new(roots))
 }
@@ -253,41 +262,30 @@ impl UreqTransport for Plain {
 impl Https {
     /// A transport that trusts what the system trusts, for the apps'
     /// enrollment (`enroll::embedded`).
-    #[cfg(not(target_os = "ios"))]
     pub fn system() -> io::Result<Https> {
         Ok(Https::new(&system_roots()?, None))
     }
 
-    /// iOS doesn't say which root certificates it trusts, but checks a
-    /// server's certificate itself (`SecTrust`), by its own roots and
-    /// those the user or their organization installed.
-    #[cfg(target_os = "ios")]
-    pub fn system() -> io::Result<Https> {
-        Ok(Https {
-            agent: agent_with(RootCerts::PlatformVerifier, None, &Proxy::Environment),
-        })
-    }
-
     /// A transport over `agent`'s client (see there).
-    pub fn new(roots: &[Vec<u8>], lookup: Option<dns::Blocking>) -> Https {
+    pub fn new(roots: &RootCerts, lookup: Option<dns::Blocking>) -> Https {
         Https {
             agent: agent(roots, lookup),
         }
     }
 
     /// Like `new` without `lookup`, through `proxy`.
-    pub fn with_proxy(roots: &[Vec<u8>], proxy: &Proxy) -> Https {
+    pub fn with_proxy(roots: &RootCerts, proxy: &Proxy) -> Https {
         Https {
-            agent: agent_with(root_certs(roots), None, proxy),
+            agent: agent_with(roots.clone(), None, proxy),
         }
     }
 
     /// For the node: through `proxy`, with names looked up by `lookup` only
     /// (without it, only addresses work), never by the system's resolver,
     /// which reads files, and may ask through the tunnel.
-    pub fn node(roots: &[Vec<u8>], lookup: Option<dns::Blocking>, proxy: &Proxy) -> Https {
+    pub fn node(roots: &RootCerts, lookup: Option<dns::Blocking>, proxy: &Proxy) -> Https {
         Https {
-            agent: agent_with(root_certs(roots), Some(Lookup(lookup)), proxy),
+            agent: agent_with(roots.clone(), Some(Lookup(lookup)), proxy),
         }
     }
 }
@@ -312,9 +310,19 @@ impl Transport for Https {
     }
 }
 
-/// The system's root certificates (DER).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn system_roots() -> io::Result<Vec<Vec<u8>>> {
+/// The system checks servers' certificates itself, by its own roots and those
+/// the user or their organization installed: iOS (`SecTrust`) doesn't say
+/// which it trusts, and Windows (`CertGetCertificateChain`) only has those
+/// that were needed before, and fetches others while it checks. In the node's
+/// sandbox, too (see `sys::windows::process`).
+#[cfg(any(windows, target_os = "ios"))]
+pub fn system_roots() -> io::Result<RootCerts> {
+    Ok(RootCerts::PlatformVerifier)
+}
+
+/// The system's root certificates.
+#[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
+pub fn system_roots() -> io::Result<RootCerts> {
     let result = rustls_native_certs::load_native_certs();
     for error in &result.errors {
         log::warn!(error = error.to_string().as_str(); "can't read a root certificate");
@@ -325,13 +333,14 @@ pub fn system_roots() -> io::Result<Vec<Vec<u8>>> {
             "no root certificates found on this system",
         ));
     }
-    Ok(result.certs.into_iter().map(|c| c.to_vec()).collect())
+    let roots: Vec<_> = result.certs.into_iter().map(|c| c.to_vec()).collect();
+    Ok(root_certs(&roots))
 }
 
-/// The system's root certificates (DER): Android keeps them as PEM files
+/// The system's root certificates: Android keeps them as PEM files
 /// in /system/etc/security/cacerts.
 #[cfg(target_os = "android")]
-pub fn system_roots() -> io::Result<Vec<Vec<u8>>> {
+pub fn system_roots() -> io::Result<RootCerts> {
     use rustls::pki_types::{CertificateDer, pem::PemObject};
     let mut roots = Vec::new();
     for entry in std::fs::read_dir("/system/etc/security/cacerts")? {
@@ -342,5 +351,5 @@ pub fn system_roots() -> io::Result<Vec<Vec<u8>>> {
                 .map(|c| c.to_vec()),
         );
     }
-    Ok(roots)
+    Ok(root_certs(&roots))
 }

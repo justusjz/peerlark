@@ -141,7 +141,7 @@ writes `lock_memory = false` into the configuration of networks joined with it, 
 BitLocker or device encryption on such a computer. The sandbox
 works as on Linux, with two processes: the node runs in a Less Privileged AppContainer, from
 which it can open practically nothing (no files, no registry beyond what Winsock needs to read,
-no other processes), and in a job object that ends it with the parent and lets it start no
+no other processes; it may ask Windows to check the enrollment server's certificate), and in a job object that ends it with the parent and lets it start no
 processes; Windows has no log mode for that, so `sandbox` is `true` or `false`. The AppContainer
 needs read and execute access to `peerlark.exe`, which it has in `Program Files`; elsewhere, grant it
 with `icacls peerlark.exe /grant *S-1-15-2-2:RX`. Peerlark needs Administrator rights there, for its TUN
@@ -419,7 +419,7 @@ only the sign-in), without TUN device or tunnels, and `peerlark status` says it'
 has a valid certificate, it starts as usual.
 
 The node talks to the server over HTTPS (TLS 1.3, preferring the post-quantum key exchange
-X25519MLKEM768), checked against the system's root certificates (`SSL_CERT_FILE` points to others).
+X25519MLKEM768), checked against the system's root certificates (`SSL_CERT_FILE` points to others, except on Windows, which checks certificates itself).
 With the sandbox, the node looks up the server's name itself, like the names in `[hosts]` (from the hosts file, then `dns_servers`). The parent checks every bundle against the
 stored one before storing it, so that a compromised node can't change the configuration.
 
