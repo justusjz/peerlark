@@ -861,7 +861,14 @@ jobs:
   #
   #   PACKAGES_SIGNING_KEY   an OpenPGP secret key without a passphrase, as
   #                          `gpg --armor --export-secret-subkeys` writes it
-  #                          (the primary key itself stays offline)
+  #                          (the primary key itself stays offline). Both
+  #                          are P-384, which apt and dnf take everywhere:
+  #
+  #   gpg --quick-generate-key "Peerlark packages" nistp384/ecdsa cert never
+  #   gpg --quick-add-key <fingerprint> nistp384/ecdsa sign never
+  #
+  # The packages themselves aren't signed: rpm in RHEL 8 and 9 refuses a
+  # package with a P-384 signature, even if it isn't to be checked.
   repository:
     needs: [binary, desktop-linux]
     runs-on: ubuntu-latest

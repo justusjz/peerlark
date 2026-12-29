@@ -2,7 +2,7 @@
 # The apt and dnf repositories, as a release makes them (package-metadata.sh
 # and package-index.sh): two versions of the packages, with a stand-in for the
 # binaries, their index from one place (as from GitHub Pages) and the packages
-# from another (as from the releases). In Debian, Ubuntu and Fedora: the newest
+# from another (as from the releases). In Debian, Ubuntu, Fedora and RHEL (AlmaLinux): the newest
 # version is installed, downgraded, and upgraded again; an index somebody
 # changed is refused. Needs podman, nfpm, dpkg-dev, createrepo-c, gpg, python3
 # and a network (for the images).
@@ -38,9 +38,9 @@ done
 export GNUPGHOME="$work/gnupg"
 mkdir -m 700 "$GNUPGHOME"
 # as for the releases: only the subkey's secret key, the primary's is offline
-gpg --batch --quiet --passphrase '' --quick-generate-key 'Test <test@example.invalid>' ed25519 cert never
+gpg --batch --quiet --passphrase '' --quick-generate-key 'Test <test@example.invalid>' nistp384/ecdsa cert never
 key=$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')
-gpg --batch --quiet --passphrase '' --quick-add-key "$key" ed25519 sign never
+gpg --batch --quiet --passphrase '' --quick-add-key "$key" nistp384/ecdsa sign never
 gpg --batch --armor --export-secret-subkeys "$key" > "$work/subkey.asc"
 gpgconf --kill all
 rm -rf "$GNUPGHOME"
@@ -113,3 +113,4 @@ check docker.io/library/ubuntu:22.04 apt.sh
 check docker.io/library/debian:12 apt.sh
 check docker.io/library/debian:13 apt.sh
 check docker.io/library/fedora:43 rpm.sh
+check docker.io/library/almalinux:9 rpm.sh
