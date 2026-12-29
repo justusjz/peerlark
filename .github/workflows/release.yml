@@ -11,6 +11,13 @@
 #      v1.3.0-rc1) and builds the files into it
 #   4. check the files and SHA512SUMS, write the notes, publish
 #
+# A release that turns out bad is made a pre-release (that, its title and its
+# notes can still change), rather than deleted, and a new version fixes it:
+# then the apt and dnf repositories go back to the index of the release before
+# it (see pages.yml), and the next one leaves it out; its files stay for who
+# has an older index. If another release came after it, that one's index has
+# it until the next.
+#
 # Until it's published, a failed job can be re-run (it replaces its files),
 # or the draft and the tag deleted and the tag pushed again. After that, a
 # fix is a new version.
@@ -44,6 +51,12 @@
 #   peerlark-1.2.3-*.spdx.json             each one's SBOM (SPDX): the
 #                                           crates in it, as cargo-auditable
 #                                           embedded them in the binaries
+#   peerlark-1.2.3-package-metadata.tar.gz  what the apt and dnf
+#                                           repositories need to know about
+#                                           this release's packages
+#   peerlark-1.2.3-repository.tar.gz       the repositories' signed indexes,
+#                                           of this release and all before
+#                                           (not for pre-releases)
 #   peerlark-1.2.3-image.txt               the Docker image, by digest
 #   peerlark-server-1.2.3-image.txt        the enrollment server's image (only
 #                                           an image: Linux, amd64 and arm64)
@@ -835,6 +848,90 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" --clobber assets/*
 
+  # The apt and dnf repositories' indexes, which GitHub Pages serves once the
+  # release is published (see pages.yml). They list this release's packages,
+  # and those of every published release that has its package metadata (0.3.5
+  # and newer): only that is downloaded of them, not the packages. Made anew
+  # from all of them each time, not from the last index, so that nothing in
+  # that stays forever. Pre-releases aren't in the indexes, and don't have
+  # any.
+  #
+  # The key lives in the "packages" environment, whose secrets only this job
+  # sees (and, with a deployment rule for v* tags, only tag runs):
+  #
+  #   PACKAGES_SIGNING_KEY   an OpenPGP secret key without a passphrase, as
+  #                          `gpg --armor --export-secret-subkeys` writes it
+  #                          (the primary key itself stays offline)
+  repository:
+    needs: [binary, desktop-linux]
+    runs-on: ubuntu-latest
+    environment: packages
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends createrepo-c dpkg-dev
+      # as in the checksums job: this run's tag and commit built them
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mkdir assets metadata
+          gh release download "$TAG" --dir packages --pattern '*.deb' --pattern '*.rpm'
+          for file in packages/*; do
+            gh attestation verify "$file" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$TAG" --source-digest "$GITHUB_SHA"
+          done
+          .github/scripts/package-metadata.sh "$TAG" packages "assets/peerlark-$version-package-metadata.tar.gz"
+      - if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tags=$(.github/scripts/releases-with.sh peerlark-@-package-metadata.tar.gz)
+          for tag in $tags; do
+            [ "$tag" != "$TAG" ] || continue
+            .github/scripts/fetch-release-file.sh "$tag" "peerlark-${tag#v}-package-metadata.tar.gz" metadata
+          done
+      # the key only exists for this step
+      - if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          TAG: ${{ github.ref_name }}
+          KEY: ${{ secrets.PACKAGES_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEY" ]; then
+            echo "the packages environment lacks the secret PACKAGES_SIGNING_KEY" >&2
+            exit 1
+          fi
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          trap 'gpgconf --kill all; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$KEY" | gpg --batch --quiet --import
+          unset KEY
+          version="${TAG#v}"
+          cp "assets/peerlark-$version-package-metadata.tar.gz" metadata/
+          .github/scripts/package-index.sh "assets/peerlark-$version-repository.tar.gz" metadata/*.tar.gz
+          gpg --list-keys --with-subkey-fingerprint >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/*
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" --clobber assets/*
+
   # The images' digests (peerlark-1.2.3-image.txt, peerlark-server-1.2.3-image.txt),
   # and SHA512SUMS, over all the draft's files, once they're all there. Any
   # job above could have changed the draft's files (they all write to it),
@@ -843,7 +940,7 @@ jobs:
   # provenance of its own, so that checking it and the sums checks them
   # all. Nothing is built here, and nothing of the repository runs.
   checksums:
-    needs: [image-index, binary, desktop-linux, macos, desktop-macos, windows, desktop-msi, freebsd, android]
+    needs: [image-index, binary, desktop-linux, repository, macos, desktop-macos, windows, desktop-msi, freebsd, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write

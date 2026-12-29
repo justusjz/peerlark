@@ -89,23 +89,46 @@ Each [release](https://github.com/justusjz/peerlark/releases) has a static Linux
 `peerlark-1.2.3-x86_64-linux-musl.tar.gz` (x86-64) and `peerlark-1.2.3-aarch64-linux-musl.tar.gz`
 (arm64), along with the macOS, Windows, FreeBSD and Android builds. Until 0.3.3, their names started
 with `weft`.
-The same binary also comes as a Debian/Ubuntu and a Fedora/RHEL package, with the systemd unit
-(`peerlark@.service`, see `dist/systemd`); they have no dependencies, so they work on any
-distribution with systemd:
+
+For Debian, Ubuntu, Fedora and RHEL there are package repositories, for x86-64 and arm64, with the
+releases from 0.3.5 on. The packages have the same binary and the systemd unit (`peerlark@.service`,
+see `dist/systemd`), and no dependencies, so they work on any distribution with systemd. On Debian and
+Ubuntu:
+
+```
+sudo mkdir -p /etc/apt/keyrings
+sudo curl -fsSLo /etc/apt/keyrings/peerlark.asc https://peerlark.dev/apt/peerlark.asc
+echo "deb [signed-by=/etc/apt/keyrings/peerlark.asc] mirror+https://peerlark.dev/apt/mirrors.txt stable main" |
+  sudo tee /etc/apt/sources.list.d/peerlark.list
+sudo apt update
+sudo apt install peerlark
+```
+
+On Fedora and RHEL:
+
+```
+sudo curl -fsSLo /etc/yum.repos.d/peerlark.repo https://peerlark.dev/rpm/peerlark.repo
+sudo dnf install peerlark
+```
+
+Updates come with the system's then. Older versions stay available: `sudo apt install
+peerlark=1.2.3-1`, or `sudo dnf downgrade peerlark-1.2.3`. The repositories' indexes are signed, and have
+the packages' hashes; the packages themselves come from the releases on GitHub, and can also be
+downloaded there and installed by hand:
 
 ```
 sudo apt install ./peerlark_1.2.3-1_amd64.deb      # arm64: peerlark_1.2.3-1_arm64.deb
 sudo dnf install ./peerlark-1.2.3-1.x86_64.rpm     # arm64: peerlark-1.2.3-1.aarch64.rpm
 ```
 
-The desktop app for Linux (beta, x86-64) is a package of its own, `peerlark-desktop`, installed
-together with this one, see [docs/desktop.md](docs/desktop.md). Both take the place of `weft-vpn` and
+The desktop app for Linux (beta, x86-64) is a package of its own, `peerlark-desktop`, in the same
+repositories, see [docs/desktop.md](docs/desktop.md). Both take the place of `weft-vpn` and
 `weft-vpn-desktop`, as they were called until 0.3.3; networks stay as they are. For Windows and macOS, the
 desktop app has installers (beta, not signed), which include `peerlark`.
 
-On Arch Linux, the AUR has it as `peerlark`, and the enrollment server as `peerlark-server`. There's no package repository for the others (yet):
-updates are installed the same way. Releases
-are immutable: once published, their files can't change. `SHA512SUMS` lists every file's
+On Arch Linux, the AUR has it as `peerlark`, and the enrollment server as `peerlark-server`.
+
+Releases are immutable: once published, their files can't change. `SHA512SUMS` lists every file's
 checksum, each file (`SHA512SUMS` too) has a signed build provenance, and each build an SBOM
 (`.spdx.json`) listing the crates in it. To check that the release workflow built what you
 downloaded, from this version's tag:

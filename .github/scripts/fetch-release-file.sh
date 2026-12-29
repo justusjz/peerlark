@@ -1,0 +1,27 @@
+#!/bin/bash
+# Download a file of a published release, and check it as the README says:
+# SHA512SUMS by its provenance (the release workflow made it, for this tag),
+# and the file by SHA512SUMS.
+#
+#   fetch-release-file.sh <tag> <file> <directory>
+#
+# Needs gh, with GH_TOKEN and GH_REPO.
+set -euo pipefail
+tag="$1"
+file="$2"
+dir="$3"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+gh release download "$tag" --dir "$work" --pattern SHA512SUMS --pattern "$file"
+gh attestation verify "$work/SHA512SUMS" --repo "$GH_REPO" \
+    --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+    --source-ref "refs/tags/$tag"
+# exactly this file's line: sha512sum -c takes a list without it for good
+awk -v file="$file" '$2 == file' "$work/SHA512SUMS" > "$work/sum"
+if [ "$(wc -l < "$work/sum")" != 1 ]; then
+    echo "$file isn't in the SHA512SUMS of $tag" >&2
+    exit 1
+fi
+(cd "$work" && sha512sum -c --strict sum)
+mkdir -p "$dir"
+mv "$work/$file" "$dir/"

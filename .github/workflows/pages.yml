@@ -1,0 +1,79 @@
+# https://peerlark.dev: the documentation (docs/, built with Jekyll) and the
+# apt and dnf repositories' indexes, in /apt and /rpm. The indexes come from
+# the release published last, which has them signed
+# (peerlark-1.2.3-repository.tar.gz, see release.yml): nothing is signed here,
+# and there's no key. The packages themselves stay on the releases, where the
+# indexes point.
+#
+# Pre-releases don't count, and a release that's made one after it was
+# published doesn't anymore: then this runs again, and the release before it
+# has the indexes.
+#
+# The repository's settings this relies on: Settings, Pages, "GitHub Actions"
+# as the source, and in the environment github-pages, main and the tags v*
+# allowed to deploy (a release's run is one of its tag).
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - .github/workflows/pages.yml
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+
+permissions: {}
+
+# one after the other, so that the newest is the one that stays
+concurrency:
+  group: pages
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # not the release's tag: the documentation is main's
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
+        with:
+          source: docs
+          destination: _site
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tags=$(.github/scripts/releases-with.sh peerlark-@-repository.tar.gz)
+          tag=${tags%%$'\n'*}
+          if [ -z "$tag" ]; then
+            echo "::notice::no release has the repositories' indexes yet"
+            exit 0
+          fi
+          file="peerlark-${tag#v}-repository.tar.gz"
+          .github/scripts/fetch-release-file.sh "$tag" "$file" "$RUNNER_TEMP"
+          # (Jekyll's container wrote _site as root)
+          sudo tar -xzf "$RUNNER_TEMP/$file" -C _site --no-same-owner apt rpm
+          echo "the indexes of $tag" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -105,8 +105,8 @@ In the web interface, "Invite" makes an invite for one device: its name, its gro
 rules, e.g. `admins`), and how long the invite is valid. Give the invite to whoever sets the device
 up; it's valid once.
 
-On a Linux, macOS, Windows or FreeBSD device, install Peerlark (see the
-[releases](https://github.com/justusjz/peerlark/releases)), and enroll, as root:
+On a Linux, macOS, Windows or FreeBSD device, install Peerlark (see
+"Installing" in the [README](https://github.com/justusjz/peerlark#installing)), and enroll, as root:
 
 ```
 peerlark enroll

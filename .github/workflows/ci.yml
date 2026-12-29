@@ -335,6 +335,21 @@ jobs:
           path: assets
       - run: .github/scripts/annotate-failure.sh sudo scripts/e2e/desktop-package.sh assets
 
+  # The apt and dnf repositories that releases have (see release.yml), in
+  # containers: install, downgrade and upgrade. With a stand-in for the
+  # binaries, so nothing is built.
+  package-repository:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends createrepo-c dpkg-dev
+      - run: .github/scripts/install-tools.sh nfpm
+      - run: .github/scripts/annotate-failure.sh scripts/e2e/package-repository.sh
+
   # with the weft binary test-macos-intel built and tested
   desktop-macos:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
