@@ -90,7 +90,7 @@ Each [release](https://github.com/justusjz/peerlark/releases) has a static Linux
 (arm64), along with the macOS, Windows, FreeBSD and Android builds. Until 0.3.3, their names started
 with `weft`.
 
-For Debian, Ubuntu, Fedora and RHEL there are package repositories, for x86-64 and arm64, with the
+For Debian, Ubuntu, Fedora, RHEL and openSUSE there are package repositories, for x86-64 and arm64, with the
 releases from 0.3.5 on. The packages have the same binary and the systemd unit (`peerlark@.service`,
 see `dist/systemd`), and no dependencies, so they work on any distribution with systemd. On Debian and
 Ubuntu:
@@ -111,8 +111,16 @@ sudo curl -fsSLo /etc/yum.repos.d/peerlark.repo https://peerlark.dev/rpm/peerlar
 sudo dnf install peerlark
 ```
 
+On openSUSE:
+
+```
+sudo zypper addrepo https://peerlark.dev/rpm/peerlark-zypper.repo
+sudo zypper install peerlark
+```
+
 Updates come with the system's then. Older versions stay available: `sudo apt install
-peerlark=1.2.3-1`, or `sudo dnf downgrade peerlark-1.2.3`. The repositories' indexes are signed, and have
+peerlark=1.2.3-1`, `sudo dnf downgrade peerlark-1.2.3`, or
+`sudo zypper install --oldpackage peerlark=1.2.3`. The repositories' indexes are signed, and have
 the packages' hashes; the packages themselves come from the releases on GitHub, and can also be
 downloaded there and installed by hand. The `.rpm` packages are signed too, with the two keys below;
 `rpm -i` on Fedora 45 and newer needs both (`sudo rpmkeys --import <URL>`):

@@ -3,10 +3,10 @@
 # package-metadata.sh, package-index.sh and sign-checksums.sh, with keys of
 # new-signing-keys.sh): two versions of the packages, with a stand-in for the
 # binaries, their index from one place (as from GitHub Pages) and the packages
-# from another (as from the releases). In Debian, Ubuntu, Fedora and RHEL
-# (AlmaLinux): the newest version is installed, downgraded, and upgraded
-# again; an index that somebody changed is refused, and an .rpm that isn't
-# signed. Needs docker, nfpm, python3 and a network (for the images).
+# from another (as from the releases). In Debian, Ubuntu, Fedora, RHEL
+# (AlmaLinux) and openSUSE: the newest version is installed, downgraded, and upgraded
+# again; an index that somebody changed is refused, and by dnf an .rpm that
+# isn't signed (zypper trusts the index's hash). Needs docker, nfpm, python3 and a network (for the images).
 #
 #   scripts/e2e/package-repository.sh
 set -euo pipefail
@@ -74,7 +74,7 @@ tar -xzf "$work/unsigned-repository.tar.gz" -C "$www/unsigned/pages"
 cp -r "$KEYS_DIR" "$www/unsigned/pages/keys"
 # the same, but changed after it was signed
 cp -r "$www/pages" "$www/changed"
-sed -i 's,/pages/,/changed/,' "$www/changed/apt/mirrors.txt" "$www/changed/rpm/peerlark.repo"
+sed -i 's,/pages/,/changed/,' "$www/changed/apt/mirrors.txt" "$www/changed/rpm"/*.repo
 sed -i 's/^Description: .*/Description: changed/' "$www/changed/apt/dists/stable/InRelease"
 sed -i 's/<revision>/<revision>1/' "$www/changed/rpm/repodata/repomd.xml"
 
@@ -130,6 +130,26 @@ rpm -i /www/releases/v0.0.2/peerlark-0.0.2-1.x86_64.rpm
 is 0.0.2 rpm
 EOF
 
+cat > "$work/zypper.sh" <<EOF
+set -eu
+fail() { echo "FAIL: \$1"; exit 1; }
+is() { [ "\$(rpm -q --qf '%{VERSION}' peerlark)" = "\$1" ] && [ "\$(peerlark)" = "\$1" ] || fail "\$2: not \$1"; }
+zypper() { command zypper --non-interactive --gpg-auto-import-keys \$ZYPPER "\$@"; }
+# (nothing from the distribution's own repositories, which a service adds)
+command zypper --non-interactive modifyservice --all --disable
+use() { mkdir "/\$1"; ZYPPER="--reposd-dir /\$1 --cache-dir /\$1/cache"; zypper addrepo "http://127.0.0.1:$port/\$1/rpm/peerlark-zypper.repo"; }
+use changed
+if zypper refresh && zypper install peerlark; then fail "a changed index is taken"; fi
+use pages
+zypper refresh
+zypper install peerlark
+is 0.0.2 install
+zypper install --oldpackage peerlark=0.0.1
+is 0.0.1 downgrade
+zypper update
+is 0.0.2 upgrade
+EOF
+
 check() { # image, script
   if docker run --rm --network host -e DEBIAN_FRONTEND=noninteractive -v "$www:/www:ro" -v "$work/$2:/test.sh:ro" \
     "$1" sh /test.sh >"$work/log" 2>&1; then
@@ -146,4 +166,7 @@ for image in ubuntu:22.04 debian:12 debian:13; do
 done
 for image in almalinux:8 almalinux:9 almalinux:10 fedora:43 fedora:45; do
   check "docker.io/library/$image" rpm.sh
+done
+for image in leap:15.6 leap:16.0 tumbleweed; do
+  check "docker.io/opensuse/$image" zypper.sh
 done

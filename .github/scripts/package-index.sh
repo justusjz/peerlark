@@ -8,7 +8,8 @@
 #                       packages from the releases
 #   apt/dists/stable    apt's index, signed (InRelease)
 #   rpm/repodata        dnf's index, signed (repomd.xml.asc)
-#   rpm/peerlark.repo   dnf's configuration
+#   rpm/peerlark.repo   dnf's configuration, and peerlark-zypper.repo
+#                       zypper's
 #
 #   signing-tools.sh .github/scripts/package-index.sh <output.tar.gz> <metadata.tar.gz>...
 #
@@ -92,6 +93,11 @@ gpgcheck=1
 gpgkey=$pages/keys/peerlark-rsa.asc
        $pages/keys/peerlark-pqc.asc
 EOF
+# zypper doesn't know the packages' own URLs (xml:base): it looks for them
+# where the index is, and then at the next baseurl. Their paths are right
+# there, too
+awk -v releases="$releases/" '{ print } /^baseurl=/ { print "        " releases }' \
+    "$site/rpm/peerlark.repo" > "$site/rpm/peerlark-zypper.repo"
 
 # nothing got lost on the way
 debs=$(grep -c '^Filename: ' "$work/Packages")
