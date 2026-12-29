@@ -97,7 +97,7 @@ Ubuntu:
 
 ```
 sudo mkdir -p /etc/apt/keyrings
-sudo curl -fsSLo /etc/apt/keyrings/peerlark.asc https://peerlark.dev/apt/peerlark.asc
+sudo curl -fsSLo /etc/apt/keyrings/peerlark.asc https://peerlark.dev/keys/peerlark-rsa.asc
 echo "deb [signed-by=/etc/apt/keyrings/peerlark.asc] mirror+https://peerlark.dev/apt/mirrors.txt stable main" |
   sudo tee /etc/apt/sources.list.d/peerlark.list
 sudo apt update
@@ -114,7 +114,8 @@ sudo dnf install peerlark
 Updates come with the system's then. Older versions stay available: `sudo apt install
 peerlark=1.2.3-1`, or `sudo dnf downgrade peerlark-1.2.3`. The repositories' indexes are signed, and have
 the packages' hashes; the packages themselves come from the releases on GitHub, and can also be
-downloaded there and installed by hand:
+downloaded there and installed by hand. The `.rpm` packages are signed too, with the two keys below;
+`rpm -i` on Fedora 45 and newer needs both (`sudo rpmkeys --import <URL>`):
 
 ```
 sudo apt install ./peerlark_1.2.3-1_amd64.deb      # arm64: peerlark_1.2.3-1_arm64.deb
@@ -130,8 +131,22 @@ On Arch Linux, the AUR has it as `peerlark`, and the enrollment server as `peerl
 
 Releases are immutable: once published, their files can't change. `SHA512SUMS` lists every file's
 checksum, each file (`SHA512SUMS` too) has a signed build provenance, and each build an SBOM
-(`.spdx.json`) listing the crates in it. To check that the release workflow built what you
-downloaded, from this version's tag:
+(`.spdx.json`) listing the crates in it.
+
+From 0.3.5 on, `SHA512SUMS` has two signatures. The better one is a post-quantum hybrid (ML-DSA-87 and
+Ed448, valid only if both are), which needs a recent
+[`sq`](https://sequoia-pgp.org) with post-quantum support; the other one is RSA-4096, for `gpg`. The keys
+are [peerlark-pqc.asc](https://peerlark.dev/keys/peerlark-pqc.asc) and
+[peerlark-rsa.asc](https://peerlark.dev/keys/peerlark-rsa.asc), also in `docs/keys`:
+
+```
+sq verify --signer-file peerlark-pqc.asc --signature-file SHA512SUMS.pqc.asc SHA512SUMS
+gpg --import peerlark-rsa.asc && gpg --verify SHA512SUMS.asc SHA512SUMS
+sha512sum -c --ignore-missing SHA512SUMS
+```
+
+The provenance says that the release workflow built what you downloaded, from this version's tag. Its
+own signature is only ECDSA with P-256, so check one of the signatures above too:
 
 ```
 gh attestation verify SHA512SUMS --repo justusjz/peerlark \

@@ -9,11 +9,11 @@
 #   apt/dists/stable    apt's index, signed (InRelease)
 #   rpm/repodata        dnf's index, signed (repomd.xml.asc)
 #   rpm/peerlark.repo   dnf's configuration
-#   */peerlark.asc      the public key
 #
-#   package-index.sh <output.tar.gz> <metadata.tar.gz>...
+#   signing-tools.sh .github/scripts/package-index.sh <output.tar.gz> <metadata.tar.gz>...
 #
-# Signs with the only secret key in GnuPG's keyring. Needs createrepo-c.
+# They're signed with RSA only (see signing-keys.sh): dnf can't check the
+# hybrid's signature of an index yet, nor can apt.
 # The indexes don't expire: a release's files can't change anymore, so
 # neither can its index, until there's a newer release. PAGES_URL and
 # RELEASES_URL are only set by the test (scripts/e2e/package-repository.sh).
@@ -25,12 +25,7 @@ releases="${RELEASES_URL:-https://github.com/justusjz/peerlark/releases/download
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-key=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "sec" { sec = 1 } sec && $1 == "fpr" { print $10; sec = 0 }')
-if [ "$(printf '%s\n' "$key" | grep -c .)" != 1 ]; then
-    echo "there must be one secret key to sign with, not: ${key:-none}" >&2
-    exit 1
-fi
-sign() { gpg --batch --yes --local-user "$key" --digest-algo SHA512 "$@"; }
+. "$(dirname "$0")/signing-keys.sh"
 
 site="$work/site"
 dist="$site/apt/dists/stable"
@@ -79,28 +74,24 @@ EOF
         echo " $(sha256sum "$file" | cut -d' ' -f1) $(stat -c %s "$file") $file"
     done
 } > "$work/Release"
-sign --clearsign --output "$dist/InRelease" "$work/Release"
+clearsign_rsa "$work/Release" "$dist/InRelease"
 # (a tab before the type)
 printf '%s\t%s\n' "$pages/apt/" type:index "$releases/" type:deb > "$site/apt/mirrors.txt"
 
 # rpm: with --all, every version, not only the newest
 mergerepo_c --all --no-database --compress-type gz "${repos[@]}" --outputdir "$site/rpm" >&2
-sign --armor --detach-sign --output "$site/rpm/repodata/repomd.xml.asc" "$site/rpm/repodata/repomd.xml"
-# gpgcheck is for signatures in the packages, which have none: the signed
-# index has their hashes, as apt's does
+sign_rsa "$site/rpm/repodata/repomd.xml" "$site/rpm/repodata/repomd.xml.asc"
+# the packages have both signatures, so dnf needs both keys
 cat > "$site/rpm/peerlark.repo" <<EOF
 [peerlark]
 name=Peerlark
 baseurl=$pages/rpm/
 enabled=1
 repo_gpgcheck=1
-gpgcheck=0
-gpgkey=$pages/rpm/peerlark.asc
+gpgcheck=1
+gpgkey=$pages/keys/peerlark-rsa.asc
+       $pages/keys/peerlark-pqc.asc
 EOF
-
-for dir in apt rpm; do
-    gpg --batch --armor --export "$key" > "$site/$dir/peerlark.asc"
-done
 
 # nothing got lost on the way
 debs=$(grep -c '^Filename: ' "$work/Packages")

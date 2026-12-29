@@ -2,7 +2,8 @@
 # apt and dnf repositories' indexes, in /apt and /rpm. The indexes come from
 # the release published last, which has them signed
 # (peerlark-1.2.3-repository.tar.gz, see release.yml): nothing is signed here,
-# and there's no key. The packages themselves stay on the releases, where the
+# and there's no secret key. The public ones are docs/keys. The packages
+# themselves stay on the releases, where the
 # indexes point.
 #
 # Pre-releases don't count, and a release that's made one after it was

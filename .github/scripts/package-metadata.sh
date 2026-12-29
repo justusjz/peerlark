@@ -5,9 +5,9 @@
 # so that later ones can list its packages without downloading them (see
 # package-index.sh). Not signed itself: it's attested, as every file is.
 #
-#   package-metadata.sh <tag> <directory with the packages> <output.tar.gz>
+#   signing-tools.sh .github/scripts/package-metadata.sh <tag> <directory with the packages> <output.tar.gz>
 #
-# Needs dpkg-dev and createrepo-c. RELEASES_URL is where the releases' files
+# The .rpms have to be signed already (see sign-packages.sh). RELEASES_URL is where the releases' files
 # are, only set by the test (scripts/e2e/package-repository.sh).
 set -euo pipefail
 tag="$1"
@@ -24,7 +24,7 @@ cp "$packages"/*.deb "$packages"/*.rpm "$work/pool/$tag/"
     | sed 's,^Filename: \./,Filename: ,' > "$work/metadata/apt/Packages" \
     || { cat "$work/log" >&2; exit 1; }
 # rpm: each package has the URL it's relative to
-createrepo_c --quiet --no-database --compress-type gz \
+createrepo_c --quiet --no-database --general-compress-type gz \
     --baseurl "$releases/" -o "$work/metadata/rpm" "$work/pool"
 
 # every package is in it
