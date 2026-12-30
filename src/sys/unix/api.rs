@@ -1,7 +1,8 @@
 //! The local API on Linux, macOS and FreeBSD: a Unix socket (mode 0600) in a
 //! directory only its owner can write to (created with mode 0700). On top
 //! of the file permissions, each client's user is checked: root, or the
-//! user Weft runs as (the same when it runs as root).
+//! user Weft runs as (the same when it runs as root). Clients check the
+//! same of who listens.
 //!
 //! The socket stays behind when Weft ends (the sandbox can't delete it);
 //! the next start replaces it, unless a node still listens on it.
@@ -237,6 +238,17 @@ impl Client {
             };
             io::Error::new(e.kind(), format!("{name}: {e}{hint}"))
         })?;
+        // whoever listens gets our commands, and we take its answers: only
+        // a node of root's, or of our own (the kernel says who listened).
+        // Root may ask any node: one that runs as a user of its own is
+        // administered that way.
+        let (uid, me) = (peer_uid(&stream)?, geteuid().as_raw());
+        if uid != 0 && me != 0 && uid != me {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{name}: not a node of root's or yours: user {uid} listens there"),
+            ));
+        }
         stream.set_read_timeout(Some(CLIENT_TIMEOUT))?;
         stream.set_write_timeout(Some(CLIENT_TIMEOUT))?;
         Ok(Client(stream))

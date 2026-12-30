@@ -187,6 +187,8 @@ fn check_program(program: &Path) -> io::Result<()> {
     let protected = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
         .iter()
         .filter_map(std::env::var_os)
+        // (every path starts with an empty one)
+        .filter(|dir| Path::new(dir).is_absolute())
         .any(|dir| program.starts_with(dir));
     if protected {
         return Ok(());

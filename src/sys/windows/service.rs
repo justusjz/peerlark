@@ -35,11 +35,14 @@ use windows_sys::Win32::{
     },
     System::{
         Pipes::{
-            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, ImpersonateNamedPipeClient,
-            PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
-            PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+            ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
         },
-        Threading::{GetCurrentThread, OpenThreadToken},
+        Threading::{
+            GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
     },
 };
 
@@ -292,6 +295,38 @@ pub fn connect(name: &str) -> io::Result<Stream> {
 impl Stream {
     pub fn user(&self) -> io::Result<User> {
         client(self)
+    }
+
+    /// Whose process connected, before anything is read (when the client
+    /// can't be impersonated yet): the SID of the process's user. Only good
+    /// for counting a user's connections, since the process may have handed
+    /// the connection on; what a client may do goes by `user`. An error if
+    /// the process is gone already: nobody whose request we'd wait for.
+    pub fn early_id(&self) -> io::Result<Option<String>> {
+        let mut pid = 0;
+        // SAFETY: our connected pipe, and a live out pointer
+        if unsafe { GetNamedPipeClientProcessId(self.pipe.as_raw_handle() as HANDLE, &mut pid) }
+            == FALSE
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: no pointers
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a new handle that nothing else owns
+        let process = unsafe { OwnedHandle::from_raw_handle(process) };
+        let mut token = ptr::null_mut();
+        // SAFETY: a live process handle, and a live out pointer
+        if unsafe { OpenProcessToken(process.as_raw_handle() as HANDLE, TOKEN_QUERY, &mut token) }
+            == FALSE
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a new handle that nothing else owns
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        sid(&token).map(Some)
     }
 
     /// How long a read or write may take.

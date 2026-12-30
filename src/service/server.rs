@@ -30,11 +30,13 @@ use crate::{
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// Most requests of one user at the same time: others still get through.
 const PER_USER: usize = 16;
-/// The same for clients whom we don't know until we've read their request
-/// (Windows): only as long as they take to send it.
+/// The same for clients whom we don't know at all until we've read their
+/// request: only as long as they take to send it.
 const UNKNOWN: usize = 64;
-/// Enrollments that wait for a code or approval: how many, and for how long.
-const MAX_JOINS: usize = 16;
+/// Enrollments that wait for a code or approval: how many, of one user and
+/// in all, and for how long.
+const MAX_JOINS_PER_USER: usize = 4;
+const MAX_JOINS: usize = 64;
 const JOIN_LIFETIME: Duration = Duration::from_secs(24 * 3600);
 /// Longest name of a user's for a network.
 const MAX_LABEL: usize = 64;
@@ -107,7 +109,19 @@ impl Server {
                     continue;
                 }
             };
-            let id = user.as_ref().map_or_else(String::new, |u| u.id.clone());
+            let id = match &user {
+                Some(user) => user.id.clone(),
+                // not known for sure until the request is read (Windows):
+                // counted as the user whose process connected, so that
+                // nobody takes up the places of everyone else
+                None => match stream.early_id() {
+                    Ok(id) => id.unwrap_or_default(),
+                    Err(e) => {
+                        log::debug!(error:% = e; "a client that can't be told");
+                        continue;
+                    }
+                },
+            };
             if !self.begin(&id) {
                 continue;
             }
@@ -522,10 +536,17 @@ impl Server {
                 join.to_owned()
             }
             None => {
-                if joins.len() >= MAX_JOINS {
-                    let oldest = joins.iter().min_by_key(|(_, j)| j.since);
-                    let oldest = oldest.map(|(id, _)| id.clone());
-                    joins.retain(|id, _| Some(id) != oldest.as_ref());
+                // a new one takes the place of the user's own oldest, never
+                // of someone else's, who may be signing in right now
+                let own = || joins.iter().filter(|(_, j)| j.user == user.id);
+                if own().count() >= MAX_JOINS_PER_USER || joins.len() >= MAX_JOINS {
+                    let oldest = own().min_by_key(|(_, j)| j.since);
+                    let Some(oldest) = oldest.map(|(id, _)| id.clone()) else {
+                        return Err(io::Error::other(
+                            "too many enrollments are waiting on this computer: try again later",
+                        ));
+                    };
+                    joins.remove(&oldest);
                 }
                 let mut random = [0; 16];
                 aws_lc_rs::rand::fill(&mut random)

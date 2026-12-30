@@ -36,6 +36,10 @@ DeviceAllow=/dev/net/tun rw
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+PrivateIPC=yes
+# it listens to the Internet as root: what root could read but the server
+# never does, should it be made to read files
+InaccessiblePaths=-/etc/shadow -/etc/gshadow -/etc/ssh -/etc/sudoers -/etc/sudoers.d
 ProtectProc=invisible
 ProcSubset=pid
 ProtectKernelTunables=yes

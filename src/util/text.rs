@@ -11,14 +11,36 @@ pub use crate::weft_enroll::text::escaped;
 /// excerpt of the file the error's own text shows: configuration files
 /// may hold keys inline, and errors end up in logs.
 pub fn toml_error(text: &str, error: &toml::de::Error) -> String {
-    let message = error.message().trim_end();
+    let message = without_value(error.message().trim_end());
     let Some(span) = error.span() else {
-        return message.to_owned();
+        return message.into_owned();
     };
     let before = text.get(..span.start).unwrap_or(text);
     let line = before.matches('\n').count() + 1;
     let column = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
     format!("line {line}, column {column}: {message}")
+}
+
+/// A TOML error's message without the value it quotes: "invalid type:
+/// string "...", expected a sequence" has the whole value, which is the
+/// key itself where one is inline in a setting of another type.
+fn without_value(message: &str) -> Cow<'_, str> {
+    for start in ["invalid type: ", "invalid value: "] {
+        let Some(rest) = message.strip_prefix(start) else {
+            continue;
+        };
+        // "string "..."", "integer `1`": the kind is the first word, and
+        // what was expected follows the value (the last ", expected", as
+        // the value can contain one)
+        let kind = rest.split([' ', ',']).next().unwrap_or_default();
+        let expected = rest.rfind(", expected ").map_or("", |i| &rest[i..]);
+        return Cow::Owned(format!("{start}{kind}{expected}"));
+    }
+    // whatever else quotes a value: no message is worth a key in the logs
+    if message.contains("-----BEGIN") {
+        return Cow::Borrowed("invalid value");
+    }
+    Cow::Borrowed(message)
 }
 
 /// `text` with those characters written as `\uXXXX` (a surrogate pair
@@ -83,6 +105,29 @@ mod tests {
         let ours = toml_error(text, &e);
         assert!(!ours.contains("SECRET"), "{ours}");
         assert!(ours.starts_with("line 2, column 7: "), "{ours}");
+    }
+
+    #[test]
+    fn toml_errors_dont_quote_a_value_of_the_wrong_type() {
+        #[derive(serde::Deserialize, Debug)]
+        #[allow(dead_code)]
+        struct C {
+            keys: Vec<String>,
+        }
+        let text = "keys = \"-----BEGIN SECRET-----abc, expected x\"\n";
+        let e = toml::from_str::<C>(text).unwrap_err();
+        assert!(e.message().contains("SECRET"), "what we avoid: {e}");
+        let ours = toml_error(text, &e);
+        assert!(!ours.contains("SECRET") && !ours.contains("abc"), "{ours}");
+        assert_eq!(
+            ours,
+            "line 1, column 8: invalid type: string, expected a sequence"
+        );
+        assert_eq!(without_value("unknown field `x`"), "unknown field `x`");
+        assert_eq!(
+            without_value("unknown variant `-----BEGIN K-----a`, expected `b`"),
+            "invalid value"
+        );
     }
 
     #[test]

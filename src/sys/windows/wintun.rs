@@ -215,11 +215,13 @@ pub fn secure_file(path: &Path) -> io::Result<()> {
 }
 
 /// Whether `dir` is Peerlark's own directory in `%ProgramData%` (the DLL's,
-/// and where the networks' directories are), however it's spelled.
+/// and where the networks' directories are), however it's spelled, or one
+/// of `networks::STATE` as it stands: where `%ProgramData%` is elsewhere,
+/// the networks' directories are still in those.
 pub fn is_directory(dir: &Path) -> bool {
     networks::STATE.iter().any(|own| {
-        let own = in_program_data(Path::new(own));
-        dir.as_os_str().eq_ignore_ascii_case(own.as_os_str())
+        let same = |own: &Path| dir.as_os_str().eq_ignore_ascii_case(own.as_os_str());
+        same(Path::new(own)) || same(&in_program_data(Path::new(own)))
     })
 }
 

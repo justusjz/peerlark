@@ -12,7 +12,8 @@
 use std::{io, net::IpAddr, os::fd::AsRawFd};
 
 use nix::sys::socket::{
-    AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, recv, sendto, socket,
+    AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, recvfrom, sendto,
+    socket,
 };
 
 use crate::sys::{default_route::Family, tun::Route};
@@ -268,8 +269,19 @@ fn request(message: &[u8], seq: u32) -> io::Result<()> {
         MsgFlags::empty(),
     )?;
     let mut answer = [0u8; 1024];
-    let n = recv(fd.as_raw_fd(), &mut answer, MsgFlags::empty())?;
+    let n = recv_from_kernel(&fd, &mut answer)?;
     parse_ack(&answer[..n], seq)
+}
+
+/// The next message from the kernel (port 0): other processes can send to
+/// a netlink socket, too, and theirs aren't answers.
+fn recv_from_kernel(fd: &impl AsRawFd, buf: &mut [u8]) -> io::Result<usize> {
+    loop {
+        let (n, from) = recvfrom::<NetlinkAddr>(fd.as_raw_fd(), buf)?;
+        if from.is_some_and(|from| from.pid() == 0) {
+            return Ok(n);
+        }
+    }
 }
 
 /// Add an address to the interface with index `if_index`.
@@ -346,7 +358,7 @@ pub fn reverse_path_filters() -> io::Result<Vec<(i32, u32)>> {
     // the size the kernel's dumps fit in
     let mut answer = vec![0u8; 32 << 10];
     loop {
-        let n = recv(fd.as_raw_fd(), &mut answer, MsgFlags::empty())?;
+        let n = recv_from_kernel(&fd, &mut answer)?;
         if parse_filters(&answer[..n], &mut filters)? {
             return Ok(filters);
         }

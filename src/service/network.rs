@@ -130,14 +130,23 @@ pub fn enrollment(name: &str) -> io::Result<(PathBuf, String)> {
     Ok((dir, server))
 }
 
+/// Decisions on a network's offers that are kept at most.
+const MAX_DECISIONS: usize = 1024;
+
 /// Store what the user decided on the network's offers.
 pub fn decide(name: &str, offers: &[String], accept: bool) -> io::Result<()> {
     let (dir, _) = enrollment(name)?;
     let decisions = state::Decisions::load(&dir)?;
     let decided = embedded::decide(Some(&decisions.text()), offers, accept).map_err(invalid)?;
-    state::Decisions::parse(&decided)
-        .map_err(invalid)?
-        .store(&dir)
+    let decided = state::Decisions::parse(&decided).map_err(invalid)?;
+    // far more than a network offers: whoever may decide can name anything,
+    // and the file would grow with every request
+    if decided.count() > MAX_DECISIONS && decided.count() > decisions.count() {
+        return Err(io::Error::other(
+            "too many decisions on this network's offers are stored already",
+        ));
+    }
+    decided.store(&dir)
 }
 
 /// Have `network` take the DNS zone `zone` from the one that has it, of

@@ -1345,7 +1345,10 @@ connects only to the served networks (as they are after the last reload). Even i
 addresses, so not to services behind its reverse proxy either), nor to link-local addresses
 (cloud metadata services, at `169.254.169.254`), nor to other cloud metadata services' addresses
 (`fd00:ec2::254`, `fd20:ce::254`, `168.63.129.16`, `100.100.100.200`). Packets to overlay addresses other than the
-gateway's own are dropped, rather than reaching those nodes from the gateway.
+gateway's own are dropped, rather than reaching those nodes from the gateway. Nor does the proxy
+connect to what the gateway itself would send into the overlay (a network behind another node
+that the gateway has a route to, or one in another of its networks): that node would see the
+gateway's connection, not the peer's, and apply its rules for the gateway.
 
 ### Full Tunnel
 
@@ -1375,7 +1378,12 @@ one in the configuration is an error.
   networks of other VPNs. Any route that is more specific than the default one wins the same way,
   whoever set it: the local network hands out routes itself (with DHCP, or IPv6 router
   advertisements), so whoever runs it can take addresses out of the tunnel. A full tunnel isn't a
-  kill switch: nothing blocks what goes past it.
+  kill switch: nothing blocks what goes past it. So in a network you don't trust (a café's, a
+  hotel's), it doesn't protect against that network's DHCP server or router: with routes for
+  single addresses, or for all of them in halves, a hostile one gets that traffic sent to itself,
+  past the tunnel and without Peerlark's encryption, and nothing shows it (known as TunnelVision,
+  CVE-2024-3661). Only a firewall that lets nothing but Peerlark's own packets out through the
+  local network keeps that from happening; Peerlark doesn't set one up.
 - **Only the routed family** goes through the network: with only `0.0.0.0/0`, IPv6 goes past it.
   Give both, even if the gateway has no IPv6: it then can't be used, instead of going past.
 - **DNS:** the system's DNS servers stay the same, and queries go through the network like
