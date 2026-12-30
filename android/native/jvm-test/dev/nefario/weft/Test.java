@@ -33,6 +33,12 @@ public class Test {
         check(i.mtu == 1280, "mtu " + i.mtu);
         check(i.dns.length == 0, "dns " + Arrays.toString(i.dns));
 
+        check(Weft.served(alone(profile, null, null)).length == 0, "no gateway");
+        String gateway = "gateway_proxy = true\n" + profile
+            + "[[inbound]]\nproto = \"any\"\nlocal_cidrs = [\"192.168.7.0/24\"]\n";
+        String[] served = Weft.served(alone(gateway, null, null));
+        check(Arrays.equals(served, new String[] {"192.168.7.0/24"}), "a gateway to " + Arrays.toString(served));
+
         try {
             Weft.inspect(alone("this is not TOML", null, null));
             check(false, "a broken profile is rejected");
@@ -46,6 +52,7 @@ public class Test {
             check(true, "no TUN device is rejected: " + e.getMessage());
         }
         Weft.networkChanged(42, new String[] {"192.0.2.53"});
+        Weft.gatewayNetworks(42, new String[] {"192.168.1.0/24"}, new long[] {1});
         Weft.stop(42);
         Weft.dnsAnswer(42, 0, new byte[] {1, 2});
         Weft.dnsAnswer(42, 0, null);

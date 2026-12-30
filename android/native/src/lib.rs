@@ -13,6 +13,10 @@
 //!   enrollment thread (see below).
 //! - `networkChanged(handle, dnsServers)`: the underlying network changed
 //!   (Wi-Fi, mobile data): tells the peers where we are now.
+//! - `served(members): Array<String>`: the networks behind the phone it
+//!   serves to others, as a gateway; `gatewayNetworks(handle, prefixes,
+//!   networks)`: the local networks the phone is in, for its connections
+//!   there (`Network.getNetworkHandle()`).
 //! - `stop(handle)` stops it (telling the peers); `await(handle): String?`
 //!   waits for the end, and says why if it wasn't `stop`.
 //!
@@ -50,7 +54,7 @@ use std::{
     ffi::c_void,
     io,
     net::{IpAddr, SocketAddr},
-    os::fd::{FromRawFd, OwnedFd},
+    os::fd::{BorrowedFd, FromRawFd, OwnedFd},
     path::PathBuf,
     sync::{
         Arc, Mutex, Once, OnceLock,
@@ -60,13 +64,13 @@ use std::{
 
 use jni::{
     Env, EnvUnowned, JValue, jni_sig, jni_str,
-    objects::{JByteArray, JClass, JObject, JObjectArray, JString},
+    objects::{JByteArray, JClass, JLongArray, JObject, JObjectArray, JString},
     refs::Reference,
     strings::JNIString,
     sys::{jint, jlong},
 };
 use weft::{
-    Config, Node, Prepared, SystemInfo, Tun,
+    Config, Node, Prefix, Prepared, SystemInfo, Tun,
     enrollment::{
         self, CollectError, Enrolling, Enrollment, Event, Member, Progress, State, Stored,
     },
@@ -198,6 +202,34 @@ pub extern "system" fn Java_dev_nefario_weft_Weft_inspect<'caller>(
                     JValue::Object(&dns),
                 ],
             )
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// `served(members: Array<String?>): Array<String>`: the networks behind the
+/// phone that a node with these profiles serves, through Weft's proxy.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nefario_weft_Weft_served<'caller>(
+    mut unowned: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    profiles: JObjectArray<'caller, JString<'caller>>,
+) -> JObjectArray<'caller, JString<'caller>> {
+    unowned
+        .with_env(|env| -> jni::errors::Result<_> {
+            let served = members(env, &profiles).and_then(|members| {
+                let config = combined(&members)?;
+                Ok(match config.uses_gateway_proxy() {
+                    true => config.served().iter().map(|p| p.to_string()).collect(),
+                    false => Vec::new(),
+                })
+            });
+            match served {
+                Ok(served) => strings(env, served.into_iter()),
+                Err(failure) => {
+                    failure.throw(env);
+                    Ok(JObjectArray::<JString>::null())
+                }
+            }
         })
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
@@ -375,6 +407,65 @@ pub extern "system" fn Java_dev_nefario_weft_Weft_networkChanged<'caller>(
             Ok(())
         })
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// `gatewayNetworks(handle: Long, prefixes: Array<String>, networks:
+/// LongArray)`: the local networks the phone is in, each prefix with the
+/// handle of its `Network`: the gateway proxy's connections there go
+/// through that one, whichever is Android's default. Returns right away.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_nefario_weft_Weft_gatewayNetworks<'caller>(
+    mut unowned: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    handle: jlong,
+    prefixes: JObjectArray<'caller, JString<'caller>>,
+    networks: JLongArray<'caller>,
+) {
+    let Some(node) = node(handle) else {
+        return;
+    };
+    unowned
+        .with_env(|env| -> jni::errors::Result<()> {
+            let prefixes = strings_from(env, &prefixes)?;
+            let mut handles = vec![0; networks.len(env)?];
+            networks.get_region(env, 0, &mut handles)?;
+            node.gateway_networks(local_networks(&prefixes, &handles), bind_socket);
+            Ok(())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// Each prefix with its network's handle; what isn't one is skipped.
+fn local_networks(prefixes: &[String], handles: &[jlong]) -> Vec<(Prefix, u64)> {
+    prefixes
+        .iter()
+        .zip(handles)
+        // handles are unsigned (`net_handle_t`), which Java doesn't have
+        .filter_map(|(prefix, &handle)| Some((prefix.parse().ok()?, handle as u64)))
+        .collect()
+}
+
+/// Have a socket's packets go through one of Android's networks.
+#[cfg(target_os = "android")]
+fn bind_socket(socket: BorrowedFd<'_>, network: u64) -> io::Result<()> {
+    use std::{ffi::c_int, os::fd::AsRawFd};
+    // android/multinetwork.h
+    #[link(name = "android")]
+    unsafe extern "C" {
+        fn android_setsocknetwork(network: u64, fd: c_int) -> c_int;
+    }
+    // SAFETY: the descriptor is open while it's borrowed; the network is
+    // only a number, which the system checks
+    match unsafe { android_setsocknetwork(network, socket.as_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Elsewhere (testing on Linux), there's nothing to choose.
+#[cfg(not(target_os = "android"))]
+fn bind_socket(_socket: BorrowedFd<'_>, _network: u64) -> io::Result<()> {
+    Ok(())
 }
 
 /// `dnsQuery(handle: Long): DnsQuery?`: with `[dns] resolver`, the next
@@ -1234,6 +1325,19 @@ mod tests {
         assert_eq!(
             dns_servers(&servers),
             ["192.0.2.53:53", "[2001:db8::53]:53"].map(|s| s.parse::<SocketAddr>().unwrap())
+        );
+    }
+
+    #[test]
+    fn local_networks_from_android() {
+        // Java's longs are signed, the handles aren't
+        let prefixes = ["192.168.1.0/24", "", "fd12::/64"].map(String::from);
+        assert_eq!(
+            local_networks(&prefixes, &[-2, 5, 7]),
+            [
+                ("192.168.1.0/24".parse().unwrap(), u64::MAX - 1),
+                ("fd12::/64".parse().unwrap(), 7)
+            ]
         );
     }
 

@@ -67,6 +67,27 @@ With `[dns] resolver = true`, Peerlark is the phone's DNS resolver while connect
 (see "DNS Resolver" in docs/configuration.md): apps going through the VPN ask
 Peerlark, which asks the resolvers of the network the phone is on.
 
+### As a gateway
+
+Alpha: new in 0.3.5, and not tested much on phones yet.
+
+The phone can give other nodes access to a network it's in, e.g. the Wi-Fi's:
+through Peerlark's gateway proxy (see "Gateway Proxy" in
+docs/configuration.md), which opens connections of its own there, as any app
+does, so it needs no root. Two ways to set it up:
+
+- The phone joins as a machine (see below), and the admin adds the network on
+  the server's Routes page, through the phone.
+- An imported profile has an inbound rule with `local_cidrs`, e.g.
+  `["192.168.1.0/24"]`, and the other nodes a route to it through the phone.
+
+The VPN's notification says which networks the phone serves. While it does,
+it stays awake with the screen off, which takes more battery. What's in a Wi-Fi
+or Ethernet network goes through that network, also if it has no Internet
+access and Android prefers mobile data. Networks are served by their
+addresses, wherever the phone is: in another Wi-Fi with the same ones, that
+one is served.
+
 ## Joining a network
 
 With an enrollment server (see docs/enrollment-server.md), "Join a network"

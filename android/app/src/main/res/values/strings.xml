@@ -2,6 +2,7 @@
     <string name="app_name">Peerlark</string>
     <string name="channel_vpn">VPN</string>
     <string name="connected_to">Peerlark: %1$s</string>
+    <string name="gateway_to">Gateway to %1$s</string>
     <string name="connect">Connect</string>
     <string name="disconnect">Disconnect</string>
     <string name="import_profile">Import profile</string>

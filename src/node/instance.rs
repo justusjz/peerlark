@@ -268,8 +268,11 @@ pub struct Prepared {
     doorbell: Option<Arc<Doorbell>>,
     /// With `gateway_proxy`: the proxy's doorbell, made here (it's a socket
     /// pair, which the sandbox doesn't allow later).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     gateway: Option<Arc<Doorbell>>,
+    /// Which of the system's networks the proxy's sockets go through.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    gateway_networks: crate::node::gateway::Networks,
 }
 
 impl Prepared {
@@ -363,19 +366,19 @@ impl Prepared {
             .then(Doorbell::new)
             .transpose()?
             .map(Arc::new);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let gateway = config
             .uses_gateway_proxy()
             .then(Doorbell::new)
             .transpose()?
             .map(Arc::new);
         // the proxy's sockets come out of the same descriptors
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let proxy_descriptors = match config.uses_gateway_proxy() {
             true => crate::node::gateway::MAX_SOCKETS as u64,
             false => 0,
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let proxy_descriptors = 0;
         let descriptors = match websocket_listener.is_some() || proxy_descriptors > 0 {
             true => crate::sys::stream::descriptor_limit().saturating_sub(proxy_descriptors),
@@ -449,8 +452,10 @@ impl Prepared {
             websocket_listener,
             websocket_max_connections,
             doorbell,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             gateway,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            gateway_networks: Default::default(),
         })
     }
 
@@ -501,6 +506,8 @@ impl Prepared {
             zones: self.upstream.is_some().then(|| self.zones.0.clone()),
             new_servers: self.new_servers.0.clone(),
             dns_status: self.upstream.is_some().then(|| self.dns_status.0.clone()),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            gateway_networks: self.gateway_networks.clone(),
             config: self.config.clone(),
             devices: Arc::downgrade(&self.devices),
             fixed_device: self.fixed_device,
@@ -561,11 +568,13 @@ impl Prepared {
             websocket_listener,
             websocket_max_connections,
             doorbell,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             gateway,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            gateway_networks,
             ..
         } = self;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let gateway: Option<()> = None;
         // with WebSocket connections, their thread is one more input
         // and with zones' servers in the overlay, the resolver
@@ -640,11 +649,11 @@ impl Prepared {
         // gateway proxy
         let (gateway_tx, gateway_rx) =
             bounded::<(std::net::Ipv6Addr, Vec<u8>)>(crate::dataplane::gateway::QUEUE);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let gateway_tap = gateway.as_ref().map(|doorbell| {
             crate::dataplane::gateway::GatewayTap::new(gateway_tx, doorbell.clone())
         });
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let gateway_tap = {
             drop(gateway_tx);
             None
@@ -904,7 +913,7 @@ impl Prepared {
                         .spawn_scoped(scope, move || worker::run(id, work_rx, shared, None))?;
                 }
 
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 if let (Some(doorbell), Some(pipeline), Some(producer), Some(work)) = (
                     gateway,
                     gateway_pipeline.as_ref(),
@@ -917,12 +926,18 @@ impl Prepared {
                         scope,
                         move || {
                             crate::node::gateway::run(
-                                gateway_rx, &doorbell, addressing, injector, mtu, stop,
+                                gateway_rx,
+                                &doorbell,
+                                addressing,
+                                &gateway_networks,
+                                injector,
+                                mtu,
+                                stop,
                             )
                         },
                     )?;
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 let _ = (gateway_pipeline, gateway_producer, gateway_work, gateway_rx);
 
                 let hostnames = hostnames::Published::default();
@@ -1103,6 +1118,8 @@ pub struct Node {
     new_servers: Sender<Vec<SocketAddr>>,
     /// With `[dns] resolver`: where requests for its status go.
     dns_status: Option<Sender<Sender<DnsStatus>>>,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    gateway_networks: crate::node::gateway::Networks,
 }
 
 impl Node {
@@ -1358,6 +1375,18 @@ impl Node {
         self.commands
             .send(Command::NetworkChanged { dns_servers })
             .map_err(|_| io::Error::other("the node has stopped"))
+    }
+
+    /// The local networks the system is in, for the gateway proxy's
+    /// connections to hosts in them (see `gateway::Networks`). Unless told,
+    /// the system decides.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn gateway_networks(
+        &self,
+        networks: Vec<(Prefix, u64)>,
+        bind: crate::node::gateway::BindSocket,
+    ) {
+        self.gateway_networks.set(networks, bind);
     }
 
     /// Tell the node how a reload went, whether or not it got as far as

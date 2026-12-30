@@ -1,5 +1,6 @@
 package dev.nefario.weft
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -14,9 +15,11 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.system.OsConstants
 import android.util.Log
@@ -49,6 +52,8 @@ class WeftVpnService : VpnService() {
         val notAfter: MutableMap<String, Long>,
         /** What their networks offer that the user hasn't decided on: told once about new ones. */
         val undecided: MutableMap<String, Set<String>>,
+        /** The networks behind the phone that it serves, as a gateway. */
+        var served: List<String>,
     )
 
     /** The running node. Main thread only, like everything here. */
@@ -74,6 +79,24 @@ class WeftVpnService : VpnService() {
 
     /** Tells the running node about network changes. */
     private var watcher: NetworkWatcher? = null
+
+    /**
+     * Keep the phone and its Wi-Fi awake while it's a gateway: others wait
+     * for it, also with the screen off. From Android 14, the system decides
+     * itself about the Wi-Fi's power saving then, which costs some latency.
+     */
+    private val awake by lazy {
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "peerlark:gateway")
+            .apply { setReferenceCounted(false) }
+    }
+
+    @Suppress("DEPRECATION")
+    private val wifiAwake by lazy {
+        applicationContext.getSystemService(WifiManager::class.java)
+            .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "peerlark:gateway")
+            .apply { setReferenceCounted(false) }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -189,7 +212,9 @@ class WeftVpnService : VpnService() {
                 handle, names, name, iface,
                 summaries.mapValues { it.value.notAfter }.toMutableMap(),
                 summaries.keys.associateWith { profiles.undecided(it) }.toMutableMap(),
+                served(members),
             )
+            stayAwake()
             ending += 1
             if (summaries.isNotEmpty()) {
                 ending += 1
@@ -198,7 +223,7 @@ class WeftVpnService : VpnService() {
             watcher?.close()
             watcher = NetworkWatcher(connectivity, handle, Seen.of(network, properties))
             State.write(this, State.Running(name))
-            startForeground(getString(R.string.connected_to, name))
+            showConnected(name)
             val shown = name
             if (iface.dns.isNotEmpty()) {
                 thread(name = "weft-dns") { askUpstream(handle) }
@@ -301,11 +326,36 @@ class WeftVpnService : VpnService() {
             }
             current.undecided[id] = undecided
         }
-        val iface = runCatching { Weft.inspect(profiles.members(current.profiles.keys.toList())) }.getOrNull()
+        val members = profiles.members(current.profiles.keys.toList())
+        val served = served(members)
+        if (served != current.served) {
+            // a machine's, from its server
+            Log.i(TAG, "a gateway to: $served")
+            current.served = served
+            stayAwake()
+            showConnected(current.name)
+        }
+        val iface = runCatching { Weft.inspect(members) }.getOrNull()
         if (iface != current.iface) {
             Log.i(TAG, "the VPN needs a new TUN device: connecting again")
             next = { connect() }
             stopAll()
+        }
+    }
+
+    /** The networks a node with [members] serves; none if they don't go together (now). */
+    private fun served(members: List<Member>): List<String> =
+        runCatching { Weft.served(members).toList() }.getOrDefault(emptyList())
+
+    /** Holds the locks while the running node is a gateway, and only then. */
+    @SuppressLint("WakelockTimeout") // as long as the user has the VPN on
+    private fun stayAwake() {
+        if (running?.served.orEmpty().isNotEmpty()) {
+            awake.acquire()
+            wifiAwake.acquire()
+        } else {
+            if (awake.isHeld) awake.release()
+            if (wifiAwake.isHeld) wifiAwake.release()
         }
     }
 
@@ -314,7 +364,7 @@ class WeftVpnService : VpnService() {
         val profiles = Profiles(this)
         val name = profiles.list().find { it.id == id }?.name ?: ""
         // started in the foreground for this, too
-        running?.let { startForeground(getString(R.string.connected_to, it.name)) }
+        running?.let { showConnected(it.name) }
             ?: startForeground(getString(R.string.signing_in, name))
         val handle = handleFor(id) ?: if (idle()) {
             try {
@@ -374,7 +424,7 @@ class WeftVpnService : VpnService() {
         val profiles = Profiles(this)
         val name = profiles.list().find { it.id == id }?.name ?: ""
         // started in the foreground for this, too
-        running?.let { startForeground(getString(R.string.connected_to, it.name)) }
+        running?.let { showConnected(it.name) }
             ?: startForeground(getString(R.string.refreshing, name))
         val last = refreshedAt[id]
         if (last != null && SystemClock.elapsedRealtime() - last < 60_000) {
@@ -480,6 +530,7 @@ class WeftVpnService : VpnService() {
     private fun stopped(handle: Long, name: String, reason: String?) {
         if (running?.handle == handle) {
             running = null
+            stayAwake()
             watcher?.close()
             watcher = null
         }
@@ -525,6 +576,8 @@ class WeftVpnService : VpnService() {
     override fun onDestroy() {
         watcher?.close()
         stopAll()
+        running = null
+        stayAwake()
         super.onDestroy()
     }
 
@@ -556,6 +609,9 @@ class WeftVpnService : VpnService() {
         private var best: Network? = null
 
         private val handler = Handler(Looper.getMainLooper())
+
+        /** What the node was last told about local networks: prefixes with their networks. */
+        private var locals: List<Pair<String, Long>>? = null
 
         /** A second after the last news: networks come and go in steps. */
         private val check = Runnable { check() }
@@ -596,6 +652,13 @@ class WeftVpnService : VpnService() {
         }
 
         private fun check() {
+            val locals = locals()
+            if (locals != this.locals) {
+                this.locals = locals
+                Weft.gatewayNetworks(
+                    handle, locals.map { it.first }.toTypedArray(), locals.map { it.second }.toLongArray(),
+                )
+            }
             val network = current()
             val now = Seen.of(network, network?.let { physical[it]?.second })
             if (now == seen) return
@@ -604,16 +667,24 @@ class WeftVpnService : VpnService() {
             Weft.networkChanged(handle, now.dns.toTypedArray())
         }
 
+        /** What's in Wi-Fi and Ethernet networks, or has a route there of its own. */
+        private fun locals(): List<Pair<String, Long>> =
+            physical.filterValues { it.first?.let(::isLocal) == true }.flatMap { (network, known) ->
+                known.second?.routes.orEmpty().filter { !it.isDefaultRoute }
+                    .map { "${it.destination.address.hostAddress}/${it.destination.prefixLength}" to network.networkHandle }
+            }
+
+        private fun isLocal(capabilities: NetworkCapabilities) =
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+
         /** The network our packets leave through. */
         private fun current(): Network? {
             best?.takeIf { physical[it]?.second != null }?.let { return it }
             // before Android 12: what Android prefers, usually
             fun validated(network: Network) =
                 physical[network]?.first?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-            fun local(network: Network) = physical[network]?.first?.let {
-                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                    it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-            } == true
+            fun local(network: Network) = physical[network]?.first?.let(::isLocal) == true
             // only those we know enough of
             val networks = physical.filterValues { it.second != null }.keys
             return networks.firstOrNull { validated(it) && local(it) }
@@ -630,7 +701,13 @@ class WeftVpnService : VpnService() {
         }
     }
 
-    private fun startForeground(title: String) {
+    /** Connected to the networks [name], and what the phone is a gateway to. */
+    private fun showConnected(name: String) = startForeground(
+        getString(R.string.connected_to, name),
+        running?.served?.takeIf { it.isNotEmpty() }?.let { getString(R.string.gateway_to, it.joinToString(", ")) },
+    )
+
+    private fun startForeground(title: String, text: String? = null) {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.channel_vpn), NotificationManager.IMPORTANCE_LOW),
@@ -638,6 +715,7 @@ class WeftVpnService : VpnService() {
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
+            .setContentText(text)
             .setContentIntent(openApp())
             .setOngoing(true)
             .build()

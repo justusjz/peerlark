@@ -38,13 +38,13 @@ export default function RoutesPage() {
   const [status] = createResource(() =>
     get<{ lighthouse: unknown | null }>("status").catch(() => null),
   );
-  // the machines, which can be gateways as well
+  // the machines, which can be gateways as well, where Peerlark has its own proxy
   const [devices] = createResource(() =>
     get<{ devices: Machine[] }>("devices").catch(() => ({ devices: [] })),
   );
   const gateways = () =>
     (devices()?.devices ?? [])
-      .filter((d) => d.machine && !d.removed && d.platform === "linux")
+      .filter((d) => d.machine && !d.removed && ["linux", "android"].includes(d.platform))
       .sort((a, b) => a.name.localeCompare(b.name));
   const gateway = (id: string) => devices()?.devices.find((d) => d.id === id);
   const removed = (id: string) => gateway(id)?.removed ?? true;
@@ -226,7 +226,8 @@ export default function RoutesPage() {
             <For each={gateways()}>{(d) => <option value={d.id}>{d.name}</option>}</For>
           </select>
           <small>
-            Who is connected to that network: this server, or one of the machines on Linux.
+            Who is connected to that network: this server, or one of the machines on Linux or
+            Android (alpha, with Peerlark 0.3.5 or newer).
           </small>
         </label>
         <Index each={backups()}>

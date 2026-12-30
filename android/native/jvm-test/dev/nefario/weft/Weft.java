@@ -5,6 +5,8 @@ public class Weft {
     public static native Interface inspect(String[] members);
     public static native long start(String[] members, int tunFd, String[] dnsServers) throws java.io.IOException;
     public static native void networkChanged(long handle, String[] dnsServers);
+    public static native String[] served(String[] members);
+    public static native void gatewayNetworks(long handle, String[] prefixes, long[] networks);
     public static native void stop(long handle);
     public static native String await(long handle);
 

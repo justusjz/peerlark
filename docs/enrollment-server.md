@@ -433,7 +433,8 @@ groups = ["staff"]          # only devices of users in "staff" get this one
 A route can also go through a machine (see "Machines") instead of the lighthouse: "Through" on
 the web interface's Routes page, or `gateway` with the machine's device ID. The machine gets the
 firewall rules for it by itself, reaches the network through its own gateway proxy, and must run
-Linux. What follows about the lighthouse's proxy and firewall goes for it too.
+Linux or, from 0.3.5 on, Android (alpha, see "As a gateway" in
+[android/README.md](../android/README.md)). What follows about the lighthouse's proxy and firewall goes for it too.
 
 With several machines, e.g. `gateway = ["<ID>", "<ID>"]`, or "Or else through" on the Routes page,
 the devices use the first one, and the others only while it doesn't respond (see "Several
@@ -460,7 +461,7 @@ Where routes overlap, the most specific one decides, as in a routing table: with
 "staff" and `192.168.1.0/24` for "admins", staff devices don't reach `192.168.1.0/24`. The proxy
 never connects to the machine itself (its loopback addresses and its own, so not to the server
 behind Caddy either), to cloud metadata services (link-local addresses, and a few others), nor to the overlay's
-(which a default route covers): those stay out of reach. Routes need Linux.
+(which a default route covers): those stay out of reach. Routes need Linux, or a machine with Android.
 
 The web interface's Routes page edits them (the audit log records each change): the server
 takes them at once, devices get them with their next bundle (at their next poll, or at once with

@@ -20,6 +20,9 @@
 //!
 //! Sockets only go to the served networks, and never to the machine itself
 //! or its link (see `open`).
+//!
+//! On Android, the app also says which of the system's networks has a host
+//! (see `Networks`).
 
 mod packet;
 mod tcp;
@@ -29,7 +32,8 @@ use std::{
     collections::{HashMap, VecDeque},
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    os::fd::OwnedFd,
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -43,7 +47,10 @@ use crate::{
         stream::Doorbell,
     },
     sys::stream::{PollEntry, entry, wait},
-    util::{prefix::PrefixSet, stop::Stop},
+    util::{
+        prefix::{Prefix, PrefixSet},
+        stop::Stop,
+    },
 };
 
 use crate::node::resolver::{IPV4, IPV6, stack::allow_fragments};
@@ -69,6 +76,44 @@ pub const MAX_SOCKETS: usize = tcp::MAX_CONNECTIONS + udp::MAX_FLOWS;
 /// How the proxies get their sockets: `open`, for the networks served now.
 type Open<'a> = &'a dyn Fn(Kind, SocketAddr) -> io::Result<OwnedFd>;
 
+/// Binds a socket to one of the system's networks, by its handle.
+pub type BindSocket = fn(BorrowedFd<'_>, u64) -> io::Result<()>;
+
+/// The local networks the system is in, as whoever runs the node knows
+/// them: prefixes with the handle of the network they're in. Android sends
+/// what isn't bound through its default network, which is mobile data while
+/// the Wi-Fi has no Internet access: hosts in the Wi-Fi's network would be
+/// out of reach. Other addresses, and all of them unless we're told of any
+/// networks, are up to the system.
+#[derive(Clone, Default)]
+pub struct Networks(Arc<Mutex<Option<Known>>>);
+
+struct Known {
+    networks: Vec<(Prefix, u64)>,
+    bind: BindSocket,
+}
+
+impl Networks {
+    /// From now on, for new sockets.
+    pub fn set(&self, networks: Vec<(Prefix, u64)>, bind: BindSocket) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Known { networks, bind });
+    }
+
+    /// Bind `socket` to the network that has `ip`, by the longest prefix,
+    /// if there is one. Fails if that network is gone.
+    fn bind(&self, socket: BorrowedFd<'_>, ip: IpAddr) -> io::Result<()> {
+        let known = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(Known { networks, bind }) = &*known else {
+            return Ok(());
+        };
+        let within = networks.iter().filter(|(prefix, _)| prefix.contains(ip));
+        match within.max_by_key(|(prefix, _)| prefix.len()) {
+            Some(&(_, network)) => bind(socket, network),
+            None => Ok(()),
+        }
+    }
+}
+
 /// A non-blocking socket of `kind`, connected (TCP: connecting) to `addr`.
 /// TCP connections get keepalives, so that dead ones end.
 /// Refuses what isn't a single host in a `served` network (the firewall
@@ -76,7 +121,13 @@ type Open<'a> = &'a dyn Fn(Kind, SocketAddr) -> io::Result<OwnedFd>;
 /// the machine itself and link-local addresses, whatever networks are
 /// served (see `beyond_reach`), nor what the system would send into the
 /// overlay, with `ours` as our addresses there.
-fn open(kind: Kind, addr: SocketAddr, served: &PrefixSet, ours: &Own) -> io::Result<OwnedFd> {
+fn open(
+    kind: Kind,
+    addr: SocketAddr,
+    served: &PrefixSet,
+    ours: &Own,
+    networks: &Networks,
+) -> io::Result<OwnedFd> {
     let refused = |why| {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -89,11 +140,11 @@ fn open(kind: Kind, addr: SocketAddr, served: &PrefixSet, ours: &Own) -> io::Res
     if beyond_reach(addr.ip(), ours) {
         return refused("is out of the proxy's reach");
     }
-    unchecked(kind, addr)
+    unchecked(kind, addr, networks)
 }
 
 /// `open` without the checks.
-fn unchecked(kind: Kind, addr: SocketAddr) -> io::Result<OwnedFd> {
+fn unchecked(kind: Kind, addr: SocketAddr, networks: &Networks) -> io::Result<OwnedFd> {
     use socket2::{Domain, Protocol, Socket, Type};
     let domain = Domain::for_address(addr);
     let (kind, protocol) = match kind {
@@ -118,6 +169,7 @@ fn unchecked(kind: Kind, addr: SocketAddr) -> io::Result<OwnedFd> {
     if kind == Type::STREAM {
         socket.set_keepalive(true)?;
     }
+    networks.bind(socket.as_fd(), addr.ip())?;
     match socket.connect(&addr.into()) {
         Ok(()) => {}
         Err(e) if e.raw_os_error() == Some(libc::EINPROGRESS) => {}
@@ -257,16 +309,21 @@ fn waiting<'a>(
 /// Run the proxy until `stop`: packets come in on `packets`, each with the
 /// peer it came from (the receive
 /// path rings `doorbell`), and what goes back to the peers into `injector`,
-/// for a device with `mtu`. Sockets go to the networks `addressing` serves.
+/// for a device with `mtu`. Sockets go to the networks `addressing` serves,
+/// through those of the system's `networks` that have them.
 pub fn run(
     packets: Receiver<(Ipv6Addr, Vec<u8>)>,
     doorbell: &Doorbell,
     addressing: &Addressing,
+    networks: &Networks,
     mut injector: Injector,
     mtu: u16,
     stop: &Stop,
 ) {
-    let open = |kind, addr| open(kind, addr, &addressing.served(), &addressing.own());
+    let open = |kind, addr| {
+        let (served, ours) = (addressing.served(), addressing.own());
+        open(kind, addr, &served, &ours, networks)
+    };
     let mut seed = [0; 8];
     // only for TCP's initial sequence numbers
     let _ = aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut seed);
@@ -395,15 +452,20 @@ pub(super) mod tests {
         udp.ready(&ready[tcp_len..], Instant::now(), output);
     }
 
+    /// Without the checks, whichever way the system sends it.
+    fn unbound(kind: Kind, addr: SocketAddr) -> io::Result<OwnedFd> {
+        unchecked(kind, addr, &Networks::default())
+    }
+
     /// In the sandbox (see its tests): the proxy's sockets, to a TCP server
     /// at `tcp`, to `udp`, and one with all checks.
     pub fn open_in_the_sandbox(tcp: SocketAddr, udp: &UdpSocket) {
-        let stream = std::net::TcpStream::from(unchecked(Kind::Tcp, tcp).unwrap());
+        let stream = std::net::TcpStream::from(unbound(Kind::Tcp, tcp).unwrap());
         let mut entries = [entry(&stream, false, true)];
         wait(&mut entries, Duration::from_secs(5)).unwrap();
         assert!(matches!(stream.take_error(), Ok(None)));
         let to = udp.local_addr().unwrap();
-        let socket = UdpSocket::from(unchecked(Kind::Udp, to).unwrap());
+        let socket = UdpSocket::from(unbound(Kind::Udp, to).unwrap());
         socket.send(b"hello").unwrap();
         let mut buf = [0; 16];
         let (n, from) = udp.recv_from(&mut buf).unwrap();
@@ -419,6 +481,7 @@ pub(super) mod tests {
                     SocketAddr::new(ip.parse().unwrap(), 9),
                     &everything,
                     &Own::default(),
+                    &Networks::default(),
                 );
             }
         }
@@ -442,7 +505,14 @@ pub(super) mod tests {
             "100.100.100.53",
         ] {
             let addr = SocketAddr::new(ip.parse().unwrap(), 80);
-            let e = open(Kind::Tcp, addr, &everything, &Own::default()).unwrap_err();
+            let e = open(
+                Kind::Tcp,
+                addr,
+                &everything,
+                &Own::default(),
+                &Networks::default(),
+            )
+            .unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{ip}");
         }
         // its own addresses, whichever it has: the one it'd send from
@@ -468,6 +538,36 @@ pub(super) mod tests {
         }
     }
 
+    /// Told of networks, a socket is bound to the one that has the host,
+    /// by the longest prefix, before it connects; others stay unbound.
+    #[test]
+    fn binds_to_the_network_that_has_the_host() {
+        let networks = Networks::default();
+        let any = "192.0.2.1:9".parse().unwrap();
+        assert!(unchecked(Kind::Udp, any, &networks).is_ok());
+        // stands in for the system: the handle comes back as an error
+        networks.set(
+            vec![
+                ("192.0.0.0/16".parse().unwrap(), 1),
+                ("192.0.2.0/24".parse().unwrap(), 2),
+                ("2001:db8::/64".parse().unwrap(), 3),
+            ],
+            |_, network| Err(io::Error::from_raw_os_error(network as i32)),
+        );
+        let bound = |ip: &str| {
+            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let result = networks.bind(socket.as_fd(), ip.parse().unwrap());
+            result.err().and_then(|e| e.raw_os_error())
+        };
+        assert_eq!(bound("192.0.2.1"), Some(2));
+        assert_eq!(bound("192.0.3.1"), Some(1));
+        assert_eq!(bound("2001:db8::1"), Some(3));
+        assert_eq!(bound("198.51.100.1"), None);
+        // and a network that's gone fails the connection
+        let e = unchecked(Kind::Tcp, any, &networks).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(2));
+    }
+
     /// What the system sends from one of our overlay addresses goes into
     /// the overlay: here, to a loopback address, which the system sends to
     /// from 127.0.0.1.
@@ -491,6 +591,7 @@ pub(super) mod tests {
             "192.0.2.1:9".parse().unwrap(),
             &served,
             &Own::default(),
+            &Networks::default(),
         );
         assert!(
             !matches!(&result, Err(e) if e.kind() == io::ErrorKind::PermissionDenied),
@@ -508,7 +609,8 @@ pub(super) mod tests {
         ] {
             let addr = SocketAddr::new(ip.parse().unwrap(), 53);
             for kind in [Kind::Tcp, Kind::Udp, Kind::Ping] {
-                let e = open(kind, addr, served, &Own::default()).unwrap_err();
+                let e =
+                    open(kind, addr, served, &Own::default(), &Networks::default()).unwrap_err();
                 assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{ip}");
             }
         }
@@ -576,7 +678,7 @@ pub(super) mod tests {
                 let Some(packet::Parsed::Tcp(syn)) = packet::parse(&packet) else {
                     panic!("not TCP");
                 };
-                proxy.input(packet, syn, NODE, &unchecked, Instant::now());
+                proxy.input(packet, syn, NODE, &unbound, Instant::now());
             }
             wait_and_ready(&mut proxy, &mut udp, &mut output);
             proxy.poll(Instant::now(), &mut output);
@@ -591,7 +693,7 @@ pub(super) mod tests {
                 let Some(packet::Parsed::Tcp(syn)) = packet::parse(&packet) else {
                     panic!("not TCP");
                 };
-                proxy.input(packet, syn, NODE, &unchecked, Instant::now());
+                proxy.input(packet, syn, NODE, &unbound, Instant::now());
             }
             proxy.poll(Instant::now(), &mut output);
             device.input.append(&mut output);
@@ -620,7 +722,7 @@ pub(super) mod tests {
         let Some(packet::Parsed::Tcp(parsed)) = packet::parse(&syn) else {
             panic!("not TCP");
         };
-        proxy.input(syn, parsed, NODE, &unchecked, Instant::now());
+        proxy.input(syn, parsed, NODE, &unbound, Instant::now());
         let mut reset = false;
         for _ in 0..200 {
             wait_and_ready(&mut proxy, &mut udp, &mut output);
@@ -652,7 +754,7 @@ pub(super) mod tests {
             syn,
             parsed,
             NODE,
-            &|k, a| open(k, a, &none, &Own::default()),
+            &|k, a| open(k, a, &none, &Own::default(), &Networks::default()),
             Instant::now(),
         );
         assert_eq!(proxy.connections(), 0);
@@ -703,7 +805,7 @@ pub(super) mod tests {
             payload: b"query",
         };
         // the second one uses the first one's socket
-        proxy.input(&datagram, NODE, &unchecked, Instant::now());
+        proxy.input(&datagram, NODE, &unbound, Instant::now());
         proxy.input(
             &datagram,
             NODE,
@@ -774,7 +876,7 @@ pub(super) mod tests {
         let opened = std::cell::Cell::new(0);
         let open = |_, _| {
             opened.set(opened.get() + 1);
-            unchecked(Kind::Udp, "127.0.0.1:9".parse().unwrap())
+            unbound(Kind::Udp, "127.0.0.1:9".parse().unwrap())
         };
         let start = Instant::now();
         // a peer's limit is the same whatever addresses it sends from
@@ -812,7 +914,7 @@ pub(super) mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let to = server.local_addr().unwrap();
         let mut proxy = tcp::Proxy::new(1400, 1);
-        let open = |kind, _| unchecked(kind, to);
+        let open = |kind, _| unbound(kind, to);
         let input = |proxy: &mut tcp::Proxy, peer, address: u8, port: u16| {
             let from = SocketAddr::from(([10, 42, address, 2], 40000 + port));
             let syn = tcp_segment(from, to, 0x02);

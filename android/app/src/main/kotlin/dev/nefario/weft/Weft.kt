@@ -42,6 +42,23 @@ object Weft {
      */
     external fun networkChanged(handle: Long, dnsServers: Array<String>)
 
+    /**
+     * The networks behind the phone that a node with [members] serves to
+     * others, as a gateway ("192.168.1.0/24"): the server's to say for a
+     * machine, or the profile's own. Throws like [inspect].
+     */
+    fun served(members: List<Member>): Array<String> = served(Member.array(members))
+
+    private external fun served(members: Array<String?>): Array<String>
+
+    /**
+     * The local networks the phone is in: [prefixes], each with its
+     * network's handle ([android.net.Network.getNetworkHandle]). What the
+     * node opens there as a gateway goes through that network, also while
+     * Android prefers another one (Wi-Fi without Internet access).
+     */
+    external fun gatewayNetworks(handle: Long, prefixes: Array<String>, networks: LongArray)
+
     /** Tells the peers that the tunnels are closed, and stops; returns right away. */
     external fun stop(handle: Long)
 

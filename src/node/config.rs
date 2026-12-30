@@ -133,8 +133,8 @@ pub struct Config {
     pub routes: Vec<Route>,
     /// Reach the networks we serve (`local_cidrs`) through Weft's own proxy
     /// (see `node::gateway`) rather than the TUN device and the system's
-    /// forwarding. Linux only; read at startup. Unless given: only for
-    /// machines (see `uses_gateway_proxy`).
+    /// forwarding. Linux and Android only; read at startup. Unless given:
+    /// only for machines, and on Android (see `uses_gateway_proxy`).
     pub gateway_proxy: Option<bool>,
     /// Our segments (broadcast domains, from the certificate) by name: the
     /// multicast and broadcast destinations each one carries.
@@ -976,6 +976,9 @@ pub const NETWORK_SETTINGS: [&str; 26] = [
 /// Networks a node can be in at most.
 const MAX_NETWORKS: usize = 16;
 
+/// Whether there's a gateway proxy for this system (see `node::gateway`).
+const HAS_GATEWAY_PROXY: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
 /// The first setting in a `[[networks]]` entry of `text` that isn't a
 /// network's. By the names alone, so that no other copy of an inline key is
 /// left in memory.
@@ -1471,8 +1474,8 @@ impl Config {
         if self.relays.len() > MAX_ADDRS {
             return Err(format!("at most {MAX_ADDRS} relays can be configured"));
         }
-        if self.uses_gateway_proxy() && !cfg!(target_os = "linux") {
-            return Err("gateway_proxy is only supported on Linux".into());
+        if self.uses_gateway_proxy() && !HAS_GATEWAY_PROXY {
+            return Err("gateway_proxy is only supported on Linux and Android".into());
         }
         if self.am_relay && !self.relays.is_empty() {
             // nothing relayed travels through a relayed tunnel: a relay
@@ -2151,12 +2154,14 @@ impl Config {
     /// if the configuration says so, and for machines by default, whose
     /// enrollment server can give them networks to serve at any time (the
     /// proxy only starts with the node, and needs no setup on the system).
+    /// On Android, whenever we serve networks: the system doesn't forward.
     pub fn uses_gateway_proxy(&self) -> bool {
         // also a machine's that's left out for now
         let machine = self.all_networks().any(|n| n.machine)
             || self.aside.iter().any(|a| a.enrolled.decisions.machine);
+        let serves = cfg!(target_os = "android") && !self.served().is_empty();
         self.gateway_proxy
-            .unwrap_or(machine && cfg!(target_os = "linux"))
+            .unwrap_or(HAS_GATEWAY_PROXY && (machine || serves))
     }
 
     /// Those routes to the TUN devices that `which` says, but default routes,
@@ -3659,7 +3664,7 @@ ca = ["ca.crt"]
                 .served()
                 .contains("192.168.1.7".parse().unwrap())
         );
-        assert_eq!(config.uses_gateway_proxy(), cfg!(target_os = "linux"));
+        assert_eq!(config.uses_gateway_proxy(), HAS_GATEWAY_PROXY);
         // unless the configuration says otherwise
         let mut own = parse("gateway_proxy = false\n");
         own.add_bundle_rules(Some(&machine), &Decisions::machine());

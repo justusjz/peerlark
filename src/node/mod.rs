@@ -33,7 +33,7 @@ pub mod files;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod full_tunnel;
 // Weft's own proxy for served networks (`gateway_proxy`)
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod gateway;
 pub mod inbound;
 pub mod instance;

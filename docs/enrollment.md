@@ -502,7 +502,7 @@ list) is left out with a warning, since an unknown field may restrict it: a rule
 allowing more than it says. `peerlark print` shows the rules.
 
 **Networks it serves:** a rule with `local_cidrs` makes the machine a gateway to networks behind
-it; other devices get a route through it. On Linux, machines reach these networks through Peerlark's
+it; other devices get a route through it. On Linux and Android, machines reach these networks through Peerlark's
 gateway proxy unless their configuration says otherwise (`gateway_proxy`), so nothing needs to be
 set up on them.
 

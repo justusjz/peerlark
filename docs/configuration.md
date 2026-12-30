@@ -534,7 +534,7 @@ enrollment server manages (see "Machines" in [enrollment-server.md](enrollment-s
   the machine is connected to itself stay direct, and routes containing the address of the
   enrollment server, a lighthouse or a relay are left out unless accepted;
 - its DNS zones are used without `peerlark accept`, too;
-- `gateway_proxy` is on by default (Linux), so that the server can have it serve networks. Set
+- `gateway_proxy` is on by default (Linux and Android), so that the server can have it serve networks. Set
   `gateway_proxy = false` to do the forwarding on the system instead (see "External Routes");
 - it asks the server for changes about every minute instead of every hour.
 
@@ -1322,7 +1322,7 @@ tcpdump -ni enp2s0 icmp                 # requests to the host, and its answers
 
 #### Gateway Proxy
 
-With `gateway_proxy = true` (Linux only), the gateway reaches the networks it serves through a
+With `gateway_proxy = true` (Linux, and Android as an alpha feature), the gateway reaches the networks it serves through a
 proxy in Peerlark itself rather than through its TUN device and the system's forwarding: it ends the
 peers' TCP connections and opens its own to the hosts, sends their UDP datagrams from sockets of
 its own, and pings the hosts itself. To the hosts, everything comes from the gateway's own
@@ -1341,7 +1341,7 @@ local_cidrs = ["192.168.100.0/24"]
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `gateway_proxy` | `false` (`true` on machines, see "Machines") | Reach the networks served by `local_cidrs` through Peerlark's own proxy (Linux only); changes need a restart |
+| `gateway_proxy` | `false` (`true` on machines, see "Machines", and on Android if `local_cidrs` names any networks) | Reach the networks served by `local_cidrs` through Peerlark's own proxy (Linux and Android only); changes need a restart |
 
 What it carries:
 
