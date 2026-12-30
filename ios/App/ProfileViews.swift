@@ -12,8 +12,9 @@ struct OfferText: View {
                 .font(.footnote).foregroundStyle(.secondary)
             if offer.isDefault {
                 warning("""
-                    A default route: all of this device's traffic goes through the network, instead of the \
-                    Internet.
+                    A default route: this device's traffic of the route's kind (IPv4 or IPv6) goes through the \
+                    network, instead of the Internet. The other kind still goes directly, unless the network has a \
+                    default route for it too, and so may lookups of names that aren't the network's.
                     """)
             } else if offer.public {
                 warning(

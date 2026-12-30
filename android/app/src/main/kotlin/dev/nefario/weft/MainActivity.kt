@@ -11,6 +11,10 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyboardShortcutGroup
+import android.view.Menu
+import android.view.MotionEvent
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -66,7 +70,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -88,7 +94,9 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             window.setHideOverlayWindows(true)
         }
-        invite = inviteOf(intent)
+        // not again when the activity is made anew (e.g. turning the phone):
+        // the same link would ask to join once more
+        if (savedInstanceState == null) invite = inviteOf(intent)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 App(Profiles(this), invite) { invite = null }
@@ -509,7 +517,13 @@ private fun JoinDialog(initial: String, onClose: (Profile?) -> Unit) {
 
     val close = { profile: Profile? ->
         if (pending != 0L) Weft.cancel(pending)
+        pending = 0L
         onClose(profile)
+    }
+    // however the dialog goes (e.g. with its activity): the library doesn't
+    // keep an enrollment nobody can finish. None is pending once joined.
+    DisposableEffect(Unit) {
+        onDispose { if (pending != 0L) Weft.cancel(pending) }
     }
 
     /** What the server said: done, sign in, wait, or an error. */
@@ -589,6 +603,7 @@ private fun JoinDialog(initial: String, onClose: (Profile?) -> Unit) {
                         invite, { invite = it.trim() },
                         label = { Text(stringResource(R.string.invite_hint)) },
                         singleLine = true,
+                        keyboardOptions = secret(),
                     )
                     is Join.Confirm -> {
                         if (current.info.machine) {
@@ -668,9 +683,12 @@ private fun SignInFields(url: String, code: String, onCode: (String) -> Unit) {
     val context = LocalContext.current
     Text(stringResource(R.string.sign_in_text))
     SelectionContainer { Text(url, style = MaterialTheme.typography.bodySmall) }
-    Button(onClick = {
+    // the server chose it: only a web page, and only in a browser
+    Button(enabled = remember(url) { webPage(url) }, onClick = {
         try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE),
+            )
         } catch (e: android.content.ActivityNotFoundException) {
             copy(context, url)
         }
@@ -680,8 +698,30 @@ private fun SignInFields(url: String, code: String, onCode: (String) -> Unit) {
         code, onCode,
         label = { Text(stringResource(R.string.code_hint)) },
         singleLine = true,
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+        keyboardOptions = secret(KeyboardCapitalization.Characters),
     )
+}
+
+/**
+ * For invites and sign-in codes: the keyboard neither corrects nor learns
+ * them (what it does for a password), and the text stays readable.
+ */
+private fun secret(capitalization: KeyboardCapitalization = KeyboardCapitalization.None) = KeyboardOptions(
+    capitalization = capitalization,
+    autoCorrectEnabled = false,
+    keyboardType = KeyboardType.Password,
+)
+
+/** Whether [url] is https, or http to this device itself (for tests), like the server's own URL. */
+private fun webPage(url: String): Boolean {
+    val uri = Uri.parse(url)
+    val host = uri.host?.lowercase() ?: return false
+    return when (uri.scheme?.lowercase()) {
+        "https" -> true
+        "http" -> host == "localhost" || host == "[::1]" || host == "::1" ||
+            Regex("127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}").matches(host)
+        else -> false
+    }
 }
 
 private fun copy(context: Context, text: String) {
@@ -1115,6 +1155,30 @@ private fun IgnoreObscuredTouches() {
     DisposableEffect(view) {
         // a dialog is a window of its own: its root view gets every touch
         view.rootView.filterTouchesWhenObscured = true
-        onDispose {}
+        // that only looks at where the touch is: a window over the text
+        // (the server, the CA) and not the button would pass. The window
+        // sees every touch first.
+        val window = (view.parent as? DialogWindowProvider)?.window
+            ?.takeIf { Build.VERSION.SDK_INT < Build.VERSION_CODES.S }
+        val before = window?.callback
+        val ours = before?.let { UnobscuredTouches(it) }
+        if (window != null && ours != null) window.callback = ours
+        onDispose {
+            if (window != null && window.callback === ours) window.callback = before
+        }
     }
+}
+
+/** [inner], without the touches that come while another app's window covers any part of this one. */
+private class UnobscuredTouches(private val inner: Window.Callback) : Window.Callback by inner {
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val obscured = MotionEvent.FLAG_WINDOW_IS_OBSCURED or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED
+        return if (event.flags and obscured != 0) false else inner.dispatchTouchEvent(event)
+    }
+
+    // the interface's own, which `by` leaves as they are
+    override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>?, menu: Menu?, deviceId: Int) =
+        inner.onProvideKeyboardShortcuts(data, menu, deviceId)
+
+    override fun onPointerCaptureChanged(hasCapture: Boolean) = inner.onPointerCaptureChanged(hasCapture)
 }

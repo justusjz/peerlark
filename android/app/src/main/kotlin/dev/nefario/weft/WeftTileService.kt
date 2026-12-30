@@ -39,7 +39,10 @@ class WeftTileService : TileService() {
 
     override fun onClick() {
         when (State.read(this)) {
-            is State.Running, is State.Connecting, is State.Waiting -> WeftVpnService.disconnect(this)
+            // not from the lock screen: whoever holds the phone would take it
+            // out of its networks. Connecting is harmless.
+            is State.Running, is State.Connecting, is State.Waiting ->
+                if (isLocked) unlockAndRun { WeftVpnService.disconnect(this) } else WeftVpnService.disconnect(this)
             is State.Stopped, is State.Failed -> connect()
         }
     }
@@ -65,11 +68,13 @@ class WeftTileService : TileService() {
             is State.Running, is State.Connecting, is State.Waiting -> Tile.STATE_ACTIVE
             is State.Stopped, is State.Failed -> Tile.STATE_INACTIVE
         }
+        // the lock screen doesn't say which networks these are
+        val locked = isLocked
         tile.subtitle = when (state) {
-            is State.Running -> state.profile
+            is State.Running -> if (locked) getString(R.string.tile_connected) else state.profile
             is State.Connecting, is State.Waiting -> getString(R.string.tile_connecting)
             is State.Failed -> getString(R.string.tile_failed)
-            is State.Stopped -> {
+            is State.Stopped -> if (locked) null else {
                 val profiles = Profiles(this)
                 val on = profiles.on()
                 profiles.list().filter { it.id in on }.joinToString(", ") { it.name }

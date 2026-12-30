@@ -20,6 +20,7 @@
     <string name="state_running">Connected: %1$s</string>
     <string name="state_failed">Disconnected: %1$s</string>
     <string name="crashed">Peerlark crashed</string>
+    <string name="tile_connected">Connected</string>
     <string name="tile_connecting">Connecting…</string>
     <string name="tile_failed">Disconnected</string>
     <string name="state_waiting">Waiting for a new certificate for %1$s…</string>
@@ -93,7 +94,7 @@
     <string name="offers_route_via">through %1$s</string>
     <string name="offers_zone_via">names ending in this, looked up at %1$s</string>
     <string name="offers_segment">multicast in the segment %1$s: apps here and on its other devices can find each other. Also lets it through the firewall, from those devices.</string>
-    <string name="offers_default">A default route: all of this phone\'s traffic goes through the network, instead of the Internet.</string>
+    <string name="offers_default">A default route: this phone\'s traffic of the route\'s kind (IPv4 or IPv6) goes through the network, instead of the Internet. The other kind still goes directly, unless the network has a default route for it too.</string>
     <string name="offers_public_route">Public addresses: traffic to them goes through the network, instead of the Internet.</string>
     <string name="offers_public_zone">Public names: this network says where they lead, instead of the Internet.</string>
     <string name="offers_accepted">Used</string>

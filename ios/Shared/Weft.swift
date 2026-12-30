@@ -360,7 +360,7 @@ struct Offer: Equatable, Identifiable {
     var segment: String?
 
     var id: String { name }
-    /// A default route: all of the device's traffic.
+    /// A default route: all of the device's traffic of its address family.
     var isDefault: Bool { name.hasSuffix("/0") }
 }
 

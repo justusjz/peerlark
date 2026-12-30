@@ -159,7 +159,12 @@ public and go into the repository:
         --old-signer $ks weft --new-signer $ks weft-pqc
 
 `apksigner` signs only with keys in these lineages, so a release with any
-other keystore fails. The keystore goes into the secrets of the repository's
+other keystore fails. The certificates' SHA-256 digests are in
+`signing/certificates.sha256` (as `apksigner lineage --in <lineage>
+--print-certs` shows them): the release workflow compares the signed APK's
+with them, so the file changes together with the lineages. Signing is a job
+of its own (`android-sign`), which runs nothing but `apksigner` on the APK
+that the build job made. The keystore goes into the secrets of the repository's
 `release` environment (give it a deployment rule that only allows `v*`
 tags):
 
