@@ -625,7 +625,8 @@ The networks have nothing to do with each other:
   to do with the same group in `work`. Without rules of its own, a network's peers may only ping
   the node.
 - Nothing passes from one network into another through the node, whatever its routes and rules say.
-  An application's packet from the node's address in one network to a peer in another is dropped, too.
+  An application's packet from the node's address in one network to a peer in another gets the node's
+  address there (see below), so that no peer sees the others.
 - Segments of the same name are separate ones. A program's multicast goes to the network whose
   address it's sent from.
 
@@ -675,7 +676,9 @@ those of one route must be in the same one. The gateway's network only takes pac
 address there, while the system may choose another one for an application. Peerlark then puts the
 right address in, and the application's into the replies: the gateway, and what's behind it, never
 see the node's addresses in other networks. (Two applications that use the same local port for the
-same server, each from another of the node's addresses, get in each other's way.)
+same server, each from another of the node's addresses, get in each other's way.) The same goes for
+packets to the peers themselves, for which most systems choose the right address, but Android, for
+IPv4, the first one.
 
 A lighthouse in several networks can answer for the names in each of them (see "Names for Nodes"):
 `[networks.dns.serve]` in the entry of a network where it has `am_lighthouse = true`. Peers get the

@@ -1,17 +1,21 @@
-//! Our address in the right network, for packets through a gateway.
+//! Our address in the right network, for packets to its peers and through
+//! its gateways.
 //!
 //! In several networks, we have an address in each, and the system chooses
-//! which one an application's packet comes from. For a peer's address, it
-//! takes the one in the same network. But for a destination behind a
-//! gateway, it can't know in which network the gateway is, and most
-//! systems can't be told. The gateway's network has nothing to do with our
-//! other addresses, so such a packet gets our address there instead, and
-//! the replies the application's again, which only knows that one.
+//! which one an application's packet comes from. For a destination behind a
+//! gateway, it can't know in which network the gateway is, and most systems
+//! can't be told. For a peer's address, most take the one in the same
+//! network, but not all: the routes of Android's VPNs are in a table of
+//! their own, without a source, and Linux then takes the device's first
+//! IPv4 address, wherever the packet goes. The peer's network has nothing
+//! to do with our other addresses, so such a packet gets our address there
+//! instead, and the replies the application's again, which only knows that
+//! one.
 //!
 //! Only the address changes, never the port. Two applications with the same
 //! port, each at another of our addresses, that talk to the same port of the
-//! same host behind a gateway get in each other's way: the last one to send
-//! gets the replies. The system picks the ports, so that's rare.
+//! same host get in each other's way: the last one to send gets the replies.
+//! The system picks the ports, so that's rare.
 
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
@@ -50,7 +54,7 @@ struct Entry {
 }
 
 /// The flows whose packets have another address of ours in the tunnel. Empty
-/// unless we're in several networks and use gateways.
+/// unless we're in several networks.
 #[derive(Default)]
 pub struct Translations {
     map: papaya::HashMap<Key, Entry>,
@@ -137,7 +141,7 @@ impl Translations {
         true
     }
 
-    /// A packet of ours goes through a gateway from the right address: so
+    /// A packet of ours comes from the right address already: so
     /// the replies are for that one, whoever had the ports before.
     pub fn as_is(&self, packet: &[u8]) {
         if self.is_empty() {

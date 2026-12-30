@@ -218,17 +218,15 @@ fn nothing_passes_between_the_networks() {
     sim.advance(Duration::from_secs(1));
     assert_eq!(dropped(&sim) - before, 4);
     assert_eq!(sim.payloads(BOTH).len(), 2);
-    // nor does it send from its address in one into the other
+    // nor does it send for a peer in one into the other, as a served
+    // network's
     let before = sim.nodes[BOTH].tx.bad_source;
-    sim.send_to(BOTH, peers[1], b"from A's address into B");
-    send_from(&mut sim, BOTH, b, peers[0], b"from B's address into A");
-    // or for a peer in one, as a served network's
     send_from(&mut sim, BOTH, peers[0], peers[1], b"forwarded into B");
     // or by a route, to an address in B, although none of its peers
     let elsewhere = "fd0b:0:0:7::1".parse().unwrap();
     sim.send_to(BOTH, elsewhere, b"for B through A");
     sim.advance(Duration::from_secs(1));
-    assert_eq!(sim.nodes[BOTH].tx.bad_source - before, 4);
+    assert_eq!(sim.nodes[BOTH].tx.bad_source - before, 2);
     assert!(sim.payloads(IN_A).is_empty() && sim.payloads(IN_B).is_empty());
 }
 
@@ -570,12 +568,34 @@ fn gateways_work_in_any_network() {
         assert_eq!(addresses(&mut sim, BOTH), [(host, us)]);
     }
     assert_eq!(sim.nodes[BOTH].tx.bad_source, 0);
-    // but not to a peer itself: applications have the right address there
-    let peer = sim.nodes[IN_B].overlay;
-    send_from(&mut sim, BOTH, a, peer, b"no");
-    sim.advance(Duration::from_secs(1));
-    assert!(addresses(&mut sim, IN_B).is_empty());
-    assert_eq!(sim.nodes[BOTH].tx.bad_source, 1);
+}
+
+/// Nor does every system choose the right address for a peer itself
+/// (Android doesn't, with IPv4): the peer only sees the one in its network.
+#[test]
+fn peers_are_reached_from_any_of_our_addresses() {
+    let mut sim = two_networks(|_, _| {});
+    sim.advance(Duration::from_secs(6));
+    let ours = [sim.nodes[BOTH].overlay, both_in_b()];
+    let ends = |sim: &mut Sim, i: usize| {
+        let delivered = std::mem::take(&mut sim.nodes[i].delivered);
+        let at = |p: &[u8], i: usize| Ipv6Addr::from(<[u8; 16]>::try_from(&p[i..i + 16]).unwrap());
+        let ends = delivered.iter().map(|p| (at(p, 8), at(p, 24)));
+        ends.collect::<Vec<_>>()
+    };
+    for (n, peer) in [IN_A, IN_B].into_iter().enumerate() {
+        let there = sim.nodes[peer].overlay;
+        // the wrong one, the right one, and the wrong one again
+        for us in [ours[1 - n], ours[n], ours[1 - n]] {
+            send_from(&mut sim, BOTH, us, there, b"hello");
+            sim.advance(Duration::from_secs(2));
+            assert_eq!(ends(&mut sim, peer), [(ours[n], there)]);
+            send_from(&mut sim, peer, there, ours[n], b"answer");
+            sim.advance(Duration::from_secs(1));
+            assert_eq!(ends(&mut sim, BOTH), [(there, us)]);
+        }
+    }
+    assert_eq!(sim.nodes[BOTH].tx.bad_source, 0);
 }
 
 /// A new certificate with another address is like another network: the

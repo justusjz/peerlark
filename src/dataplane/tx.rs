@@ -565,22 +565,22 @@ pub fn process_tun_message_to(
             stats.bad_source += 1;
             return;
         }
-        // our own packet to a network behind the peer
+        // our own packet, not one of a network we serve
         let translations = &conntrack.translations;
-        let routed = !multicast && own.contains(src) && !tunnel.addresses().contains(&dst);
+        let from_us = !multicast && own.contains(src);
         let partial = hdr.flags & VIRTIO_NET_HDR_F_NEEDS_CSUM != 0;
         // the address we took from it, if another one is right there
         let mut original = None;
         if sources.is_foreign(src) {
             // from our address in another network than the peer's: only the
             // system chose it, which can't know better
-            let ours = own.first_like(src, &sources).filter(|_| routed);
+            let ours = own.first_like(src, &sources).filter(|_| from_us);
             if !ours.is_some_and(|ours| translations.out(packet, partial, ours, tick)) {
                 stats.bad_source += 1;
                 return;
             }
             original = Some(src);
-        } else if routed {
+        } else if from_us {
             translations.as_is(packet);
         }
         // before telling the application about its packet

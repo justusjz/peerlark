@@ -661,8 +661,8 @@ fn deliver_checked(
             return;
         }
     }
-    // through a gateway, to an address of ours in its network that isn't the
-    // application's
+    // to our address in the peer's network, where the application has
+    // another one
     if multicast.is_none() {
         ctx.conntrack.translations.back(packet, ctx.tick);
     }

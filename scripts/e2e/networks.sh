@@ -142,6 +142,18 @@ peerlark status > status.out
 grep -q "enrollment:  home, https://10.9.0.1:8443" status.out || fail "no enrollment home"
 grep -q "enrollment:  work, https://10.9.0.2:8443" status.out || fail "no enrollment work"
 
+echo "== the system chooses the wrong address"
+# as on Android: the VPN's routes are in a table of their own, without a
+# source, so that packets come from the first address, home's
+tun=$(in_ns device ip route show 10.43.0.0/24 | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+in_ns device ip route add 10.43.0.0/24 dev "$tun" table 100
+in_ns device ip rule add prio 100 to 10.43.0.0/24 lookup 100
+in_ns device ip route get $WORK_NODE | grep -q "src 10\.42\." || fail "not the wrong address"
+reaches $WORK_NODE || fail "work doesn't answer home's address"
+in_ns device ip rule del prio 100
+in_ns device ip route flush table 100
+reaches $WORK_NODE || fail "work doesn't answer the right address anymore"
+
 echo "== each network's server"
 peerlark refresh > refresh.out && fail "refreshed, but which one?"
 grep -q "home, work" refresh.out || fail "without a name: $(cat refresh.out)"
