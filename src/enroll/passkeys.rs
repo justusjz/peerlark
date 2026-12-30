@@ -7,7 +7,7 @@
 //! sends back with the second, so that any replica can take it; it's
 //! valid for `CEREMONY_LIFETIME`, and used once. Anyone can start a
 //! sign-in: each client only a few at a time, and when there are too many,
-//! the oldest one makes way (see `put_ceremony`). The relying party is the
+//! one of whoever has the most makes way (see `put_ceremony`). The relying party is the
 //! server's URL: its host is the RP ID, its origin the only one allowed
 //! (so passkeys need a domain name; browsers refuse IP addresses).
 //!
@@ -23,10 +23,10 @@ use webauthn_rs::prelude::{
 
 use std::net::IpAddr;
 
-use crate::enroll::{http::Request, http::Response, server::client_network};
+use crate::enroll::{http::Request, http::Response};
 use crate::enroll::{
     message::{hex, parse_hex_bytes},
-    store::{AdminPasskey, AdminSession, Result, StoreError},
+    store::{AdminPasskey, AdminSession, Result, StoreError, sign_in_origin},
     web::{Db, Site, api_error, json, start_session},
 };
 
@@ -36,7 +36,7 @@ const CEREMONY_LIFETIME: u64 = 300;
 /// starts ceremonies without a session (counted apart, so that those don't
 /// keep admins from adding passkeys).
 const MAX_CEREMONIES: u64 = 64;
-/// Sign-ins in progress at most, and of one client (see `client_network`).
+/// Sign-ins in progress at most, and of one client (see `client_id`).
 const MAX_SIGN_INS: u64 = 256;
 const MAX_SIGN_INS_PER_CLIENT: u64 = 8;
 /// Passkeys per admin at most, and the longest label.
@@ -89,9 +89,11 @@ enum By<'a> {
 }
 
 /// A client in a sign-in's ID, after its 16 random bytes: what counts the
-/// client's sign-ins, with the table as it is.
+/// client's sign-ins, with the table as it is. An IPv4 address, or the /48
+/// of an IPv6 one (see `sign_in_origin`): whoever has one usually has all
+/// of it, and its /64s would be as many clients.
 fn client_id(ip: IpAddr) -> [u8; 16] {
-    match client_network(ip) {
+    match sign_in_origin(ip) {
         IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
         IpAddr::V6(v6) => v6.octets(),
     }
@@ -102,9 +104,9 @@ fn client_id(ip: IpAddr) -> [u8; 16] {
 /// Sign-ins aren't refused for those of other clients: anyone can start
 /// them, and could keep the admins from signing in that way, with a
 /// request every few seconds. One client only has a few at a time, and
-/// when all clients' are too many, the oldest one is dropped: to push out
-/// an admin's, in the seconds it takes, takes many requests from many
-/// addresses, all the time.
+/// when all clients' are too many, the oldest one of the client with the
+/// most is dropped: an admin's own, one or two, stays while others have
+/// more, wherever they come from.
 fn put_ceremony(
     db: &mut impl Db,
     by: &By,
@@ -135,7 +137,7 @@ fn put_ceremony(
             By::Admin(name) => Some(*name),
             By::Client(_) => {
                 while tx.count_passkey_ceremonies(started, false)? >= MAX_SIGN_INS {
-                    tx.drop_oldest_passkey_sign_in()?;
+                    tx.drop_passkey_sign_in_of_most()?;
                 }
                 None
             }
@@ -351,6 +353,70 @@ pub fn remove(
     Ok(json(200, &serde_json::json!({})))
 }
 
+/// As much of a passkey's ID as `peerlark-server passkeys` shows, and at
+/// least takes for one (hexadecimal digits).
+pub const SHOWN_ID: usize = 16;
+
+/// `peerlark-server passkeys remove`: the passkeys `which` names, each
+/// by its label or by the start of its ID (`all`: every one), and with
+/// them all sessions of whose they were, as `remove` does. For when no
+/// admin can sign in to do it, or should. Err says which of `which` isn't
+/// one passkey: none is removed then.
+pub fn remove_on_server(
+    db: &mut impl Db,
+    which: &[String],
+    all: bool,
+    now: u64,
+) -> Result<std::result::Result<Vec<AdminPasskey>, String>> {
+    let removed = db.tx(|tx| {
+        let passkeys = tx.admin_passkeys()?;
+        let mut removed: Vec<&AdminPasskey> = Vec::new();
+        for name in which {
+            // an ID first: a label may read like another one's ID
+            let by_id = |p: &&AdminPasskey| name.len() >= SHOWN_ID && hex(&p.id).starts_with(name);
+            let mut found: Vec<_> = passkeys.iter().filter(by_id).collect();
+            if found.is_empty() {
+                found = passkeys.iter().filter(|p| p.label == *name).collect();
+            }
+            match found[..] {
+                [passkey] => removed.push(passkey),
+                [] => return Ok(Err(format!("no passkey {name:?}"))),
+                _ => return Ok(Err(format!("several passkeys are {name:?}: give the ID"))),
+            }
+        }
+        if all {
+            removed = passkeys.iter().collect();
+        }
+        let mut ended = Vec::new();
+        for passkey in &removed {
+            // (false: named twice)
+            if tx.delete_admin_passkey(&passkey.id)? {
+                let sessions = tx.delete_admin_sessions(Some(&passkey.name), None)?;
+                ended.push(((*passkey).clone(), sessions));
+            }
+        }
+        Ok(Ok(ended))
+    })?;
+    let removed = match removed {
+        Ok(removed) => removed,
+        Err(e) => return Ok(Err(e)),
+    };
+    for (passkey, ended) in &removed {
+        db.note(
+            now,
+            format!(
+                "{}'s passkey {:?} was removed on the server, which ended {ended} of their \
+                 sessions",
+                passkey.name, passkey.label
+            ),
+        )?;
+    }
+    Ok(Ok(removed
+        .into_iter()
+        .map(|(passkey, _)| passkey)
+        .collect()))
+}
+
 /// `passkey-login/begin`, without a session: the options for
 /// `navigator.credentials.get` with every admin's passkeys, and the
 /// ceremony's ID.
@@ -443,7 +509,7 @@ pub fn login_finish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::enroll::store::Store;
+    use crate::enroll::store::{Store, Transaction as _};
 
     /// Review of Dec 23: 64 requests every five minutes, from anyone, kept
     /// every admin from signing in with a passkey.
@@ -455,21 +521,21 @@ mod tests {
                 .unwrap()
                 .map_err(|response| response.status)
         };
-        // one client has a few at a time, in all of its /64
+        // one client has a few at a time, in all of its /48
         let mine: Vec<Vec<u8>> = (0..MAX_SIGN_INS_PER_CLIENT)
-            .map(|i| begin(&format!("2001:db8::{i:x}"), 1000).unwrap())
+            .map(|i| begin(&format!("2001:db8:0:{i:x}::1"), 1000).unwrap())
             .collect();
-        assert_eq!(begin("2001:db8::ffff", 1000), Err(429));
-        assert!(begin("2001:db8:0:1::1", 1000).is_ok());
+        assert_eq!(begin("2001:db8:0:ffff::1", 1000), Err(429));
+        assert!(begin("2001:db8:1::1", 1000).is_ok());
         let admin = begin("192.0.2.1", 1001).unwrap();
         assert_eq!(begin("2001:db8::ffff", 1001), Err(429));
         // and again once they're over
         assert!(begin("2001:db8::ffff", 1001 + CEREMONY_LIFETIME).is_ok());
-        // many clients: the oldest one makes way for the newest
+        // many clients, each with one: the oldest one makes way
         let oldest = begin("192.0.2.1", 2000).unwrap();
         let second = begin("192.0.2.2", 2000).unwrap();
         for i in 0..MAX_SIGN_INS - 2 {
-            assert!(begin(&format!("2001:db8:1:{i:x}::1"), 2001).is_ok(), "{i}");
+            assert!(begin(&format!("2001:db8:{i:x}::1"), 2001).is_ok(), "{i}");
         }
         let newest = begin("192.0.2.3", 2002).unwrap();
         let mut take = |id: &[u8], now| take_ceremony(&mut store, &hex(id), now).unwrap();
@@ -481,6 +547,94 @@ mod tests {
         assert!(take(&mine[0], 2003).is_none());
     }
 
+    /// Clients that fill the table, each with as many as it may have,
+    /// pushed out the sign-in of an admin, who never got to finish it.
+    #[test]
+    fn who_has_the_most_sign_ins_makes_way() {
+        let mut store = Store::memory();
+        let mut begin = |ip: &str, now: u64| {
+            put_ceremony(&mut store, &By::Client(ip.parse().unwrap()), "{}", now)
+                .unwrap()
+                .unwrap()
+        };
+        // the oldest of all
+        let admin = begin("192.0.2.1", 1000);
+        let mut theirs = Vec::new();
+        for site in 0..MAX_SIGN_INS / MAX_SIGN_INS_PER_CLIENT + 2 {
+            for i in 0..MAX_SIGN_INS_PER_CLIENT {
+                theirs.push(begin(&format!("2001:db8:{site:x}:{i:x}::1"), 1001 + i));
+            }
+        }
+        let mut take = |id: &[u8]| take_ceremony(&mut store, &hex(id), 1010).unwrap();
+        assert!(take(&admin).is_some());
+        // the first of the first sites went, for the last sites'
+        assert!(take(&theirs[0]).is_none());
+        assert!(take(theirs.last().unwrap()).is_some());
+    }
+
+    /// Passkeys stayed when every session was ended on the server, with
+    /// nothing there to remove them.
+    #[test]
+    fn passkeys_are_removed_on_the_server() {
+        let mut store = Store::memory();
+        let add = |store: &mut Store, id: &[u8], name: &str, label: &str| {
+            let passkey = AdminPasskey {
+                id: id.to_vec(),
+                name: name.into(),
+                label: label.into(),
+                passkey: "{}".into(),
+                created: 1000,
+                used: None,
+            };
+            store.tx(|tx| tx.put_admin_passkey(&passkey)).unwrap();
+        };
+        let left = |store: &mut Store| -> Vec<String> {
+            let passkeys = store.tx(|tx| tx.admin_passkeys()).unwrap();
+            passkeys.into_iter().map(|p| p.label).collect()
+        };
+        add(&mut store, &[0x11; 16], "alice", "key");
+        add(&mut store, &[0x22; 16], "bob", "key");
+        add(&mut store, &[0x33; 16], "bob", "phone");
+        add(&mut store, &[0x44; 16], "carol", "3333333333333333");
+        let remove = |store: &mut Store, which: &[&str], all: bool| {
+            let which: Vec<String> = which.iter().map(|w| w.to_string()).collect();
+            remove_on_server(store, &which, all, 2000)
+                .unwrap()
+                .map(|removed| removed.len())
+        };
+        // none unless all are one passkey each
+        assert!(
+            remove(&mut store, &["phone", "key"], false)
+                .unwrap_err()
+                .contains("several")
+        );
+        assert!(
+            remove(&mut store, &["phone", "nokia"], false)
+                .unwrap_err()
+                .contains("no passkey")
+        );
+        // not by a few digits of an ID
+        assert!(remove(&mut store, &["2222"], false).is_err());
+        assert_eq!(left(&mut store).len(), 4);
+        // by ID before by label; once, if named twice
+        let bobs = "33".repeat(8);
+        assert_eq!(remove(&mut store, &[&bobs, "phone"], false), Ok(1));
+        assert_eq!(left(&mut store), ["key", "key", "3333333333333333"]);
+        assert_eq!(
+            remove(&mut store, &["3333333333333333", &"22".repeat(16)], false),
+            Ok(2)
+        );
+        assert_eq!(left(&mut store), ["key"]);
+        let audit = store.tx(|tx| tx.audit_log(1)).unwrap();
+        assert_eq!(
+            audit[0].1,
+            "bob's passkey \"key\" was removed on the server, which ended 0 of their sessions"
+        );
+        add(&mut store, &[0x55; 16], "bob", "key");
+        assert_eq!(remove(&mut store, &[], true), Ok(2));
+        assert!(left(&mut store).is_empty());
+    }
+
     /// Sign-ins don't keep admins from adding passkeys, nor do an admin's
     /// registrations make way for them.
     #[test]
@@ -490,7 +644,7 @@ mod tests {
             .unwrap()
             .unwrap();
         for i in 0..MAX_SIGN_INS + 1 {
-            let ip = format!("2001:db8:1:{i:x}::1").parse().unwrap();
+            let ip = format!("2001:db8:{i:x}::1").parse().unwrap();
             assert!(
                 put_ceremony(&mut store, &By::Client(ip), "{}", 1001)
                     .unwrap()

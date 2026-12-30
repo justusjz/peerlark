@@ -421,7 +421,8 @@ pub fn create_link(db: &mut impl Db, url: &str, name: &str, now: u64) -> Result<
 
 /// End the sessions of `name` (None: everyone's), and their links that
 /// nobody used yet (`weft-server logout`): how many sessions there were.
-/// Passkeys stay: the web interface removes those.
+/// Passkeys stay: the web interface removes those, or `weft-server
+/// passkeys remove`.
 pub fn sign_out(db: &mut impl Db, name: Option<&str>, now: u64) -> Result<usize> {
     let ended = db.tx(|tx| {
         match name {
@@ -515,13 +516,17 @@ impl Site<'_> {
     }
 
     /// Whether a POST comes from our own pages: from the network's URL, or
-    /// before there is one, from the host it was sent to.
+    /// before there is one, from the host it was sent to. The URL may be
+    /// from before new ones were stored as browsers have them (see
+    /// `settings::canonical_url`), or `--url`'s, as typed.
     fn same_origin(&self, request: &Request) -> bool {
         let Some(sender) = request.origin.as_deref() else {
             return false;
         };
         match self.url {
-            Some(url) => sender == origin(url),
+            Some(url) => {
+                origin(&settings::canonical_url(sender)) == origin(&settings::canonical_url(url))
+            }
             None => {
                 let sender = sender.split_once("://").map(|(_, host)| host);
                 sender.is_some() && sender == request.host.as_deref()
@@ -977,10 +982,15 @@ fn set_sign_in(
                         String::from_utf8_lossy(&stored)
                     )));
                 }
+                // nor does the old one's word count for what's in
+                // progress, or its users' codes for the new one's
+                tx.forget_signed_in(true)?;
             }
             tx.set_meta("oidc_issuer", config.issuer.as_bytes())?;
         } else {
             tx.set_meta("oidc_client_secret", b"")?;
+            // nobody enrolls anymore for having signed in
+            tx.forget_signed_in(false)?;
         }
         network.oidc = oidc;
         settings::store_settings(tx, &network, &ca).map_err(StoreError::new)?;
@@ -1520,6 +1530,38 @@ mod tests {
             let cookie = site.session_cookie("t");
             assert_eq!(cookie.contains("; Secure"), secure, "{cookie}");
             assert_eq!(cookie.starts_with("__Host-weft-admin=t;"), secure);
+        }
+    }
+
+    /// A URL from before new ones were stored as browsers have them, or
+    /// `--url`'s: its origin is still the browser's.
+    #[test]
+    fn origins_of_urls_as_typed() {
+        let mut request = request("POST", "/admin/api/login", "", None);
+        for (url, origin, same) in [
+            ("https://Weft.Example.com", "https://weft.example.com", true),
+            (
+                "https://weft.example.com:443/",
+                "https://weft.example.com",
+                true,
+            ),
+            (
+                "https://weft.example.com:8443",
+                "https://weft.example.com",
+                false,
+            ),
+            ("https://weft.example.com", "http://weft.example.com", false),
+            ("https://weft.example.com", "https://evil.example", false),
+            ("http://127.0.0.1:8080", "http://127.0.0.1:8080", true),
+        ] {
+            let site = Site {
+                url: Some(url),
+                secure: true,
+                status: None,
+                sign_in: None,
+            };
+            request.origin = Some(origin.into());
+            assert_eq!(site.same_origin(&request), same, "{url} {origin}");
         }
     }
 
@@ -2071,7 +2113,33 @@ mod tests {
             assert_eq!(answer.status, status, "{issuer}");
             assert_eq!(secret(&mut store).as_deref(), Some("s3cret"));
         }
-        // another issuer, without users
+        // another issuer, without users: what the old one's left goes
+        let left = |store: &mut Store| {
+            let tx = store.begin().unwrap();
+            let record = crate::enroll::store::UserRecord {
+                groups: vec![],
+                refresh: Some(zeroize::Zeroizing::new("token".into())),
+                checked: 1003,
+                reauth: false,
+                claim: None,
+            };
+            tx.put_user("sub", &record).unwrap();
+            tx.put_sign_in("state", b"enrollment", "verifier", 1003)
+                .unwrap();
+            tx.commit().unwrap();
+        };
+        let gone = |store: &mut Store| {
+            let tx = store.begin().unwrap();
+            tx.user("sub").unwrap().is_none() && tx.count_sign_ins(0, b"e", None).unwrap().0 == 0
+        };
+        left(&mut store);
+        let same = post(
+            &mut store,
+            "sign-in",
+            config("https://idp.example.com/", ""),
+        );
+        assert_eq!(same.status, 200);
+        assert!(!gone(&mut store));
         let ok = post(
             &mut store,
             "sign-in",
@@ -2088,10 +2156,13 @@ mod tests {
                 b"https://other.example.com"
             );
         }
+        assert!(gone(&mut store));
+        left(&mut store);
         assert_eq!(
             post(&mut store, "sign-in", serde_json::json!({ "off": true })).status,
             200
         );
+        assert!(gone(&mut store));
         assert_eq!(get(&mut store)["oidc"], serde_json::Value::Null);
         // on again: the secret is gone with it
         assert_eq!(

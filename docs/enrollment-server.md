@@ -38,7 +38,7 @@ interface (see "The Web Interface"):
 
 ```
 # the secret for the database (any text; its first line counts)
-head -c 32 /dev/urandom | base64 > /etc/peerlark/server.secret
+(umask 077; head -c 32 /dev/urandom | base64 > /etc/peerlark/server.secret)
 peerlark-server run --secret-file /etc/peerlark/server.secret --listen '[::]:443' \
   --tls-certificate /etc/peerlark/tls/fullchain.pem --tls-key /etc/peerlark/tls/privkey.pem \
   --lighthouse --lighthouse-endpoint weft.example.com:4242
@@ -64,7 +64,7 @@ the web interface doesn't have yet (lighthouses and relays of your own, `[hosts]
 # the CA (asks for a passphrase to encrypt its key; put it into a file for passphrase_file)
 peerlark ca --name "example online CA" --out ca
 # the secret for the database (any text; its first line counts)
-head -c 32 /dev/urandom | base64 > /etc/peerlark/server.secret
+(umask 077; head -c 32 /dev/urandom | base64 > /etc/peerlark/server.secret)
 peerlark-server import --config server.toml --secret-file /etc/peerlark/server.secret
 peerlark-server run --secret-file /etc/peerlark/server.secret --listen '[::]:443' \
   --tls-certificate /etc/peerlark/tls/fullchain.pem --tls-key /etc/peerlark/tls/privkey.pem \
@@ -113,7 +113,7 @@ Each option can also be an environment variable, e.g. `PEERLARK_SERVER_SECRET_FI
 | `--listen` | `[::]:8080` | TCP address and port for HTTP(S). It takes 256 connections at once, 32 of one address (an IPv6 /64 counts as one) and 96 of an IPv6 /48; a request has 5 seconds for its head and 20 for all of it, and when all connections are taken, the oldest one without a head makes way for a new one |
 | `--tls-certificate`, `--tls-key` | none | The TLS certificate chain and key (PEM), e.g. from Let's Encrypt; TLS 1.3 only. Without them, plain HTTP: only behind a reverse proxy that does TLS |
 | `--forwarded` | off | Take the client's address from `X-Forwarded-For` (only behind a reverse proxy that sets it): for the audit log and the per-address limits (an IPv6 /64 counts as one address; at most 32 requests of one at a time, and 96 of an IPv6 /48, then 429). Then `--listen` must be reachable only by the proxy (e.g. `127.0.0.1:8080` with the proxy on the same machine, or a port that isn't published, as in the compose file): anyone who reaches it directly can claim any address. |
-| `--admin` | `/run/weft/server.sock`, on macOS `/var/run/weft/server.sock`, on Windows `\\.\pipe\weft-server` | The admin socket (named pipe), for `peerlark-server code`, `invite`, `devices`, `remove`, `login`, `logout` and `audit` (which take `--admin` too) |
+| `--admin` | `/run/weft/server.sock`, on macOS `/var/run/weft/server.sock`, on Windows `\\.\pipe\weft-server` | The admin socket (named pipe), for `peerlark-server code`, `invite`, `devices`, `remove`, `login`, `logout`, `passkeys` and `audit` (which take `--admin` too) |
 | `--url` | none | The server's URL, as devices and browsers reach it (e.g. `https://weft.example.com`): in invites and sign-in links. The setup in the web interface doesn't ask for it then, and it takes the place of the URL a network was set up with (devices enrolled before keep using the old one, so it must keep working for them). Without it, the setup asks |
 | `--lighthouse` and `--lighthouse-...` | off | This replica's own lighthouse, see below |
 
@@ -284,11 +284,13 @@ A sign-in starts a session: a cookie (`HttpOnly`, `SameSite=Strict`, and with an
 which ends after 2 hours
 unused, or 12 hours at most, or when signing out. `peerlark-server logout --name alice` ends alice's
 sessions, wherever she's signed in, and the links for her that nobody used yet; `--all` everyone's
-(passkeys stay: remove those on the "Passkeys" page). The database only keeps SHA-256 hashes of the
+(passkeys stay: remove those on the "Passkeys" page, or with `peerlark-server passkeys remove`). The database only keeps SHA-256 hashes of the
 links' and sessions' secrets, so a copy of it signs no one in. Requests that change something
 carry a token of their session (`X-CSRF-Token`), and the server refuses a POST that doesn't come
 from its own origin (the `Origin` header has to match `url`, or before the setup, the `Host` the
-request went to).
+request went to). The setup stores the URL as browsers write it (the host in lowercase, without
+`:443`). Where browsers come over HTTPS (as for the cookie's `Secure`), the server's answers carry
+`Strict-Transport-Security` for a year.
 
 Once signed in, an admin can add passkeys (the "Passkeys" page: a security key, or a phone's or
 computer's screen lock), and sign in with one of them later, without a link ("Sign in with a
@@ -300,9 +302,14 @@ can remove every passkey (a lost key, say), which also ends the other sessions o
 (not the one that removes it); links keep working, so losing all passkeys locks no
 one out. The database keeps the passkeys' public keys, and each ceremony's state between its two
 requests, for 5 minutes (so any replica can take the second one): at most 64 at a time for
-adding passkeys, and for signing in, which anyone can start, 8 of one address (an IPv6 /64 counts
-as one) and 256 in all, the oldest one making way for a new one. The
+adding passkeys, and for signing in, which anyone can start, 8 of one address (an IPv6 /48 counts
+as one) and 256 in all, the oldest one of whoever has the most making way for a new one. The
 audit log records added and removed passkeys and each sign-in with one.
+
+On the server, `peerlark-server passkeys` lists every admin's passkeys (whose, its label, when it
+was added, and the start of its ID), and `peerlark-server passkeys remove <label or ID>...`
+removes some, by label or by the start of the ID (`--all`: everyone's), with the sessions of
+whose they were: for when nobody can sign in to the "Passkeys" page anymore, or shouldn't.
 
 ## Signing In With OIDC
 
@@ -330,7 +337,9 @@ endpoint: it needs no ID token. It reads the provider's discovery document
 (`<issuer>/.well-known/openid-configuration`) at startup, or when the settings change; while it
 can't, it logs why (the "Signing in" page shows it too), runs without signing in, and tries again
 every minute. It talks to
-the provider with TLS 1.3 only, trusting the system's roots.
+the provider with TLS 1.3 only, trusting the system's roots. The endpoints the discovery document
+names have to be `https://` URLs (`http://` to a loopback address only if the issuer itself is at
+one, for tests).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
@@ -349,7 +358,8 @@ userinfo again: new groups go into the next certificates. If the provider refuse
 the user no longer passes `allowed_groups` and `allowed_domains`, the user's devices have to sign
 in again (`peerlark reauth` on the device), each one for itself: until then, they get no new
 certificates and bundles, and drop out when their certificate expires. If the provider can't be reached, nothing changes. A
-provider that gives no refresh token can't be checked: then its users stay in until removed.
+provider that gives no refresh token can't be checked: then its users stay in until removed. The
+server's log and the audit log say so the first time such a user signs in.
 
 Some providers, e.g. Microsoft Entra, put groups only into the ID token, not into userinfo: with
 them, `allowed_groups` and `groups` find no groups.

@@ -15,6 +15,7 @@ use clap::{
 use crate::{
     enroll::{
         lighthouse,
+        passkeys::SHOWN_ID,
         reference::{self, AdminRequest, DEFAULT_ADMIN},
     },
     node::{cli::parse_duration, files},
@@ -73,7 +74,7 @@ struct Cli {
 struct AdminArgs {
     /// The server's admin socket (named pipe on Windows), as given to
     /// peerlark-server run
-    #[arg(long, env = "PEERLARK_SERVER_ADMIN", default_value = DEFAULT_ADMIN)]
+    #[arg(long, env = "PEERLARK_SERVER_ADMIN", default_value = DEFAULT_ADMIN, global = true)]
     admin: String,
 }
 
@@ -226,7 +227,8 @@ enum ServerCommand {
         name: String,
     },
     /// End sessions of the web interface, and the sign-in links nobody
-    /// used yet: of one name, or of everyone. Passkeys stay
+    /// used yet: of one name, or of everyone. Passkeys stay (see
+    /// passkeys remove)
     Logout {
         #[command(flatten)]
         server: AdminArgs,
@@ -236,6 +238,14 @@ enum ServerCommand {
         /// Everyone's
         #[arg(long)]
         all: bool,
+    },
+    /// List the passkeys admins sign in to the web interface with, or
+    /// remove some
+    Passkeys {
+        #[command(flatten)]
+        server: AdminArgs,
+        #[command(subcommand)]
+        command: Option<PasskeysCommand>,
     },
     /// Restrict the CA to the network's address ranges, for a network from
     /// before new ones were from the start: devices then refuse its
@@ -264,6 +274,20 @@ enum ServerCommand {
     /// `peerlark run` starts `peerlark node`: not for starting by hand
     #[command(hide = true)]
     Node,
+}
+
+#[derive(Subcommand)]
+enum PasskeysCommand {
+    /// Remove passkeys, and end the sessions of whose they were (sign-in
+    /// links keep working)
+    Remove {
+        /// Their labels, or IDs (or the start of them, as listed)
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        passkeys: Vec<String>,
+        /// Every admin's
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 /// Run the command line of `peerlark-server`.
@@ -370,6 +394,26 @@ pub fn main() -> io::Result<()> {
             safe_println!("ended {} sessions", response.ended.unwrap_or_default());
             Ok(())
         }
+        ServerCommand::Passkeys { server, command } => {
+            let (remove, all) = match command {
+                Some(PasskeysCommand::Remove { passkeys, all }) => (passkeys, all),
+                None => (Vec::new(), false),
+            };
+            let removes = all || !remove.is_empty();
+            let request = AdminRequest::Passkeys { remove, all };
+            let response = reference::admin(&server.admin()?, &request)?;
+            for passkey in &response.passkeys {
+                let id = passkey.id.get(..SHOWN_ID).unwrap_or(&passkey.id);
+                safe_println!(
+                    "{id}  {}  {:?}  {} {}",
+                    passkey.name,
+                    passkey.label,
+                    if removes { "removed, added" } else { "added" },
+                    files::format_time(passkey.created)
+                );
+            }
+            Ok(())
+        }
         ServerCommand::RestrictCa { server } => {
             let response = reference::admin(&server.admin()?, &AdminRequest::RestrictCa)?;
             safe_println!("the CA now signs only for {}", response.networks.join(", "));
@@ -378,6 +422,9 @@ pub fn main() -> io::Result<()> {
         ServerCommand::Audit { server, last } => {
             let response = reference::admin(&server.admin()?, &AdminRequest::Audit { last })?;
             for (time, text) in response.audit {
+                // one entry, one line: text from elsewhere in one doesn't
+                // pass for another
+                let text = text.replace('\n', "\\n").replace('\t', "\\t");
                 safe_println!("{}\t{}", files::format_time(time), for_terminal(&text));
             }
             Ok(())
@@ -394,6 +441,36 @@ mod tests {
     #[test]
     fn command_line() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn passkeys_commands() {
+        let parse = |args: &[&str]| {
+            let args = ["peerlark-server", "passkeys"].iter().chain(args);
+            match Cli::try_parse_from(args).map(|cli| cli.command) {
+                Ok(ServerCommand::Passkeys { server, command }) => Some((server.admin, command)),
+                _ => None,
+            }
+        };
+        let (admin, command) = parse(&[]).unwrap();
+        assert!(admin == DEFAULT_ADMIN && command.is_none());
+        // --admin wherever it's put
+        for args in [
+            &["--admin", "/x", "remove", "key", "0123"][..],
+            &["remove", "key", "--admin", "/x", "0123"],
+        ] {
+            let (admin, command) = parse(args).unwrap();
+            let Some(PasskeysCommand::Remove { passkeys, all }) = command else {
+                panic!("{args:?}");
+            };
+            assert!(admin == "/x" && passkeys == ["key", "0123"] && !all);
+        }
+        assert!(matches!(
+            parse(&["remove", "--all"]),
+            Some((_, Some(PasskeysCommand::Remove { all: true, .. })))
+        ));
+        assert!(parse(&["remove"]).is_none());
+        assert!(parse(&["remove", "--all", "key"]).is_none());
     }
 
     #[test]

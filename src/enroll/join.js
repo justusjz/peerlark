@@ -13,13 +13,15 @@
   }
   var server = field("server");
   var ca = field("ca");
-  var code = field("code");
+  // an invite for everyone (who signs in) has no code; one that's there
+  // isn't empty
+  var code = fields.has("code") ? field("code") || null : "";
   var origin = null;
   try {
     origin = new URL(server).origin;
   } catch (e) {}
   // only invites to this server: a link here mustn't lead elsewhere
-  if (!server || origin !== location.origin || !ca || !code) {
+  if (!server || origin !== location.origin || !ca || code === null) {
     document.getElementById("invite-box").hidden = true;
     document.getElementById("bad").hidden = false;
     return;
@@ -30,9 +32,10 @@
     "weft://enroll?server=" +
     encodeURIComponent(server) +
     "&ca=" +
-    encodeURIComponent(ca) +
-    "&code=" +
-    encodeURIComponent(code);
+    encodeURIComponent(ca);
+  if (code) {
+    invite += "&code=" + encodeURIComponent(code);
+  }
   if (field("machine") === "1") {
     invite += "&machine=1";
   }

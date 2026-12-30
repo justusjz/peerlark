@@ -12,7 +12,10 @@ use std::{
     io::{self, Write},
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -29,7 +32,7 @@ use crate::{
         legacy,
         lighthouse::{self, Lighthouse, LighthouseConfig},
         message::{Invite, hex},
-        oidc::{OidcConfig, Provider, pkce, query_param},
+        oidc::{OidcConfig, Provider, pkce, query_param, said},
         server::{Context, PendingInfo, SignInError, User},
         settings,
         store::{Server, Store},
@@ -55,10 +58,12 @@ pub const DEFAULT_ADMIN: &str = if cfg!(windows) {
 /// The database, unless another one is configured.
 const DATABASE_FILE: &str = "server.db";
 /// Sign-ins in progress at the OIDC provider: at most this many, each for
-/// at most this long (seconds).
+/// at most this long (seconds). Beyond, one of whoever has the most makes
+/// room (see `Tx::make_room_for_sign_in`): anyone can start them, and
+/// would keep everyone from signing in with a full table otherwise.
 const MAX_SIGN_INS: usize = 8192;
-/// Sign-ins in progress for one client's enrollments at most (see
-/// `client_network`), so that it can't take all of them either.
+/// Sign-ins in progress for the enrollments from one place at most (see
+/// `store::sign_in_origin`), so that it can't take all of them either.
 const MAX_SIGN_INS_PER_CLIENT: usize = 64;
 /// Sign-ins in progress for one enrollment at most (each visit of its
 /// page starts one): one pending enrollment can't take all of them.
@@ -199,6 +204,14 @@ pub enum AdminRequest {
     },
     /// Restrict the CA to the network's address ranges.
     RestrictCa,
+    /// The web interface's passkeys: listed, or those that `remove` names
+    /// (`all`: every one) removed.
+    Passkeys {
+        #[serde(default)]
+        remove: Vec<String>,
+        #[serde(default)]
+        all: bool,
+    },
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -222,6 +235,19 @@ pub struct AdminResponse {
     /// The networks the CA is restricted to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub networks: Vec<String>,
+    /// The web interface's passkeys, or those removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passkeys: Vec<PasskeyInfo>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PasskeyInfo {
+    pub id: String,
+    /// Whose.
+    pub name: String,
+    pub label: String,
+    /// When it was added.
+    pub created: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -301,9 +327,12 @@ pub fn run(mut config: RunOptions) -> io::Result<()> {
     });
     let (jobs, http_jobs) = unbounded::<Job>();
     let (sign_in_jobs, sign_in_requests) = unbounded::<SignInJob>();
+    // (before the setup: as the cookie)
+    let https = Arc::new(AtomicBool::new(web::secure(config.url.as_deref(), secure)));
     let web = Web {
         jobs,
         sign_ins: sign_in_jobs,
+        https: https.clone(),
     };
     let forwarded = config.forwarded;
     let tls_on = tls.is_some();
@@ -328,8 +357,10 @@ pub fn run(mut config: RunOptions) -> io::Result<()> {
     let tx = store.begin()?;
     let (mut network, ca, key) = settings::load(&tx)?.ok_or_else(|| invalid("no configuration"))?;
     tx.commit()?;
+    // (the setup stores --url's as `settings::canonical_url` has it)
     if let Some(url) = &config.url
         && *url != network.url
+        && settings::canonical_url(url) != network.url
     {
         log::info!(
             url = url.as_str(), set_up_with = network.url.as_str();
@@ -342,6 +373,7 @@ pub fn run(mut config: RunOptions) -> io::Result<()> {
     let ca_fingerprint = key.public_key().fingerprint();
     let url = settings.url.clone();
     let secure = web::secure(Some(&url), secure);
+    https.store(secure, Ordering::Relaxed);
     let check_interval = network.check_interval()?;
     let issuer = network.oidc.as_ref().map(|oidc| oidc.issuer.clone());
     let mut server = Server::new(settings, key, Users::new(check_interval), store)?;
@@ -774,6 +806,7 @@ impl Waiting<'_> {
                             login(store, self.url.unwrap_or_default(), &name)
                         }
                         AdminRequest::Logout { name } => logout(store, name.as_deref()),
+                        AdminRequest::Passkeys { remove, all } => passkeys(store, &remove, all),
                         _ => AdminResponse::error(
                             "the network isn't set up yet: peerlark-server login --name <you> prints \
                              a link to the web interface, which sets it up",
@@ -827,6 +860,33 @@ fn logout(db: &mut impl web::Db, name: Option<&str>) -> AdminResponse {
             ended: Some(ended),
             ..AdminResponse::default()
         },
+        Err(e) => AdminResponse::error(e.to_string()),
+    }
+}
+
+/// The web interface's passkeys (see `passkeys`): without those that
+/// `remove` names (`all`: every one), which are the answer then.
+fn passkeys(db: &mut impl web::Db, remove: &[String], all: bool) -> AdminResponse {
+    let passkeys = if remove.is_empty() && !all {
+        db.tx(|tx| tx.admin_passkeys()).map(Ok)
+    } else {
+        crate::enroll::passkeys::remove_on_server(db, remove, all, now())
+    };
+    match passkeys {
+        Ok(Ok(passkeys)) => AdminResponse {
+            ok: true,
+            passkeys: passkeys
+                .into_iter()
+                .map(|p| PasskeyInfo {
+                    id: hex(&p.id),
+                    name: p.name,
+                    label: p.label,
+                    created: p.created,
+                })
+                .collect(),
+            ..AdminResponse::default()
+        },
+        Ok(Err(e)) => AdminResponse::error(e),
         Err(e) => AdminResponse::error(e.to_string()),
     }
 }
@@ -890,11 +950,11 @@ fn handle_sign_in(server: &mut Server<Users>, job: SignInJob, now: u64) -> Box<d
             let begun = match server.pending_info(&enrollment, now) {
                 Ok(Some(info)) => server.transaction(|_, tx| {
                     let (all, for_it, from) = tx.count_sign_ins(before, &enrollment, info.ip)?;
-                    if all >= MAX_SIGN_INS
-                        || for_it >= MAX_SIGN_INS_PER_ENROLLMENT
-                        || from >= MAX_SIGN_INS_PER_CLIENT
-                    {
+                    if for_it >= MAX_SIGN_INS_PER_ENROLLMENT || from >= MAX_SIGN_INS_PER_CLIENT {
                         return Ok(Begun::Busy);
+                    }
+                    if all >= MAX_SIGN_INS {
+                        tx.make_room_for_sign_in(info.ip)?;
                     }
                     tx.put_sign_in(&state, &enrollment, &verifier, now)?;
                     Ok(Begun::Started)
@@ -932,7 +992,7 @@ fn handle_sign_in(server: &mut Server<Users>, job: SignInJob, now: u64) -> Box<d
                 .and_then(|info| info.ok_or(SignInError::Unknown))
                 .and_then(|info| {
                     let code = server.signed_in(&enrollment, user.clone(), now)?;
-                    server.transaction(|users, tx| {
+                    let unchecked = server.transaction(|users, tx| {
                         users.signed_in(tx, &user, refresh.clone(), now)
                     })?;
                     server.apply_groups(&user.id, now)?;
@@ -948,6 +1008,21 @@ fn handle_sign_in(server: &mut Server<Users>, job: SignInJob, now: u64) -> Box<d
                             user.id, user.display
                         ),
                     )?;
+                    if unchecked {
+                        log::warn!(
+                            user = user.id.as_str();
+                            "the OIDC provider gave no refresh token (offline_access) for a \
+                             user: they can't be checked with it, and stay in until removed"
+                        );
+                        server.note(
+                            now,
+                            format!(
+                                "the provider gave no refresh token for {:?}: they can't be \
+                                 checked with it, and stay in until their devices are removed",
+                                user.id
+                            ),
+                        )?;
+                    }
                     Ok((code, info))
                 });
             Box::new(move || {
@@ -963,6 +1038,9 @@ fn handle_sign_in(server: &mut Server<Users>, job: SignInJob, now: u64) -> Box<d
 struct Web {
     jobs: Sender<Job>,
     sign_ins: Sender<SignInJob>,
+    /// Whether browsers reach the server over HTTPS (see `web::secure`):
+    /// they're told to keep to it then.
+    https: Arc<AtomicBool>,
 }
 
 /// Ask the server's thread, and wait for its answer.
@@ -985,7 +1063,7 @@ const JOIN: &str = "<div id=\"invite-box\"><p>An invite to the Peerlark network 
     the invite again. On Linux, macOS, Windows or FreeBSD, install Peerlark, run \
     <code>peerlark enroll</code> as root, and paste the invite:</p>\
     <textarea id=\"invite\" readonly rows=\"4\" style=\"width:100%;font-family:ui-monospace,\
-    monospace\"></textarea><p>Whoever has the invite can enroll a device with it, once.</p>\
+    monospace\"></textarea><p>Whoever has the invite can enroll a device with it.</p>\
     </div><p id=\"bad\" hidden>This link holds no invite to this server: ask whoever sent it for a new one.</p>\
     <noscript><p>This page needs JavaScript to read the invite.</p></noscript>\
     <script src=\"/join.js\"></script>";
@@ -1001,6 +1079,12 @@ fn failed(status: u16, text: &str) -> Response {
     )
 }
 
+/// Whether `error` reads as one of a provider's error codes (RFC 6749
+/// 4.1.2.1: `access_denied`, `server_error`, ...), not as a text.
+fn error_code(error: &str) -> bool {
+    (1..=40).contains(&error.len()) && error.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+}
+
 fn unknown_enrollment() -> Response {
     page(
         404,
@@ -1011,6 +1095,13 @@ fn unknown_enrollment() -> Response {
 
 impl Web {
     fn handle(&self, request: http::Request) -> Response {
+        Response {
+            hsts: self.https.load(Ordering::Relaxed),
+            ..self.answer(request)
+        }
+    }
+
+    fn answer(&self, request: http::Request) -> Response {
         let path = request.target.split('?').next().unwrap_or_default();
         // signatures are checked here first, in the connection's thread:
         // requests that fail never reach the server's thread, which does
@@ -1080,9 +1171,10 @@ impl Web {
     /// the callback's, with the provider's answer): its enrollment and
     /// verifier, used up, and the code; or the page that says why not.
     ///
-    /// The sign-in first: anyone can make a link to here, and what the
-    /// provider is to have said only goes on a page for one that was
-    /// started here, not on one of this server's for anyone's text.
+    /// The sign-in first: anyone can make a link to here. What the
+    /// provider is to have said is theirs all the same (a sign-in's state
+    /// is anyone's to have, too): the page only has the error's code, if it
+    /// looks like one, and the log has the rest.
     fn returned(&self, target: &str) -> Result<(Vec<u8>, Zeroizing<String>, String), Response> {
         let Some(state) = query_param(target, "state") else {
             return Err(failed(400, "The sign-in provider sent no code."));
@@ -1096,10 +1188,21 @@ impl Web {
             ));
         };
         if let Some(error) = query_param(target, "error") {
-            let description = query_param(target, "error_description").unwrap_or(error);
+            let description = query_param(target, "error_description").unwrap_or_default();
+            log::info!(
+                error = said(&error).as_str(), description = said(&description).as_str();
+                "OIDC sign-in: the provider sent the browser back with an error"
+            );
+            let code = if error_code(&error) {
+                format!(" ({error})")
+            } else {
+                String::new()
+            };
             return Err(failed(
                 400,
-                &format!("The sign-in provider says: {description}"),
+                &format!(
+                    "The sign-in provider didn't sign you in{code}. Start again on your device."
+                ),
             ));
         }
         match query_param(target, "code") {
@@ -1348,6 +1451,7 @@ fn administer(
         }
         AdminRequest::Login { name } => login(server, url, &name),
         AdminRequest::Logout { name } => logout(server, name.as_deref()),
+        AdminRequest::Passkeys { remove, all } => passkeys(server, &remove, all),
         AdminRequest::RestrictCa => match restrict_ca(server, url) {
             Ok(Ok(networks)) => AdminResponse {
                 ok: true,
@@ -1499,14 +1603,20 @@ mod tests {
 
     /// Review of Dec 23: a link to the callback with `error_description`
     /// put anyone's text on a page of the server's, with no sign-in at all.
+    /// With one, too, which anyone can start: only the error's code is
+    /// shown.
     #[test]
-    fn the_providers_error_is_only_shown_for_a_sign_in() {
+    fn the_providers_error_is_only_shown_as_its_code() {
         let (jobs, _requests) = unbounded();
         let (sign_ins, taken) = unbounded();
-        let web = Web { jobs, sign_ins };
+        let web = Web {
+            jobs,
+            sign_ins,
+            https: Arc::new(AtomicBool::new(false)),
+        };
         // the server's thread: one sign-in in progress, taken once
         thread::spawn(move || {
-            let mut known = vec!["s1", "s2", "s3"];
+            let mut known = vec!["s1", "s2", "s3", "s4", "s5"];
             for job in taken {
                 if let SignInJob::Take { state, reply } = job {
                     let found = known.iter().position(|k| *k == state);
@@ -1520,7 +1630,7 @@ mod tests {
             assert_eq!(page.status, 400);
             String::from_utf8(page.body).unwrap()
         };
-        const SAYS: &str = "error=denied&error_description=Call+0123+now";
+        const SAYS: &str = "error=access_denied&error_description=Call%200123%20now";
         for target in [
             format!("/oidc/callback?{SAYS}"),
             format!("/oidc/callback?state=other&{SAYS}"),
@@ -1528,9 +1638,20 @@ mod tests {
             assert!(!text(&target).contains("0123"), "{target}");
         }
         let said = text(&format!("/oidc/callback?state=s1&{SAYS}"));
-        assert!(said.contains("The sign-in provider says: Call 0123 now"));
+        assert!(said.contains("sign you in (access_denied)."));
+        assert!(!said.contains("0123"));
         // it's used up
-        assert!(!text(&format!("/oidc/callback?state=s1&{SAYS}")).contains("0123"));
+        assert!(!text(&format!("/oidc/callback?state=s1&{SAYS}")).contains("access_denied"));
+        // text in the code's place
+        for (state, error) in [("s4", "Call%200123%20now"), ("s5", "call_0123")] {
+            let said = text(&format!("/oidc/callback?state={state}&error={error}"));
+            assert!(said.contains("sign you in. Start"), "{said}");
+            assert!(!said.contains("0123"), "{said}");
+        }
+        assert!(error_code("server_error"));
+        assert!(!error_code(""));
+        assert!(!error_code(&"a".repeat(41)));
+        assert!(!error_code("Access_denied"));
         assert!(text("/oidc/callback?state=s2").contains("sent no code"));
         let (enrollment, verifier, code) =
             web.returned("/oidc/callback?code=c%2B&state=s3").unwrap();
@@ -1538,6 +1659,33 @@ mod tests {
             (enrollment, verifier.as_str(), code.as_str()),
             (vec![7], "v", "c+")
         );
+    }
+
+    /// Browsers that come over HTTPS are told to keep to it; not where the
+    /// URL is plain HTTP (a loopback address, for tests).
+    #[test]
+    fn https_sites_send_hsts() {
+        for https in [true, false] {
+            let (jobs, _requests) = unbounded();
+            let (sign_ins, _taken) = unbounded();
+            let web = Web {
+                jobs,
+                sign_ins,
+                https: Arc::new(AtomicBool::new(https)),
+            };
+            let request = http::Request {
+                method: "GET".into(),
+                target: "/join".into(),
+                body: Vec::new(),
+                ip: "192.0.2.9".parse().unwrap(),
+                cookie: None,
+                origin: None,
+                host: None,
+                csrf: None,
+            };
+            let response = web.handle(request);
+            assert_eq!((response.status, response.hsts), (200, https));
+        }
     }
 
     /// Review of Dec 23: the audit log only had what a user is called,
@@ -1593,11 +1741,17 @@ mod tests {
         let mut server = server.borrow_mut();
         handle_sign_in(&mut server, job, 1001)();
         assert!(done.recv().unwrap().is_ok());
-        let audit = server.audit_log(1).unwrap();
+        let audit = server.audit_log(2).unwrap();
         assert_eq!(
             audit[0].1,
             "the provider's user \"sub-123\" signed in as \"alice\", for an enrollment from \
              192.0.2.9"
+        );
+        // and that they can't be checked, without a refresh token
+        assert_eq!(
+            audit[1].1,
+            "the provider gave no refresh token for \"sub-123\": they can't be checked with \
+             it, and stay in until their devices are removed"
         );
     }
 }

@@ -186,6 +186,15 @@ fn valid_url(url: &str) -> bool {
     valid_https(url)
 }
 
+/// Whether `url` will do as an endpoint the discovery document of
+/// `issuer` names: over https, unless the issuer itself is at a loopback
+/// address over http (tests). Another issuer's document could otherwise
+/// send the server, with the client secret, to what listens on its own
+/// machine.
+fn valid_endpoint(issuer: &str, url: &str) -> bool {
+    valid_url(url) && (url.starts_with("https://") || !issuer.starts_with("https://"))
+}
+
 fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key)?.as_str().map(str::to_owned)
 }
@@ -236,7 +245,7 @@ impl Provider {
         }
         let endpoint = |key: &str| {
             text(&document, key)
-                .filter(|url| valid_url(url))
+                .filter(|url| valid_endpoint(&config.issuer, url))
                 .ok_or_else(|| invalid(format!("the discovery document has no valid {key}")))
         };
         Ok(Provider {
@@ -348,7 +357,7 @@ impl Provider {
     pub fn userinfo(&self, access: &str) -> Result<UserInfo, String> {
         let value = get_json(&self.agent, &self.userinfo, Some(access))?;
         parse_userinfo(&value, &self.groups_claim)
-            .ok_or_else(|| "the userinfo answer has no subject".into())
+            .ok_or_else(|| "the userinfo answer has no valid subject".into())
     }
 
     /// Whether `info` may sign in, and as which user: an error says why
@@ -432,13 +441,28 @@ fn tokens(answer: &Value) -> Option<Tokens> {
     })
 }
 
+/// The longest text of the provider's that is logged.
+const MAX_SAID: usize = 256;
+/// The longest subject (OpenID Connect Core 2: 255 ASCII characters).
+const MAX_SUBJECT: usize = 255;
+
+/// What the provider said, for the logs: one line, and not all of a long
+/// answer. It's the provider's text, or whoever's it passes on.
+pub fn said(text: &str) -> String {
+    text.chars()
+        .take(MAX_SAID)
+        .map(|c| if escaped(c) { ' ' } else { c })
+        .collect()
+}
+
 /// The error of a token endpoint's answer (RFC 6749 5.2), for the log.
 fn token_error(answer: &Value) -> String {
-    match (text(answer, "error"), text(answer, "error_description")) {
+    let error = match (text(answer, "error"), text(answer, "error_description")) {
         (Some(error), Some(description)) => format!("{error}: {description}"),
         (Some(error), None) => error,
         _ => "the token endpoint refused".into(),
-    }
+    };
+    said(&error)
 }
 
 fn parse_userinfo(value: &Value, groups_claim: &str) -> Option<UserInfo> {
@@ -451,7 +475,11 @@ fn parse_userinfo(value: &Value, groups_claim: &str) -> Option<UserInfo> {
         _ => Vec::new(),
     };
     Some(UserInfo {
-        sub: text(value, "sub").filter(|s| !s.is_empty())?,
+        // it's the user's ID, in the database and the audit log: none that
+        // would read as something else there
+        sub: text(value, "sub")
+            .filter(|s| !s.is_empty() && s.len() <= MAX_SUBJECT)
+            .filter(|s| !s.chars().any(escaped))?,
         email: text(value, "email"),
         // some providers send it as a string
         email_verified: matches!(value.get("email_verified"), Some(Value::Bool(true)))
@@ -551,6 +579,49 @@ mod tests {
         assert!(info.email_verified);
         assert_eq!(info.groups, ["staff"]);
         assert!(parse_userinfo(&serde_json::json!({"email": "a@b.c"}), "groups").is_none());
+        // subjects are IDs: one line, of a length
+        for sub in [
+            "a\nb",
+            "a\tb",
+            "a\u{1b}[2Jb",
+            "a\u{202e}b",
+            &"a".repeat(256),
+        ] {
+            let value = serde_json::json!({ "sub": sub });
+            assert!(parse_userinfo(&value, "groups").is_none(), "{sub:?}");
+        }
+        let value = serde_json::json!({ "sub": "a".repeat(255) });
+        assert!(parse_userinfo(&value, "groups").is_some());
+    }
+
+    #[test]
+    fn the_providers_errors_are_one_short_line() {
+        let answer = serde_json::json!({
+            "error": "invalid_grant",
+            "error_description": format!("revoked\n2026-01-01\talice removed bob {}", "x".repeat(4096)),
+        });
+        let error = token_error(&answer);
+        assert!(error.starts_with("invalid_grant: revoked 2026-01-01 alice removed bob xxx"));
+        assert_eq!(error.chars().count(), MAX_SAID);
+        assert_eq!(token_error(&Value::Null), "the token endpoint refused");
+    }
+
+    #[test]
+    fn endpoints_are_https_unless_the_issuer_is_local() {
+        let https = "https://idp.example";
+        assert!(valid_endpoint(https, "https://idp.example/token"));
+        assert!(valid_endpoint(https, "https://other.example/token?x=1"));
+        // the server's own machine
+        assert!(!valid_endpoint(https, "http://127.0.0.1:8200/v1/token"));
+        assert!(!valid_endpoint(https, "http://localhost/token"));
+        assert!(!valid_endpoint(https, "http://[::1]:2375/token"));
+        assert!(!valid_endpoint(https, "http://idp.example/token"));
+        // a provider for tests
+        let local = "http://127.0.0.1:9000";
+        assert!(valid_endpoint(local, "http://127.0.0.1:9000/token"));
+        assert!(valid_endpoint(local, "https://idp.example/token"));
+        assert!(!valid_endpoint(local, "http://idp.example/token"));
+        assert!(!valid_endpoint(local, "ftp://127.0.0.1/token"));
     }
 
     #[test]

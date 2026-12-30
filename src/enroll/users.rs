@@ -101,15 +101,21 @@ impl Users {
         }
     }
 
-    /// `user` signed in (at enrollment, or again).
+    /// `user` signed in (at enrollment, or again): true if that's when it
+    /// turned out that the provider gives no refresh token for them, so
+    /// they can't be checked (once: not each time they sign in after).
     pub fn signed_in(
         &self,
         tx: &Tx,
         user: &User,
         refresh: Option<Zeroizing<String>>,
         now: u64,
-    ) -> Result<()> {
-        let mut record = tx.user(&user.id)?.unwrap_or(UserRecord {
+    ) -> Result<bool> {
+        let known = tx.user(&user.id)?;
+        // new, or refused with the token they had; who is known without
+        // one otherwise was told of before
+        let unchecked = refresh.is_none() && known.as_ref().is_none_or(|r| r.reauth);
+        let mut record = known.unwrap_or(UserRecord {
             groups: Vec::new(),
             refresh: None,
             checked: now,
@@ -125,7 +131,8 @@ impl Users {
         record.reauth = false;
         // a check in progress has the old token: its outcome is stale
         record.claim = None;
-        tx.put_user(&user.id, &record)
+        tx.put_user(&user.id, &record)?;
+        Ok(unchecked && record.refresh.is_none())
     }
 
     /// The users with devices due for a check, with their refresh tokens:
@@ -179,7 +186,12 @@ impl Users {
             Outcome::Refused(reason) => {
                 record.reauth = true;
                 record.refresh = None;
-                Some(format!("{id} has to sign in again: {reason}"))
+                // the provider's words, and its subject: one line of the
+                // audit log, whatever they are
+                Some(format!(
+                    "{id:?} has to sign in again: {}",
+                    crate::enroll::oidc::said(&reason)
+                ))
             }
             Outcome::Unavailable { reason, refresh } => {
                 if refresh.is_some() {
@@ -391,6 +403,27 @@ mod tests {
         let _ = users.due(&tx, 50000).unwrap()[0].2;
         assert!(users.due(&tx, 50000 + CLAIM_LIFETIME).unwrap().is_empty());
         assert_eq!(users.due(&tx, 50001 + CLAIM_LIFETIME).unwrap().len(), 1);
+        // without a refresh token, a user can't be checked: said once
+        let dave = |users: &Users, refresh, now| {
+            users.signed_in(&tx, &user("dave"), refresh, now).unwrap()
+        };
+        assert!(dave(&users, None, 60000));
+        assert!(!dave(&users, None, 60001));
+        assert!(!dave(&users, token("r6"), 60002));
+        // the old one is kept
+        assert!(!dave(&users, None, 60003));
+        device_of(&tx, "dave");
+        let due = users.due(&tx, 70000).unwrap();
+        let claim = due.iter().find(|job| job.0 == "dave").unwrap().2;
+        let refused = Outcome::Refused("revoked\n1970-01-01 00:00:00\tforged".into());
+        let text = users.checked(&tx, "dave", claim, refused, 70000).unwrap();
+        // (one line of the audit log, whatever the provider said)
+        assert_eq!(
+            text.as_deref(),
+            Some("\"dave\" has to sign in again: revoked 1970-01-01 00:00:00 forged")
+        );
+        assert!(dave(&users, None, 70001));
+        assert!(!dave(&users, token("r7"), 70002));
         // users of one issuer aren't another's
         assert_eq!(
             Users::check_issuer(&tx, Some("https://idp.example")).unwrap(),

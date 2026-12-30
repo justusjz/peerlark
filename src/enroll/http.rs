@@ -95,6 +95,9 @@ pub struct Response {
     pub cookies: Vec<String>,
     /// `Cache-Control`, if not `no-store`.
     pub cache: Option<&'static str>,
+    /// With `Strict-Transport-Security`: browsers reach the site over
+    /// HTTPS (see `web::secure`), and are to keep doing so.
+    pub hsts: bool,
 }
 
 impl Response {
@@ -106,6 +109,7 @@ impl Response {
             location: None,
             cookies: Vec::new(),
             cache: None,
+            hsts: false,
         }
     }
 
@@ -694,6 +698,13 @@ fn headers(response: &Response) -> Result<HeaderMap, header::InvalidHeaderValue>
     ] {
         headers.insert(name, HeaderValue::from_str(value)?);
     }
+    if response.hsts {
+        // a year, for this host only: its subdomains aren't the server's
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
     if let Some(location) = &response.location {
         headers.insert(
             header::LOCATION,
@@ -1137,6 +1148,13 @@ mod tests {
         }
         assert!(output.contains("\r\nContent-Security-Policy: default-src 'none'; "));
         assert!(output.ends_with("\r\n\r\nhello"), "{output}");
+        // only where browsers come over HTTPS
+        assert!(!output.contains("Strict-Transport-Security"), "{output}");
+        let (_, output) = run(GET, true, || Response {
+            hsts: true,
+            ..Response::text(200, "hello")
+        });
+        assert!(output.contains("\r\nStrict-Transport-Security: max-age=31536000\r\n"));
         // larger than hyper's buffer
         let (_, output) = run(GET, true, || Response::text(200, &"x".repeat(1 << 20)));
         let (_, body) = output.split_once("\r\n\r\n").unwrap();

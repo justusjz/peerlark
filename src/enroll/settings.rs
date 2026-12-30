@@ -464,6 +464,33 @@ pub fn suggested_networks() -> Vec<String> {
     vec![ula, ipv4]
 }
 
+/// `url` as browsers have its origin: the host in lowercase, and without
+/// the port that is the scheme's own. The web interface compares the
+/// `Origin` of requests with it, and devices send the URL as their invite
+/// has it, which the server compares as it is: so a new network's URL is
+/// stored like this, and one there is stays as it was.
+pub fn canonical_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let mut authority = authority.to_ascii_lowercase();
+    let own = match scheme {
+        "https" => Some(443),
+        "http" => Some(80),
+        _ => None,
+    };
+    if let Some(i) = authority.rfind(':')
+        && !authority[i..].contains(']')
+        && own.is_some()
+        && authority[i + 1..].parse::<u16>().ok() == own
+    {
+        authority.truncate(i);
+    }
+    format!("{scheme}://{authority}{path}")
+}
+
 /// A new network: a new CA called `name` (its key made here), and settings
 /// with `url`, `networks`, the devices' names in `zone` (empty: none), and
 /// the defaults otherwise, checked.
@@ -480,7 +507,7 @@ pub fn new_network(
         ));
     }
     let settings = NetworkSettings {
-        url: url.trim().trim_end_matches('/').to_owned(),
+        url: canonical_url(url.trim().trim_end_matches('/')),
         networks: networks.iter().map(|n| n.trim().to_owned()).collect(),
         reserved: Vec::new(),
         certificate_lifetime: default_certificate_lifetime(),
@@ -780,6 +807,42 @@ mod tests {
         let toml: RouteSetting =
             toml::from_str("prefix = \"10.1.0.0/16\"\ngateway = [\"ab\", \"cd\"]").unwrap();
         assert_eq!(toml.gateways, two);
+    }
+
+    /// A URL typed with capitals, or with the scheme's port, locked the
+    /// web interface: no browser's `Origin` was the same.
+    #[test]
+    fn new_networks_have_canonical_urls() {
+        for (url, canonical) in [
+            ("https://weft.example.com", "https://weft.example.com"),
+            ("https://Weft.Example.COM", "https://weft.example.com"),
+            ("https://weft.example.com:443", "https://weft.example.com"),
+            (
+                "https://Weft.example.com:0443/Path",
+                "https://weft.example.com/Path",
+            ),
+            (
+                "https://weft.example.com:8443",
+                "https://weft.example.com:8443",
+            ),
+            ("https://weft.example.com:80", "https://weft.example.com:80"),
+            ("http://127.0.0.1:80", "http://127.0.0.1"),
+            ("http://[::1]", "http://[::1]"),
+            ("http://[2001:DB8::1]:80", "http://[2001:db8::1]"),
+            ("https://[2001:db8::443]", "https://[2001:db8::443]"),
+            ("nothing", "nothing"),
+        ] {
+            assert_eq!(canonical_url(url), canonical);
+        }
+        let networks = vec!["fd00:1::/64".to_owned()];
+        let (network, _, _) = new_network(
+            "net",
+            " https://Weft.Example.com:443/ ",
+            networks,
+            default_zone(),
+        )
+        .unwrap();
+        assert_eq!(network.url, "https://weft.example.com");
     }
 
     /// A CA from before new ones had networks is restricted once, and one

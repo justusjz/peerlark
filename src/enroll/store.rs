@@ -13,7 +13,12 @@
 //! are CBOR, as they were in the state file; whatever is looked up by is
 //! a column of its own.
 
-use std::{net::IpAddr, path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv6Addr},
+    path::Path,
+    time::Duration,
+};
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use zeroize::Zeroizing;
@@ -42,6 +47,17 @@ pub type Server<D> = crate::weft_enroll::server::Server<D, Store>;
 /// transactions.
 pub trait Directory: for<'a> crate::weft_enroll::server::Directory<Tx<'a>> {}
 impl<D: for<'a> crate::weft_enroll::server::Directory<Tx<'a>>> Directory for D {}
+
+/// Whose sign-ins at the provider count together: an IPv4 address's, or
+/// those of the /48 network of an IPv6 one, as for the pending enrollments
+/// that make room (the server's `pending_origin`). A site often has a /48:
+/// its /64s, each a client of its own, would take every sign-in.
+pub fn sign_in_origin(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => Ipv6Addr::from_bits(v6.to_bits() & (u128::MAX << 80)).into(),
+        v4 => v4,
+    }
+}
 
 fn malformed(what: &str) -> StoreError {
     StoreError::new(format!("malformed {what}"))
@@ -1030,6 +1046,10 @@ impl Transaction for Tx<'_> {
 
     fn delete_pending(&self, id: &[u8]) -> Result<()> {
         self.0.execute("DELETE FROM pending WHERE id = ?1", [id])?;
+        // its sign-ins at the provider go with it: they'd count, with
+        // nothing to sign in for
+        self.0
+            .execute("DELETE FROM oidc_sign_ins WHERE enrollment = ?1", [id])?;
         Ok(())
     }
 
@@ -1039,7 +1059,7 @@ impl Transaction for Tx<'_> {
             "DELETE FROM pending WHERE key_fingerprint = ?1",
             [key.fingerprint().as_slice()],
         )?;
-        Ok(())
+        self.drop_orphaned_sign_ins()
     }
 
     /// Whether `key` has a pending enrollment.
@@ -1060,9 +1080,10 @@ impl Transaction for Tx<'_> {
         )?;
         let from = match ip {
             None => 0,
-            Some(ip) => self.count_client(
+            Some(ip) => self.count_from(
                 "SELECT ip FROM pending WHERE device IS NULL AND ip IS NOT NULL",
                 ip,
+                client_network,
             )?,
         };
         Ok((all as usize, from))
@@ -1096,7 +1117,7 @@ impl Transaction for Tx<'_> {
             .execute("DELETE FROM pending WHERE started < ?1", [int(started)])?;
         self.0
             .execute("DELETE FROM nonces WHERE seen < ?1", [int(seen)])?;
-        Ok(())
+        self.drop_orphaned_sign_ins()
     }
 
     // nonces
@@ -1107,6 +1128,15 @@ impl Transaction for Tx<'_> {
             .0
             .prepare("SELECT nonce FROM nonces WHERE fingerprint = ?1")?;
         let rows = statement.query_map([fingerprint.as_slice()], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn nonces_since(&self, fingerprint: &Fingerprint, seen: u64) -> Result<Vec<Vec<u8>>> {
+        let mut statement = self
+            .0
+            .prepare("SELECT nonce FROM nonces WHERE fingerprint = ?1 AND seen >= ?2")?;
+        let rows =
+            statement.query_map(params![fingerprint.as_slice(), int(seen)], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1244,8 +1274,8 @@ impl Tx<'_> {
     // sign-ins at the OIDC provider in progress
 
     /// Drop those started before `before`; then how many there are, how
-    /// many for `enrollment`, and how many for enrollments from `ip`'s
-    /// client (0 if None).
+    /// many for `enrollment`, and how many for enrollments from where `ip`
+    /// is (see `sign_in_origin`; 0 if None).
     pub fn count_sign_ins(
         &self,
         before: u64,
@@ -1266,27 +1296,101 @@ impl Tx<'_> {
         )?;
         let from = match ip {
             None => 0,
-            Some(ip) => self.count_client(
+            Some(ip) => self.count_from(
                 "SELECT pending.ip FROM oidc_sign_ins
                  JOIN pending ON pending.id = oidc_sign_ins.enrollment
                  WHERE pending.ip IS NOT NULL",
                 ip,
+                sign_in_origin,
             )?,
         };
         Ok((all as usize, for_it as usize, from))
     }
 
-    /// How many of the addresses `query` gives are `ip`'s client's.
-    fn count_client(&self, query: &str, ip: IpAddr) -> Result<usize> {
-        let client = client_network(ip);
+    /// How many of the addresses `query` gives are where `ip` is, as
+    /// `place` has it.
+    fn count_from(&self, query: &str, ip: IpAddr, place: fn(IpAddr) -> IpAddr) -> Result<usize> {
+        let ours = place(ip);
         let mut statement = self.0.prepare(query)?;
         let mut rows = statement.query([])?;
         let mut count = 0;
         while let Some(row) = rows.next()? {
             let ip = row.get::<_, String>(0)?.parse::<IpAddr>().ok();
-            count += usize::from(ip.map(client_network) == Some(client));
+            count += usize::from(ip.map(place) == Some(ours));
         }
         Ok(count)
+    }
+
+    /// Drop a sign-in, for one for an enrollment from `ip`: the oldest of
+    /// whoever has the most (see `sign_in_origin`), as the server does for
+    /// pending enrollments (`Op::make_room`), so that who fills the table
+    /// loses their own, and nobody else is kept from signing in.
+    pub fn make_room_for_sign_in(&self, ip: Option<IpAddr>) -> Result<()> {
+        let mut statement = self.0.prepare(
+            "SELECT oidc_sign_ins.state, pending.ip, oidc_sign_ins.started FROM oidc_sign_ins
+             LEFT JOIN pending ON pending.id = oidc_sign_ins.enrollment",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                uint(row, 2)?,
+            ))
+        })?;
+        let sign_ins = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        // per origin: how many, and its oldest (when started, and which)
+        let mut count = HashMap::new();
+        let mut oldest = HashMap::new();
+        for (state, from, started) in &sign_ins {
+            let from = from.as_deref().and_then(|ip| ip.parse().ok());
+            let origin = from.map(sign_in_origin);
+            *count.entry(origin).or_insert(0) += 1;
+            let entry = (*started, state.as_str());
+            let oldest = oldest.entry(origin).or_insert(entry);
+            *oldest = entry.min(*oldest);
+        }
+        let ours = ip.map(sign_in_origin);
+        let most = oldest.iter().max_by_key(|&(origin, oldest)| {
+            (count[origin], *origin == ours, std::cmp::Reverse(*oldest))
+        });
+        if let Some((_, (_, state))) = most {
+            self.0
+                .execute("DELETE FROM oidc_sign_ins WHERE state = ?1", [state])?;
+        }
+        Ok(())
+    }
+
+    /// Drop the sign-ins whose pending enrollments are gone.
+    fn drop_orphaned_sign_ins(&self) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM oidc_sign_ins WHERE enrollment NOT IN (SELECT id FROM pending)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Forget what signing in at the provider left that isn't a device's:
+    /// the sign-ins in progress, who signed in for the pending
+    /// enrollments (their codes are void), and the users without devices,
+    /// with their refresh tokens. With `codes`, also the enrollment codes
+    /// made for a user: for when the provider is another one.
+    pub fn forget_signed_in(&self, codes: bool) -> Result<()> {
+        self.0.execute("DELETE FROM oidc_sign_ins", [])?;
+        self.0.execute(
+            "UPDATE pending SET sign_in_user = NULL, sign_in_display = NULL,
+                sign_in_groups = NULL, sign_in_code = NULL, sign_in_expires = NULL",
+            [],
+        )?;
+        self.0.execute(
+            "DELETE FROM users WHERE id NOT IN
+                (SELECT owner FROM devices WHERE owner IS NOT NULL AND NOT removed)",
+            [],
+        )?;
+        if codes {
+            self.0
+                .execute("DELETE FROM codes WHERE owner IS NOT NULL", [])?;
+        }
+        Ok(())
     }
 
     pub fn put_sign_in(
@@ -1540,11 +1644,16 @@ impl Tx<'_> {
         )?)
     }
 
-    /// Forget the sign-in that started first.
-    pub fn drop_oldest_passkey_sign_in(&self) -> Result<()> {
+    /// Forget a sign-in: the one that started first, of the client that
+    /// has the most (as the IDs end, see `count_passkey_sign_ins`).
+    pub fn drop_passkey_sign_in_of_most(&self) -> Result<()> {
         self.0.execute(
             "DELETE FROM passkey_ceremonies WHERE rowid =
-                (SELECT rowid FROM passkey_ceremonies WHERE name IS NULL
+                (SELECT rowid FROM passkey_ceremonies
+                 WHERE name IS NULL AND substr(id, 17) =
+                    (SELECT substr(id, 17) FROM passkey_ceremonies WHERE name IS NULL
+                     GROUP BY substr(id, 17)
+                     ORDER BY count(*) DESC, min(started), min(rowid) LIMIT 1)
                  ORDER BY started, rowid LIMIT 1)",
             [],
         )?;
@@ -1702,8 +1811,129 @@ mod tests {
         }
         let count = |ip| tx.count_sign_ins(50, b"a", ip).unwrap();
         assert_eq!(count(ip("2001:db8::ffff")), (4, 1, 2));
+        // all of a /48, which one site has
+        assert_eq!(count(ip("2001:db8:0:ffff::1")), (4, 1, 2));
+        assert_eq!(count(ip("2001:db8:1::1")), (4, 1, 0));
         assert_eq!(count(ip("::ffff:192.0.2.1")), (4, 1, 1));
         assert_eq!(count(None), (4, 1, 0));
+    }
+
+    /// Sign-ins in progress, each for a pending enrollment of its own from
+    /// `ip`: `(state, ip, started)`.
+    fn sign_ins(tx: &Tx, all: &[(&str, &str, u64)]) {
+        use crate::weft_enroll::{sign::SigningKey, storage::Kind};
+        for (state, ip, started) in all {
+            let pending = Pending {
+                kind: Kind::New {
+                    name: "n".into(),
+                    platform: "linux".into(),
+                },
+                key: SigningKey::generate().public_key().clone(),
+                started: *started,
+                ip: Some(ip.parse().unwrap()),
+                sign_in: None,
+                tries: 0,
+            };
+            tx.put_pending(state.as_bytes(), &pending).unwrap();
+            tx.put_sign_in(state, state.as_bytes(), "v", *started)
+                .unwrap();
+        }
+    }
+
+    fn sign_in_states(tx: &Tx) -> Vec<String> {
+        let mut statement =
+            tx.0.prepare("SELECT state FROM oidc_sign_ins ORDER BY state")
+                .unwrap();
+        let states = statement.query_map([], |row| row.get(0)).unwrap();
+        states.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    /// A full table kept everyone from signing in, for as long as someone
+    /// kept it full.
+    #[test]
+    fn who_has_the_most_sign_ins_makes_room() {
+        let mut store = Store::memory();
+        let tx = store.begin().unwrap();
+        sign_ins(
+            &tx,
+            &[
+                // the oldest of all, but its origin's only one
+                ("a", "192.0.2.1", 100),
+                // one /48, in three /64s
+                ("b", "2001:db8:0:1::1", 300),
+                ("c", "2001:db8:0:2::1", 200),
+                ("d", "2001:db8:0:3::1", 400),
+                ("e", "2001:db8:1::1", 150),
+                ("f", "2001:db8:1::2", 160),
+            ],
+        );
+        let ip = |text: &str| Some(text.parse::<IpAddr>().unwrap());
+        tx.make_room_for_sign_in(ip("198.51.100.1")).unwrap();
+        assert_eq!(sign_in_states(&tx), ["a", "b", "d", "e", "f"]);
+        // as many each: the oldest of all those
+        tx.make_room_for_sign_in(ip("198.51.100.1")).unwrap();
+        assert_eq!(sign_in_states(&tx), ["a", "b", "d", "f"]);
+        // or, of those with as many, whoever asks
+        sign_ins(&tx, &[("g", "2001:db8:1::3", 500)]);
+        tx.make_room_for_sign_in(ip("2001:db8:1:ffff::1")).unwrap();
+        assert_eq!(sign_in_states(&tx), ["a", "b", "d", "g"]);
+    }
+
+    #[test]
+    fn sign_ins_go_with_their_pending_enrollments() {
+        let mut store = Store::memory();
+        let tx = store.begin().unwrap();
+        sign_ins(
+            &tx,
+            &[
+                ("a", "192.0.2.1", 100),
+                ("b", "192.0.2.2", 200),
+                ("c", "192.0.2.3", 300),
+                ("d", "192.0.2.4", 400),
+            ],
+        );
+        tx.put_sign_in("a2", b"a", "v", 100).unwrap();
+        tx.delete_pending(b"a").unwrap();
+        assert_eq!(sign_in_states(&tx), ["b", "c", "d"]);
+        let key = tx.pending(b"b").unwrap().unwrap().key;
+        tx.delete_pending_of(&key).unwrap();
+        assert_eq!(sign_in_states(&tx), ["c", "d"]);
+        // expired
+        tx.clean(350, 0).unwrap();
+        assert_eq!(sign_in_states(&tx), ["d"]);
+    }
+
+    #[test]
+    fn what_signing_in_left_is_forgotten() {
+        use crate::weft_enroll::storage::SignIn;
+        let mut store = Store::memory();
+        let tx = store.begin().unwrap();
+        sign_ins(&tx, &[("a", "192.0.2.1", 100)]);
+        let mut pending = tx.pending(b"a").unwrap().unwrap();
+        pending.sign_in = Some(SignIn {
+            user: User {
+                id: "sub".into(),
+                display: "alice".into(),
+                groups: vec![],
+            },
+            code: "123456".into(),
+            expires: 700,
+        });
+        tx.put_pending(b"a", &pending).unwrap();
+        let record = UserRecord {
+            groups: vec![],
+            refresh: Some(Zeroizing::new("token".into())),
+            checked: 1,
+            reauth: false,
+            claim: None,
+        };
+        tx.put_user("sub", &record).unwrap();
+        tx.forget_signed_in(true).unwrap();
+        assert!(sign_in_states(&tx).is_empty());
+        let pending = tx.pending(b"a").unwrap().unwrap();
+        assert!(pending.sign_in.is_none());
+        assert_eq!(pending.started, 100);
+        assert!(tx.user("sub").unwrap().is_none());
     }
 
     #[test]
