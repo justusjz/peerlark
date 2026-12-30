@@ -2605,13 +2605,94 @@ fn peers_found_through_the_lighthouse_hide() {
     let key = sim.nodes[2].control.networks[0].contact_keys.current();
     assert_eq!(sim.nodes[0].control.records[&b].contact_key, Some(key));
     sim.send(1, 2, b"hidden");
+    // the lighthouse vouched for A's endpoint with the Punch, which this
+    // handshake used up: all of message 2 went there at once, and the
+    // tunnel is up after the three messages' ways (and the Query's), with
+    // no wait for a token in between
+    sim.advance(sim.latency * 5 + Duration::from_millis(5));
+    let a_public = Endpoint::from(addr("198.51.100.2:30002"));
+    assert!(!sim.nodes[2].control.vouched.contains(&a_public, sim.now));
+    assert_eq!(hidden_tunnels(&sim, 2, 1), [true]);
     sim.advance(Duration::from_secs(2));
     assert_eq!(sim.payloads(2), [b"hidden".to_vec()]);
     assert_eq!(hidden_tunnels(&sim, 1, 2), [true]);
     assert_eq!(hidden_tunnels(&sim, 2, 1), [true]);
-    // the lighthouse vouched for A's endpoint with the Punch
-    let a_public = Endpoint::from(addr("198.51.100.2:30002"));
-    assert!(sim.nodes[2].control.vouched.contains(&a_public, sim.now));
+}
+
+/// Hand node `to` a copy of `fragment` with handshake ID `id` from `src`,
+/// without a token.
+fn open_unproven(sim: &mut Sim, to: usize, fragment: &[u8], id: u64, src: Endpoint) {
+    let mut packet = Packet::parse(fragment).unwrap();
+    packet.header.handshake_id = id.to_le_bytes();
+    packet.header.token = NO_TOKEN;
+    let now = sim.now;
+    let packet = packet.to_vec();
+    let event = ControlEvent::Handshake { src, packet };
+    sim.nodes[to].control.handle_event(event, now);
+}
+
+/// A lighthouse's word for an endpoint is good for one handshake: whoever
+/// has the lighthouse name an address that isn't its own (its tunnel to
+/// the lighthouse follows any address it sends from) gets one message 2
+/// sent there for each Punch, not one for every message 1 it sends from
+/// there in the meantime. And a source with many handshakes in progress
+/// gets none on that word.
+#[test]
+fn a_vouched_endpoint_gets_one_handshake() {
+    let mut sim = Sim::pair();
+    let first = first_fragment(&mut sim);
+    let vouched = |sim: &Sim, id: u64, src: &Endpoint| {
+        let control = &sim.nodes[1].control;
+        control.sessions[&id.to_le_bytes()]
+            .transport
+            .is_vouched(src)
+    };
+    let waiting = |sim: &Sim, src: &Endpoint| sim.nodes[1].control.vouched.contains(src, sim.now);
+    let vouch = |sim: &mut Sim, src: &Endpoint| {
+        let now = sim.now;
+        sim.nodes[1].control.vouch(src.remote().unwrap(), now);
+    };
+
+    // the Punch first: the next handshake from there has it, no other
+    let there = udp("203.0.113.7:4242");
+    vouch(&mut sim, &there);
+    assert!(waiting(&sim, &there));
+    open_unproven(&mut sim, 1, &first, 1, there);
+    open_unproven(&mut sim, 1, &first, 2, there);
+    assert!(vouched(&sim, 1, &there) && !vouched(&sim, 2, &there));
+    assert!(!waiting(&sim, &there));
+
+    // the Punch during handshakes: the newest one has it, and none after
+    let there = udp("203.0.113.8:4242");
+    open_unproven(&mut sim, 1, &first, 4, there);
+    sim.advance(Duration::from_millis(10));
+    open_unproven(&mut sim, 1, &first, 3, there);
+    vouch(&mut sim, &there);
+    assert!(vouched(&sim, 3, &there) && !vouched(&sim, 4, &there));
+    assert!(!waiting(&sim, &there));
+    open_unproven(&mut sim, 1, &first, 5, there);
+    assert!(!vouched(&sim, 5, &there));
+
+    // a path that joins a handshake uses it up as well
+    let (one, other) = (udp("203.0.113.9:4242"), udp("203.0.113.10:4242"));
+    open_unproven(&mut sim, 1, &first, 6, one);
+    vouch(&mut sim, &other);
+    open_unproven(&mut sim, 1, &first, 6, other);
+    assert!(vouched(&sim, 6, &other) && !vouched(&sim, 6, &one));
+    assert!(!waiting(&sim, &other));
+
+    // a source with as many handshakes as it gets under load: they go
+    // on (B isn't under load), but without the lighthouse's word
+    let port = |i: usize| udp(&format!("192.0.2.1:{}", 1000 + i));
+    for i in 0..MAX_RESPONDERS_PER_SOURCE {
+        open_unproven(&mut sim, 1, &first, 100 + i as u64, port(i));
+    }
+    let late = port(MAX_RESPONDERS_PER_SOURCE);
+    vouch(&mut sim, &late);
+    open_unproven(&mut sim, 1, &first, 200, late);
+    assert!(!vouched(&sim, 200, &late));
+    vouch(&mut sim, &port(0));
+    assert!(!vouched(&sim, 100, &port(0)));
 }
 
 /// A node that doesn't accept the v3 version of each suite it accepts
@@ -3553,6 +3634,98 @@ fn reload_closes_tunnels_to_blocked_peers() {
     assert_eq!(sim.payloads(1).len(), 2);
 }
 
+/// A lighthouse and a relay forget what a node had them serve when its
+/// last tunnel goes because its certificate is no longer trusted: a node
+/// that was just blocked isn't found through the lighthouse, or relayed
+/// to, until its report and its registration would have run out.
+#[test]
+fn distrusted_nodes_are_no_longer_served() {
+    // a lighthouse blocks A
+    let mut sim = lighthouse_net(|_, _| {});
+    sim.advance(Duration::from_secs(1));
+    let (a, b) = (sim.nodes[1].overlay, sim.nodes[2].overlay);
+    assert!(sim.nodes[0].control.records.contains_key(&a));
+    let certificate = *sim.nodes[1].control.networks[0].identity.certificate.id();
+    sim.reload(0, false, |s| {
+        s.blocked.certificates.insert(certificate);
+    });
+    assert_eq!(sim.tunnels(0, 1), 0);
+    let records = &sim.nodes[0].control.records;
+    assert!(!records.contains_key(&a) && records.contains_key(&b));
+    // B no longer finds it
+    sim.send(2, 1, b"hello A");
+    sim.advance(Duration::from_secs(1));
+    assert!(sim.payloads(1).is_empty());
+    assert_eq!(sim.tunnels(2, 1), 0);
+
+    // a relay blocks B
+    let mut sim = relay_net(|_, _| {});
+    sim.advance(Duration::from_secs(1));
+    let b = sim.nodes[2].overlay;
+    assert!(sim.nodes[0].control.registrations.contains_key(&b));
+    let certificate = *sim.nodes[2].control.networks[0].identity.certificate.id();
+    sim.reload(0, false, |s| {
+        s.blocked.certificates.insert(certificate);
+    });
+    assert!(sim.nodes[0].control.registrations.is_empty());
+    assert!(!sim.nodes[0].shared.relay.targets.pin().contains(&b));
+
+    // the lighthouse trusts A's CA only for another 100 seconds
+    let ca_expiry = unix_now() + 100;
+    let mut sim = lighthouse_net(|i, s| match i {
+        0 => s.trusted = vec![(0, None), (1, Some(ca_expiry))],
+        1 => s.issuer = 1,
+        _ => {}
+    });
+    sim.advance(Duration::from_secs(50));
+    let a = sim.nodes[1].overlay;
+    assert!(sim.nodes[0].control.records.contains_key(&a));
+    // A stops reporting, so that only the expiry is left to remove it
+    // (its record would last 30 s more)
+    sim.advance(Duration::from_secs(51));
+    assert_eq!(sim.tunnels(0, 1), 0);
+    assert!(!sim.nodes[0].control.records.contains_key(&a));
+}
+
+/// A reload that removes a tunnel can remove other peers' entries with
+/// it: the one a handshake was started under, for another of the peer's
+/// addresses, while it still waits for the acknowledgement of message 3.
+/// The reload goes on without it.
+#[test]
+fn reload_survives_entries_that_go_with_a_tunnel() {
+    // in whichever order the reload looks at the two entries
+    for _ in 0..16 {
+        let mut sim = Sim::new(vec![
+            NodeSpec {
+                addresses: vec!["fd00::1/64", "10.42.0.1/24"],
+                ..spec(
+                    "fd00::1",
+                    "10.0.0.1:4242",
+                    "::ffff:10.42.0.2",
+                    "10.0.0.2:4242",
+                )
+            },
+            NodeSpec {
+                addresses: vec!["fd00::2/64", "10.42.0.2/24"],
+                ..spec("fd00::2", "10.0.0.2:4242", "fd00::1", "10.0.0.1:4242")
+            },
+        ]);
+        sim.drop = Some(drop_acks_of_message_3(1));
+        sim.send_v4(0, Ipv4Addr::new(10, 42, 0, 2), b"hello");
+        sim.advance(Duration::from_millis(200));
+        let mapped: Ipv6Addr = "::ffff:10.42.0.2".parse().unwrap();
+        assert_eq!(sim.tunnels(0, 1), 1);
+        assert!(sim.nodes[0].control.peers.contains_key(&mapped));
+        let b = *sim.nodes[1].control.networks[0].identity.certificate.id();
+        sim.reload(0, false, |s| {
+            s.blocked.certificates.insert(b);
+        });
+        assert_eq!(sim.tunnels(0, 1), 0);
+        assert!(!sim.nodes[0].control.peers.contains_key(&mapped));
+        assert!(sim.nodes[0].control.sessions.is_empty());
+    }
+}
+
 #[test]
 fn peer_blocked_during_its_handshake_gets_no_tunnel() {
     let mut sim = Sim::pair();
@@ -4326,6 +4499,84 @@ fn failed_handshakes_keep_their_places() {
 
 fn udp(addr: &str) -> Endpoint {
     Endpoint::new(addr.parse().unwrap(), None)
+}
+
+/// A hidden message 1 that passes every check and then fails in the
+/// encapsulation (its ephemeral key's curve point is invalid) keeps its
+/// place like one that got its message 2: most of the encapsulation was
+/// done by then, and whoever sent it could otherwise have the next one
+/// at once, without ever reaching a limit.
+#[test]
+fn hidden_message_1_that_fails_encapsulating_keeps_its_place() {
+    let mut sim = lighthouse_net(|_, s| hiding(s));
+    sim.advance(Duration::from_secs(1));
+    // A's message 1 for B, which doesn't get there
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let capture = captured.clone();
+    sim.drop = Some(Box::new(move |from, wire, _| match (from, wire) {
+        (1, Wire::Handshake(packet)) => {
+            capture.lock().unwrap().push(packet.clone());
+            true
+        }
+        _ => false,
+    }));
+    sim.send(1, 2, b"x");
+    sim.advance(Duration::from_millis(100));
+    let start = crate::controlplane::packet::HEADER_LEN + 4;
+    let mut fragments = std::collections::BTreeMap::new();
+    for packet in captured.lock().unwrap().iter() {
+        if let Some(Packet {
+            header:
+                Header {
+                    message: 1,
+                    hidden: true,
+                    ..
+                },
+            body: Body::Fragment { index, .. },
+        }) = Packet::parse(packet)
+        {
+            fragments.insert(index, packet[start..].to_vec());
+        }
+    }
+    let size = fragments[&0].len();
+    let message_1: Vec<u8> = fragments.into_values().flatten().collect();
+    let key = sim.nodes[2].control.networks[0].contact_keys.current();
+    let broken = crate::controlplane::handshake::with_invalid_ephemeral_key(&key, &message_1);
+    let count = broken.len().div_ceil(size) as u16;
+    let src = udp("203.0.113.7:4242");
+    let now = sim.now;
+    let control = &mut sim.nodes[2].control;
+    for n in 1..=10u64 {
+        for (index, payload) in broken.chunks(size).enumerate() {
+            let packet = Packet {
+                header: Header {
+                    message: 1,
+                    handshake_id: n.to_le_bytes(),
+                    hidden: true,
+                    token: NO_TOKEN,
+                },
+                body: Body::Fragment {
+                    index: index as u16,
+                    count,
+                    payload,
+                },
+            }
+            .to_vec();
+            control.handle_event(ControlEvent::Handshake { src, packet }, now);
+        }
+    }
+    assert!(control.responders.is_empty());
+    assert_eq!(control.budget.used(), 0);
+    assert_eq!(
+        control.handshake_counters.refused,
+        [("Kem(Invalid)".to_string(), 10)].into()
+    );
+    let spent = control.sessions.values().filter(|s| s.spent).count();
+    assert_eq!(spent, 10);
+    // until they would have given up
+    sim.drop = None;
+    sim.advance(Duration::from_secs(31));
+    assert!(!sim.nodes[2].control.sessions.values().any(|s| s.spent));
 }
 
 /// The same message 1 on several paths (e.g. directly and through a
@@ -6220,6 +6471,7 @@ fn answers_cant_alias_an_address_a_certificate_lacks() {
             relayed: false,
             unknown_to: BTreeSet::new(),
             waiting: false,
+            moved: false,
         },
     );
     control.handle_answer(lighthouse, relay, node, vec![], vec![], now);
@@ -6248,6 +6500,7 @@ fn an_answers_alias_is_no_role_and_goes_when_connecting_fails() {
             relayed: false,
             unknown_to: BTreeSet::new(),
             waiting: false,
+            moved: false,
         },
     );
     control.handle_answer(lighthouse, relay, nobody, vec![], vec![], now);
@@ -6262,6 +6515,66 @@ fn an_answers_alias_is_no_role_and_goes_when_connecting_fails() {
     assert!(control.lookups.is_empty());
     assert_eq!(control.resolve(relay), relay);
     assert!(control.aliases.is_empty() && control.unconfirmed.is_empty());
+}
+
+/// A lookup follows a lighthouse's word to another node once, for the
+/// address we asked for: Answers that lead on from node to node would
+/// leave an alias each time, of which only the last goes with the lookup.
+/// And without room, what lighthouses said goes, never what certificates
+/// say.
+#[test]
+fn answers_move_a_lookup_only_once() {
+    let mut sim = Sim::pair();
+    let lighthouse: Ipv6Addr = "fd00::99".parse().unwrap();
+    let asked: Ipv6Addr = "fd00::77".parse().unwrap();
+    let node = |i: u16| Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0x66, i);
+    let control = &mut sim.nodes[0].control;
+    let now = sim.now;
+    control.lookups.insert(
+        asked,
+        Lookup {
+            deadline: now + Duration::from_secs(5),
+            next_query: now + Duration::from_secs(5),
+            relayed: false,
+            unknown_to: BTreeSet::new(),
+            waiting: false,
+            moved: false,
+        },
+    );
+    control.handle_answer(lighthouse, asked, node(0), vec![], vec![], now);
+    for i in 0..100 {
+        control.handle_answer(lighthouse, node(i), node(i + 1), vec![], vec![], now);
+    }
+    assert_eq!(
+        control.lookups.keys().copied().collect::<Vec<_>>(),
+        [node(0)]
+    );
+    assert_eq!(control.aliases, [(asked, node(0))].into());
+    // and that one goes when the lookup ends
+    control.lighthouse_timeouts(now + Duration::from_secs(5));
+    assert!(control.lookups.is_empty());
+    assert!(control.aliases.is_empty() && control.unconfirmed.is_empty());
+
+    // a full table: the lighthouses' words make room for a certificate's,
+    // and for each other's; a table full of certificates' takes no more
+    let confirmed = |i: usize| Ipv6Addr::new(0xfd00, 0, 0, 0, 1, 0, (i >> 16) as u16, i as u16);
+    let peer: Ipv6Addr = "fd00::55".parse().unwrap();
+    for i in 0..MAX_ALIASES - 2 {
+        control.aliases.insert(confirmed(i), peer);
+    }
+    assert!(control.add_unconfirmed_alias(node(1), node(2)));
+    assert!(control.add_unconfirmed_alias(node(3), node(4)));
+    assert!(control.add_unconfirmed_alias(node(5), node(6)));
+    assert_eq!(control.resolve(node(5)), node(6));
+    assert_eq!(control.aliases.len(), MAX_ALIASES - 1);
+    assert_eq!(control.resolve(confirmed(0)), peer);
+    control.add_alias(confirmed(MAX_ALIASES - 2), peer);
+    control.add_alias(confirmed(MAX_ALIASES - 1), peer);
+    assert_eq!(control.aliases.len(), MAX_ALIASES);
+    assert!(control.unconfirmed.is_empty());
+    assert!(!control.add_unconfirmed_alias(node(1), node(2)));
+    assert_eq!(control.resolve(node(1)), node(1));
+    assert_eq!(control.resolve(confirmed(0)), peer);
 }
 
 /// A reload checks existing tunnels as a handshake would: with a new

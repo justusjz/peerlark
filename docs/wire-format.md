@@ -325,23 +325,39 @@ retransmissions. The initiator proves an endpoint's address with any packet that
 endpoint's token. The responder ignores acknowledgements for message 2 without the correct token,
 so that an attacker spoofing the initiator's address can't trigger retransmissions.
 
-**Endpoints vouched for by a lighthouse.** An endpoint also counts as proven if a lighthouse
-vouched for it recently (recommended: within 10 s): a Punch's `addr` is the endpoint of the
-requester's tunnel to the lighthouse, which the lighthouse has an authenticated tunnel with, in
-both directions (see Hole Punching). That proves the address as well as an echoed token, and it
-arrives without a round trip: the Punch goes out right after the Answer, while the requester's
-message 1 is still on its way. So the responder sends all of message 2 to such an endpoint at once,
-whether the Punch arrived before message 1 or during the handshake, and doesn't demand a token
-from it under load (the limit per source still applies, see Responder Limits). Nothing ties the
-Punch to a particular handshake: a hidden message 1 doesn't say who sent it, so the responder only
-matches the endpoint. Whoever spoofs that endpoint gets message 2 sent to the node that just asked
-the lighthouse for us, no more often than the lighthouse's limit on Punches allows. Only a Punch's
-`addr` counts, never its `addrs`, which are whatever the requester reported. When there is no
-Punch (static addresses, an older lighthouse, a Punch beyond the limit) or the responder sees
-another endpoint (behind a symmetric NAT), the amplification limit applies, and the rest of
-message 2 waits for the token: one more round trip on first contact. Without this, a hidden
-handshake would usually hit the limit, since its message 1 has no certificate in it and is a
-fraction of message 2.
+**Endpoints vouched for by a lighthouse.** A lighthouse can vouch for an endpoint: a Punch's
+`addr` is the endpoint of the requester's tunnel to the lighthouse (see Hole Punching), and the
+requester is about to send message 1 from there. That arrives without a round trip: the Punch goes
+out right after the Answer, while the requester's message 1 is still on its way. But it proves
+less than an echoed token. The lighthouse only knows that an authenticated packet arrived from
+there, and a tunnel's endpoint follows such packets (see Roaming): a node with a certificate that
+can spoof source addresses can have the lighthouse name any address, by sending its Query from
+it. So the responder takes a lighthouse's word for little, and only once:
+
+- One handshake from the endpoint, if it arrives soon (recommended: within 10 s of the Punch),
+  or the newest one in progress when the Punch arrives, gets one copy of message 2 sent there
+  beyond the amplification limit, whether the Punch came before message 1 or during the
+  handshake. The Punch is used up with that. Everything else needs the limit or the token as for
+  any endpoint: retransmissions, further handshakes from there, and locking the handshake to the
+  endpoint.
+- That handshake starts without a token under load, too. The limit per source applies (see
+  Responder Limits), and a source that has reached it gets nothing on a lighthouse's word,
+  whether the responder is under load or not.
+
+Nothing ties the Punch to a particular handshake: a hidden message 1 doesn't say who sent it, so
+the responder only matches the endpoint. So whoever spoofs that endpoint, or had the lighthouse
+name it, gets one message 2 (up to about 40 kB with the largest algorithms) sent there per Punch,
+for a message 1 of at least one fragment: no more often than the lighthouse's limit on Punches
+allows for the requester and for the target (see Hole Punching), and the requester is a node the
+lighthouse has a tunnel with, whose certificate can be blocked. Only a Punch's `addr` counts, never
+its `addrs`, which are whatever the requester reported. When there is no Punch (static addresses, an
+older lighthouse, a Punch beyond the limit) or the responder sees another endpoint (behind a
+symmetric NAT), only the amplification limit applies, and the rest of message 2 waits for the
+token: one more round trip on first contact. Without this, a hidden handshake would usually hit
+the limit, since its message 1 has no certificate in it and is a fraction of message 2. If that
+one copy is lost in part, the initiator's acknowledgement of what arrived carries the token, and
+the rest follows as on any proven endpoint; if all of it is lost, the initiator's retransmissions
+of message 1 raise the limit as usual.
 
 **Cookies.** A responder under load (for example, with too many incomplete handshakes) may refuse
 to start new handshakes for fragments without a correct token, and reply with a packet of kind
@@ -394,7 +410,8 @@ limits incomplete handshakes (recommended values in parentheses):
 - Under load, i.e. while it demands tokens (from 1024), per source (16): an IPv4 address, or an
   IPv6 /64, since that is what a single host typically gets. The token proves the address, so
   this limits real senders. Not without load, since many honest nodes behind one NAT may
-  connect at once.
+  connect at once; but a source with that many gets nothing on a lighthouse's word, with or
+  without load (see Tokens).
 - Through WebSocket connections (see WebSocket Paths), always: per connection (4), and through
   all connections together (1024), so that UDP and relayed handshakes keep the rest of the
   total. A token proves nothing about a connection, and the address behind it is unknown behind a
@@ -408,8 +425,9 @@ costs no more than a note of that endpoint, since the handshake has one buffer p
 A handshake that fails at the responder after it cost something counts as incomplete until the
 time it would have given up: one whose message 1 fails once the responder has started to verify
 its certificate's signature (e.g. the signature is wrong), one whose hidden message 1 decrypted
-and passed the checks (the responder then encapsulates and signs), and one whose message 3 doesn't
-verify.
+and passed the checks (the responder then encapsulates and signs; also if the encapsulation fails,
+e.g. for an ephemeral key with an invalid part, since most of that work may be done by then), and
+one whose message 3 doesn't verify.
 The responder drops its state and further packets with its ID, but keeps its place in every limit
 above. Otherwise the limits wouldn't bound the responder's work: whoever sent it could make it
 fail, and have the next one at once. A message 1 that is refused before that (e.g. for its
@@ -675,6 +693,10 @@ hostname, for a service that runs on all of them; whether that's intended is for
 nodes don't check it. Like `segments`, it doesn't restrict anything, so older peers may ignore it.
 `name` is no substitute: it's any text, only for people to read, so a node never gets a name in DNS
 from it.
+
+`name` and each of `groups` are any text without control characters (Unicode's category Cc, which
+has newlines and tabs); with one, the certificate is malformed. They're shown to people, in status
+output and logs, where a line break in a name would read as a line of its own.
 
 A `not_after` of 2^64 − 1 is a time that never comes, so the certificate never expires; nothing
 else treats it specially. Peerlark only creates such certificates unsigned (see Pinned Certificates):
@@ -1249,9 +1271,13 @@ The initiator, on message 2, decrypts it with the key it encrypted message 1 wit
 processes it as in the plain form (see Processing); then it derives the keys and `k3`, signs, and
 sends message 3 encrypted with `k3`.
 
-The responder, on message 3, decrypts it with `k3`, checks the initiator's certificate, including
-its own policy (for relayed handshakes, also that it is for the sender the relay names, see
-Relayed Handshakes), then verifies the signature, and creates the tunnel. A message 3 that fails
+The responder, on message 3, decrypts it with `k3`, verifies the signature with the key of the
+certificate in it, checks that certificate, including its own policy (for relayed handshakes,
+also that it is for the sender the relay names, see Relayed Handshakes), and creates the tunnel
+only if all of that passed. The order of the checks doesn't show from outside. Peerlark verifies
+the signature first, i.e. with a key no CA has vouched for yet: that costs one signature
+verification for whoever got as far as `k3`, about as much as a certificate that doesn't verify
+would cost the other way round. A message 3 that fails
 any of this ends the handshake like one whose signature doesn't verify, and counts as incomplete
 for the Responder Limits until the time it would have given up. One decapsulation per key holds
 as in the plain form.
@@ -1639,7 +1665,10 @@ its own lifetime ends.
 The receiver removes the tunnel the Close arrived on, and only that one: a Close that is delayed
 can't hit a newer tunnel, e.g. one established after a quick restart. Without a tunnel to the
 sender left, a lighthouse forgets the sender's Report and a relay its registration; a restarted
-node reports and registers again. A Close is sent once; if it gets lost, the receiver finds out
+node reports and registers again. They forget them likewise when they remove a node's last tunnel
+themselves because they stopped trusting its certificate, or because it expired: a node that was
+just blocked is no longer found through the lighthouse, nor relayed to, from then on, rather than
+until its Report and its registration would have run out. A Close is sent once; if it gets lost, the receiver finds out
 when the tunnel goes dead, as without it.
 
 Without Close, a peer keeps sending through its tunnel to a node that restarted until the tunnel
@@ -1691,7 +1720,11 @@ connect to it. It ignores an Answer that names a node it has a tunnel to whose c
 the address, and forgets what an Answer said once a handshake shows the node's certificate lacks
 it, and when the node turns out to be unreachable (no answer to the handshake, or unknown to the
 lighthouses): else a lighthouse that names a node nobody can reach would keep the node from asking
-for the address again, for good. The roles the configuration gives peers by such an address
+for the address again, for good. It follows a lighthouse's word to another node once per lookup,
+for the address it asked for, and ignores Answers that name yet another node for the one it was
+sent to: else Answers could lead it from node to node, and it would remember something for each.
+What it remembers on a lighthouse's word alone is bounded, and never displaces what certificates
+say. The roles the configuration gives peers by such an address
 (lighthouses and relays) never follow a lighthouse's word at all, only certificates: a node is
 our relay once its certificate has the configured address, and until then the address stands for
 itself (in Reports, and in what the node accepts through relays); else a lighthouse could make
@@ -1788,10 +1821,14 @@ just the same, and since they are authenticated, they can also move the tunnel t
 PUNCH packets are only for when there is no tunnel yet, and thus no keys to authenticate anything
 with.
 
-The node takes `addr` as proven for handshakes for a short while (see Tokens): the requester is
-about to send it message 1 from there, if its NAT keeps the mapping it has towards the lighthouse,
-and the node can answer with all of message 2 at once instead of waiting for a token. Unlike
-`addrs`, the requester doesn't choose it: the lighthouse has an authenticated tunnel to it. Nodes
+The node takes the lighthouse's word for `addr` for one handshake, for a short while (see
+Tokens): the requester is about to send it message 1 from there, if its NAT keeps the mapping it
+has towards the lighthouse, and the node can answer with all of message 2 at once instead of
+waiting for a token. Unlike `addrs`, the requester doesn't report it: it is where the lighthouse
+saw the requester's authenticated packets come from. That is still not proof that the requester
+receives there: a requester that can spoof source addresses can send its Query from any address,
+and the tunnel's endpoint follows it (see Roaming). So the node sends one copy of message 2 there
+on that word, once per Punch, and nothing more until the address is proven the usual way. Nodes
 only accept Punch messages from lighthouses, and limit how many addresses they punch at once.
 
 A Punch makes its target send to addresses the requester reported, which needn't be its own: so a
@@ -2247,18 +2284,21 @@ Nothing can authenticate a Packet Too Big: the router that sends it shares no ke
 The best a node could check is that it quotes one of its own packets, which only proves that its
 sender saw that packet, and anyone on the path sees them all. So a Packet Too Big from the network
 changes no limit itself. It starts a round right away (instead of at the next check, which could be
-minutes away) that probes the size it names, the current limit and the largest size, and only the
-Probes, which the tunnel authenticates, decide (as datagram packetization layer path MTU
+minutes away) that probes the size it names, the current limit (with two Probes) and the largest
+size, and only the Probes, which the tunnel authenticates, decide (as datagram packetization layer path MTU
 discovery, RFC 8899, treats it):
 
-- If the current limit gets through, the Packet Too Big was false (or the path grew again), and
-  nothing changes.
-- If it doesn't, the largest size that did becomes the limit at once (usually exactly the one the
+- If the current limit gets through, with either of its Probes, the Packet Too Big was false (or
+  the path grew again), and nothing changes.
+- If it doesn't, with neither, the largest size that did becomes the limit at once (usually exactly the one the
   Packet Too Big named), and rounds search for more room between that and the current limit. If
   nothing but the small Probe got through, they search below the size it named.
 
-So a forged Packet Too Big costs a round of Probes, never a smaller limit, and a real one lowers
-the limit within one round (three round trips, 100 ms to 1 s). Such rounds start at most once
+So a forged Packet Too Big costs a round of Probes, and a real one lowers the limit within one
+round (three round trips, 100 ms to 1 s). A forged one lowers the limit only if the path loses
+both Probes of the current limit in its round while the smaller one gets through: with one Probe,
+a single lost packet would have made the limit whatever size the forger named. The next periodic
+check finds the room again. Such rounds start at most once
 every 5 seconds per path. One that would start sooner waits, rather than being dropped, so forged
 ones can't hide a real one: it starts at most 5 seconds late, probing the smallest size any
 Packet Too Big named in the meantime.
@@ -2267,7 +2307,7 @@ To keep strangers from starting rounds on every tunnel, a Packet Too Big from th
 counts if it quotes a data packet of one of the node's tunnels to its destination: the tunnel's ID
 as the peer knows it, and a counter the node sent in the last 10 seconds. Tunnel IDs needn't be
 secret (an implementation may allocate them in sequence): an attacker who guesses one gains a round
-of Probes, nothing more.
+of Probes, like someone on the path.
 
 Errors for datagrams too large for the node's own network interface come from its own system, not
 the network: they lower the limit right away, and the next round confirms it (searching below it

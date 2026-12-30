@@ -417,6 +417,10 @@ struct Lookup {
     /// A reverse connect: a lighthouse answered, and we wait (until
     /// `deadline`) for the peer to connect to us (see `reverse_connects`).
     waiting: bool,
+    /// A lighthouse named this node for the address we asked for (see
+    /// `handle_answer`): once per lookup, or Answers could lead it from
+    /// node to node, with an alias left behind each time.
+    moved: bool,
 }
 
 /// How long a reverse connect waits for the peer (see "Reverse Connects"
@@ -1164,8 +1168,10 @@ impl<'n, 'a> Control<'n, 'a> {
             return;
         }
         if self.aliases.len() >= MAX_ALIASES {
+            self.forget_all_unconfirmed();
+        }
+        if self.aliases.len() >= MAX_ALIASES {
             self.aliases.clear();
-            self.unconfirmed.clear();
         }
         self.aliases.insert(alias, peer);
         self.unconfirmed.remove(&alias);
@@ -1177,7 +1183,9 @@ impl<'n, 'a> Control<'n, 'a> {
     /// Remember that `alias` belongs to the peer `peer`, as a lighthouse
     /// says: until `peer`'s certificate confirms it (or not, see
     /// `learn_aliases`), or connecting to `peer` fails (see `unreachable`).
-    /// Returns `false` if a certificate says otherwise already.
+    /// Returns `false` if a certificate says otherwise already, or if
+    /// there's no room: what certificates say never makes way for what a
+    /// lighthouse says.
     fn add_unconfirmed_alias(&mut self, alias: Ipv6Addr, peer: Ipv6Addr) -> bool {
         let confirmed =
             |a: &Ipv6Addr| self.aliases.contains_key(a) && !self.unconfirmed.contains(a);
@@ -1185,8 +1193,10 @@ impl<'n, 'a> Control<'n, 'a> {
             return self.aliases.get(&alias) == Some(&peer);
         }
         if self.aliases.len() >= MAX_ALIASES {
-            self.aliases.clear();
-            self.unconfirmed.clear();
+            self.forget_all_unconfirmed();
+        }
+        if self.aliases.len() >= MAX_ALIASES {
+            return false;
         }
         self.aliases.insert(alias, peer);
         self.unconfirmed.insert(alias);
@@ -1195,6 +1205,13 @@ impl<'n, 'a> Control<'n, 'a> {
             self.aliases.remove(&peer);
         }
         true
+    }
+
+    /// Forget everything that is only a lighthouse's word, for room.
+    fn forget_all_unconfirmed(&mut self) {
+        for alias in self.unconfirmed.drain() {
+            self.aliases.remove(&alias);
+        }
     }
 
     /// Forget what only lighthouses said belongs to `peer`: connecting to
@@ -1450,15 +1467,24 @@ impl<'n, 'a> Control<'n, 'a> {
         }
         let peers: Vec<Ipv6Addr> = self.peers.keys().copied().collect();
         for peer in peers {
-            let count = self.peers[&peer].tunnels.len();
+            // removing a tunnel can take other peers' entries with it (see
+            // `finish`), and this one's with its last tunnel
+            let count = self.peers.get(&peer).map_or(0, |p| p.tunnels.len());
             for index in (0..count).rev() {
-                let Some(network) = self.network_of(peer).map(|n| &self.networks[n]) else {
-                    let id = self.peers[&peer].tunnels[index].tunnel.id();
+                let network = self.network_of(peer);
+                let Some(info) = self
+                    .peers
+                    .get_mut(&peer)
+                    .and_then(|p| p.tunnels.get_mut(index))
+                else {
+                    break;
+                };
+                let Some(network) = network.map(|n| &self.networks[n]) else {
+                    let id = info.tunnel.id();
                     self.send_close(id, now);
                     self.remove_tunnel(peer, index, "in none of our networks anymore");
                     continue;
                 };
-                let info = &mut self.peers.get_mut(&peer).unwrap().tunnels[index];
                 let certificate = &info.peer_certificate;
                 // the same checks as at the handshake: also whether our
                 // (new) certificate has one of its addresses now, or the
@@ -1474,6 +1500,7 @@ impl<'n, 'a> Control<'n, 'a> {
                     let id = info.tunnel.id();
                     self.send_close(id, now);
                     self.remove_tunnel(peer, index, &why);
+                    self.forget_served(peer);
                     continue;
                 }
                 info.valid_until = certificate.valid_until(&network.identity.anchors);
@@ -1752,9 +1779,9 @@ impl<'n, 'a> Control<'n, 'a> {
             self.send_reject(id, REJECT_CERTIFICATE, src, now);
             return false;
         }
-        let vouched = self.vouched.contains(&src, now);
         let added = session.transport.add_endpoint(src, token);
-        if vouched {
+        // a lighthouse's word for it is used up with this handshake
+        if added && self.vouched.take(&src, now) {
             session.transport.vouch(&src);
         }
         added
@@ -1869,8 +1896,8 @@ impl<'n, 'a> Control<'n, 'a> {
         let under_load = responding >= self.timers.max_responders;
         let token = packet.header.token;
         let valid = token != NO_TOKEN && self.tokens.check(now, &src, &id, &token);
-        // an endpoint a lighthouse vouched for is proven as well (see
-        // "Tokens" in docs/wire-format.md)
+        // an endpoint a lighthouse vouched for needs none for one
+        // handshake (see "Tokens" in docs/wire-format.md)
         let vouched = self.vouched.contains(&src, now);
         if !valid && (token != NO_TOKEN || (under_load && !vouched && src.remote().is_some())) {
             self.send_cookie(id, src, packet.header.hidden, now);
@@ -1879,7 +1906,8 @@ impl<'n, 'a> Control<'n, 'a> {
         // under load, the token proved the source address, so each source
         // only gets a few handshakes at a time (only under load: many
         // nodes behind one NAT may connect at once)
-        if source.is_some() && under_load && from_source >= MAX_RESPONDERS_PER_SOURCE {
+        let many = source.is_some() && from_source >= MAX_RESPONDERS_PER_SOURCE;
+        if under_load && many {
             return false;
         }
         let token = if valid {
@@ -1895,7 +1923,10 @@ impl<'n, 'a> Control<'n, 'a> {
         )
         .with_hidden(packet.header.hidden);
         transport.add_endpoint(src, token);
-        if vouched {
+        // the lighthouse's word is used up with this handshake. A source
+        // with that many already gets none on it, under load or not: what
+        // goes there unproven may be someone's target, not the sender
+        if vouched && !many && self.vouched.take(&src, now) {
             transport.vouch(&src);
         }
         self.sessions.insert(
@@ -2081,10 +2112,16 @@ impl<'n, 'a> Control<'n, 'a> {
                         // no certificate until message 3, and what it costs
                         // us starts once it decrypted and passed the checks
                         let keys = network.contact_keys.accepted(require);
-                        respond_hidden(identity, &keys, data, unix, || {
+                        let result = respond_hidden(identity, &keys, data, unix, || {
                             costly = true;
                             allocate()
-                        })
+                        });
+                        // it passed the checks, and the encapsulation that
+                        // failed was most of the work: an ephemeral key
+                        // whose last part is invalid isn't a cheaper way
+                        // to have us encapsulate to the rest
+                        costly |= matches!(result, Err(HandshakeError::Kem(_)));
+                        result
                     } else if require {
                         // as if we didn't have the address
                         continue;
@@ -2616,6 +2653,7 @@ impl<'n, 'a> Control<'n, 'a> {
                         relayed,
                         unknown_to: BTreeSet::new(),
                         waiting: false,
+                        moved: false,
                     },
                 );
                 self.query(peer, now);
@@ -3431,6 +3469,7 @@ impl<'n, 'a> Control<'n, 'a> {
         if let Some((index, why)) = unmet {
             self.send_close(tunnel_id, now);
             self.remove_tunnel(peer, index, why);
+            self.forget_served(peer);
         }
     }
 
@@ -3505,6 +3544,7 @@ impl<'n, 'a> Control<'n, 'a> {
             };
             self.send_close(id, now);
             self.remove_tunnel(peer, index, "certificate superseded by a newer one");
+            self.forget_served(peer);
         }
     }
 
@@ -4600,7 +4640,7 @@ impl<'n, 'a> Control<'n, 'a> {
 
     /// `from` removed `tunnel`: remove it too. Without any tunnel left to
     /// it, a lighthouse forgets its report and a relay its registration
-    /// (a restarted node reports and registers again).
+    /// (a restarted node reports and registers again, see `forget_served`).
     fn handle_close(&mut self, from: Ipv6Addr, tunnel: TunnelId, now: Instant) {
         let Some(index) = self
             .peers
@@ -4617,11 +4657,24 @@ impl<'n, 'a> Control<'n, 'a> {
         if used && self.peers.get(&from).is_none_or(|p| p.tunnels.is_empty()) {
             self.gateway_gone(from);
         }
-        if self.peers.get(&from).is_none_or(|p| p.tunnels.is_empty()) {
-            self.records.remove(&from);
-            if self.registrations.remove(&from).is_some() {
-                self.shared.relay.targets.pin().remove(&from);
-            }
+        self.forget_served(from);
+    }
+
+    /// Without a tunnel left to `peer`, a lighthouse forgets its report
+    /// and a relay its registration. When the peer closed its last tunnel,
+    /// and when we removed it because we no longer trust its certificate
+    /// (expired, superseded, or blocked, invalid or not allowed after a
+    /// reload): else a node that was just blocked would still be found
+    /// through us, and relayed to, until its report and its registration
+    /// ran out. Not when a tunnel just expires or its peer goes quiet: the
+    /// node may be back before they do.
+    fn forget_served(&mut self, peer: Ipv6Addr) {
+        if self.peers.get(&peer).is_some_and(|p| !p.tunnels.is_empty()) {
+            return;
+        }
+        self.records.remove(&peer);
+        if self.registrations.remove(&peer).is_some() {
+            self.shared.relay.targets.pin().remove(&peer);
         }
     }
 
@@ -5133,7 +5186,14 @@ impl<'n, 'a> Control<'n, 'a> {
         relays: Vec<Ipv6Addr>,
         now: Instant,
     ) {
-        if node != overlay && self.lookups.contains_key(&overlay) {
+        if node != overlay
+            && let Some(lookup) = self.lookups.get(&overlay)
+        {
+            // only for the address we asked for: a lookup that moved to a
+            // node stays with it, whatever else a lighthouse names for it
+            if lookup.moved {
+                return;
+            }
             // a lighthouse's word only, until the node's certificate shows
             // the address (`learn_aliases` drops the alias at the handshake
             // otherwise): with a tunnel up, we have the certificate already.
@@ -5162,10 +5222,14 @@ impl<'n, 'a> Control<'n, 'a> {
                 return;
             }
             self.move_pending(overlay, node);
-            let lookup = self.lookups.remove(&overlay).unwrap();
+            let mut lookup = self.lookups.remove(&overlay).unwrap();
+            lookup.moved = true;
             self.lookups
                 .entry(node)
-                .and_modify(|l| l.relayed &= lookup.relayed)
+                .and_modify(|l| {
+                    l.relayed &= lookup.relayed;
+                    l.moved = true;
+                })
                 .or_insert(lookup);
         }
         let overlay = node;
@@ -5577,6 +5641,7 @@ impl<'n, 'a> Control<'n, 'a> {
                     // into a tunnel we no longer have
                     self.send_close(t.id(), now);
                     self.remove_tunnel(peer, index, "peer certificate expired");
+                    self.forget_served(peer);
                     continue;
                 }
                 if t.is_closed() {

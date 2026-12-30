@@ -175,33 +175,30 @@ pub fn relay_too_big(overlay: Ipv6Addr, size: u16) -> ArrayVec<u8, RELAY_TOO_BIG
     out
 }
 
-/// The sequence number of a decrypted payload (including the type byte)
-/// that is a Probe, which must not move the tunnel's endpoint: `Some(None)`
-/// for a Probe without one, `None` for anything else.
-pub fn probe_seq(payload: &[u8]) -> Option<Option<u32>> {
-    if payload.first() != Some(&PAYLOAD_TYPE) {
-        return None;
-    }
-    match Message::decode(&payload[1..])? {
-        Message::Probe { seq } => Some(seq),
-        _ => None,
-    }
+/// What a decrypted payload is, as far as the tunnel's path is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Path {
+    Probe(Option<u32>),
+    Alt,
+    ProbeAck,
+    /// Anything else: data, a keepalive, other control messages.
+    Other,
 }
 
-/// Whether a decrypted payload (including the type byte) is an AltPath.
-pub fn is_alt_path(payload: &[u8]) -> bool {
-    payload.first() == Some(&PAYLOAD_TYPE)
-        && matches!(Message::decode(&payload[1..]), Some(Message::AltPath))
-}
-
-/// Whether a decrypted payload (including the type byte) is a ProbeAck,
-/// which doesn't count as data.
-pub fn is_probe_ack(payload: &[u8]) -> bool {
-    payload.first() == Some(&PAYLOAD_TYPE)
-        && matches!(
-            Message::decode(&payload[1..]),
-            Some(Message::ProbeAck { .. })
-        )
+impl Path {
+    /// Of a payload with its type byte. A Probe has its sequence number,
+    /// if it has one; a malformed message is `Other`.
+    pub fn of(payload: &[u8]) -> Path {
+        if payload.first() != Some(&PAYLOAD_TYPE) {
+            return Path::Other;
+        }
+        match Message::decode(&payload[1..]) {
+            Some(Message::Probe { seq }) => Path::Probe(seq),
+            Some(Message::AltPath) => Path::Alt,
+            Some(Message::ProbeAck { .. }) => Path::ProbeAck,
+            _ => Path::Other,
+        }
+    }
 }
 
 fn decode_seq(value: Option<&Value>) -> Option<u32> {
@@ -741,7 +738,10 @@ mod tests {
         bytes.extend([0; 12]);
         assert_eq!(Message::decode(&bytes[1..]), Some(Message::Close));
         let probe = Message::Probe { seq: Some(3) }.encode();
-        assert_eq!(probe_seq(&[&probe[..], &[0; 1200]].concat()), Some(Some(3)));
+        assert_eq!(
+            Path::of(&[&probe[..], &[0; 1200]].concat()),
+            Path::Probe(Some(3))
+        );
         bytes.push(1);
         assert_eq!(Message::decode(&bytes[1..]), None);
     }
@@ -749,30 +749,32 @@ mod tests {
     #[test]
     fn probes_are_recognized() {
         assert_eq!(
-            probe_seq(&Message::Probe { seq: None }.encode()),
-            Some(None)
+            Path::of(&Message::Probe { seq: None }.encode()),
+            Path::Probe(None)
         );
         assert_eq!(
-            probe_seq(&Message::Probe { seq: Some(5) }.encode()),
-            Some(Some(5))
+            Path::of(&Message::Probe { seq: Some(5) }.encode()),
+            Path::Probe(Some(5))
         );
+        assert_eq!(Path::of(&Message::AltPath.encode()), Path::Alt);
         // however they are encoded
         let mut extra = vec![PAYLOAD_TYPE];
         extra.extend(encode_map(vec![(0.into(), 8.into()), (9.into(), 1.into())]));
-        assert_eq!(probe_seq(&extra), Some(None));
-        assert_eq!(probe_seq(&Message::Close.encode()), None);
-        assert_eq!(probe_seq(&Message::ProbeAck { seq: 5 }.encode()), None);
-        assert_eq!(probe_seq(&[]), None);
-        assert_eq!(probe_seq(&[0x60, 0, 0, 0]), None);
-        assert!(is_probe_ack(&Message::ProbeAck { seq: 5 }.encode()));
-        assert!(!is_probe_ack(&Message::Probe { seq: Some(5) }.encode()));
+        assert_eq!(Path::of(&extra), Path::Probe(None));
+        assert_eq!(Path::of(&Message::Close.encode()), Path::Other);
+        assert_eq!(Path::of(&[]), Path::Other);
+        assert_eq!(Path::of(&[0x60, 0, 0, 0]), Path::Other);
+        assert_eq!(
+            Path::of(&Message::ProbeAck { seq: 5 }.encode()),
+            Path::ProbeAck
+        );
         // a sequence number that doesn't fit makes the Probe malformed
         let mut big = vec![PAYLOAD_TYPE];
         big.extend(encode_map(vec![
             (0.into(), 8.into()),
             (5.into(), (1u64 << 32).into()),
         ]));
-        assert_eq!(probe_seq(&big), None);
+        assert_eq!(Path::of(&big), Path::Other);
     }
 
     /// What a node from before sequence numbers did with a Probe: it only

@@ -373,6 +373,10 @@ struct Path {
     cookie_restarted: bool,
     sent_bytes: u64,
     validated: bool,
+    /// Responder: a lighthouse vouched for this endpoint (see `vouch`).
+    vouched: bool,
+    /// What was sent here on that word alone, outside the limit.
+    vouched_bytes: u64,
 }
 
 impl Path {
@@ -391,6 +395,8 @@ impl Path {
             cookie_restarted: false,
             sent_bytes: 0,
             validated: false,
+            vouched: false,
+            vouched_bytes: 0,
         }
     }
 
@@ -428,11 +434,20 @@ impl Path {
     }
 
     /// The responder may send at most three times what it received here,
-    /// until the initiator proved this address.
+    /// until the initiator proved this address (besides what went on a
+    /// lighthouse's word, see `vouch`).
     fn within_budget(&self, role: Role, len: usize) -> bool {
         role == Role::Initiator
             || self.validated
-            || self.sent_bytes + len as u64 <= AMPLIFICATION_FACTOR * self.received_bytes
+            || self.sent_bytes + len as u64
+                <= AMPLIFICATION_FACTOR * self.received_bytes + self.vouched_bytes
+    }
+
+    /// Whether a fragment with `payload` bytes of an outgoing message of
+    /// `total` bytes goes out on a lighthouse's word: while it belongs to
+    /// the message's first copy here.
+    fn within_vouched(&self, payload: u64, total: u64) -> bool {
+        self.vouched && self.fragment_bytes + payload <= total
     }
 }
 
@@ -586,14 +601,24 @@ impl HandshakeTransport {
     }
 
     /// Responder: a lighthouse vouched for `endpoint` (see "Tokens" in
-    /// docs/wire-format.md), so the amplification limit no longer applies
-    /// to it. Doesn't lock the handshake to it: only a token does that.
+    /// docs/wire-format.md), so one copy of message 2 goes there beyond
+    /// the amplification limit, and no more: the lighthouse only knows
+    /// that authenticated packets arrived from there, which whoever has a
+    /// tunnel with it can send from any address it can spoof. Everything
+    /// else (retransmissions too) still waits for the limit or the token,
+    /// and only a token locks the handshake to the endpoint.
     pub fn vouch(&mut self, endpoint: &Endpoint) {
         if self.role == Role::Responder
             && let Some(p) = self.path_index(endpoint)
         {
-            self.paths[p].validated = true;
+            self.paths[p].vouched = true;
         }
+    }
+
+    #[cfg(test)]
+    pub fn is_vouched(&self, endpoint: &Endpoint) -> bool {
+        self.path_index(endpoint)
+            .is_some_and(|p| self.paths[p].vouched)
     }
 
     /// Whether this is a hidden handshake's transport.
@@ -1277,10 +1302,15 @@ impl HandshakeTransport {
         }
         .to_vec();
         let payload = outgoing.fragment(index).len() as u64;
-        if !path.within_budget(self.role, bytes.len())
-            || path.fragment_bytes + payload > MAX_COPIES * outgoing.data.len() as u64
+        let total = outgoing.data.len() as u64;
+        let vouched = self.role == Role::Responder && path.within_vouched(payload, total);
+        if !(vouched || path.within_budget(self.role, bytes.len()))
+            || path.fragment_bytes + payload > MAX_COPIES * total
         {
             return None;
+        }
+        if vouched {
+            path.vouched_bytes += bytes.len() as u64;
         }
         path.fragment_bytes += payload;
         path.queue.pop_front();

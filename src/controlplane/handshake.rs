@@ -1045,6 +1045,18 @@ pub fn respond_hidden(
     ))
 }
 
+/// A hidden message 1 like `message_1` (encrypted with `contact_key`), but
+/// with an ephemeral key whose last component is invalid: everything
+/// passes until the encapsulation.
+#[cfg(test)]
+pub fn with_invalid_ephemeral_key(contact_key: &ContactKey, message_1: &[u8]) -> Vec<u8> {
+    let item = wire::open(contact_key, AD_MESSAGE_1, message_1).expect("the key of message 1");
+    let mut m1: HiddenMessage1 = decode_deterministic(&item).expect("a hidden message 1");
+    // the elliptic curve point is last: no longer on the curve
+    *m1.ephemeral_key.last_mut().expect("an ephemeral key") ^= 1;
+    wire::seal(contact_key, AD_MESSAGE_1, &encode(&m1))
+}
+
 impl Responder {
     /// The initiator's certificate from message 1 (verified); none for a
     /// hidden handshake, until `check_message_3` returns it.

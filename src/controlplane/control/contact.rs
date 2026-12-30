@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use zeroize::{Zeroize, Zeroizing};
+
 use super::*;
 use crate::controlplane::handshake::{ContactKey, OPEN_KEY};
 
@@ -28,16 +30,19 @@ const _: () = assert!(
 /// How long a rekey waits for the lighthouses' Answer with the peer's
 /// contact key.
 pub(super) const REKEY_QUERY_WAIT: Duration = Duration::from_secs(5);
-/// How long an endpoint a lighthouse vouched for counts as proven.
+/// How long a lighthouse's word for an endpoint waits for a handshake
+/// from there.
 const VOUCHED_FOR: Duration = Duration::from_secs(10);
 /// Endpoints vouched for that we remember at most: Punches are limited by
 /// the lighthouses, this only bounds memory.
 const MAX_VOUCHED: usize = 1024;
 
 /// Our contact keys, newest first. Never stored: a restarted node has new
-/// ones.
+/// ones. Wiped when they go, like the initiator's copy of a peer's: the
+/// buffer has room for all of them from the start, so that it never moves
+/// and leaves keys behind where `Zeroizing` can't reach.
 pub(super) struct ContactKeys {
-    keys: Vec<ContactKey>,
+    keys: Zeroizing<Vec<ContactKey>>,
     next_rotation: Instant,
 }
 
@@ -53,8 +58,10 @@ fn random_key() -> ContactKey {
 
 impl ContactKeys {
     pub(super) fn new(now: Instant) -> ContactKeys {
+        let mut keys = Zeroizing::new(Vec::with_capacity(CONTACT_KEYS_KEPT + 1));
+        keys.push(random_key());
         ContactKeys {
-            keys: vec![random_key()],
+            keys,
             next_rotation: now + CONTACT_KEY_ROTATION,
         }
     }
@@ -67,8 +74,9 @@ impl ContactKeys {
     /// The keys a hidden message 1 may be encrypted with, in the order to
     /// try them: ours, newest first, then the open key unless we require
     /// ours.
-    pub(super) fn accepted(&self, require: bool) -> Vec<ContactKey> {
-        let mut keys = self.keys.clone();
+    pub(super) fn accepted(&self, require: bool) -> Zeroizing<Vec<ContactKey>> {
+        let mut keys = Zeroizing::new(Vec::with_capacity(self.keys.len() + 1));
+        keys.extend_from_slice(&self.keys);
         if !require {
             keys.push(OPEN_KEY);
         }
@@ -85,6 +93,9 @@ impl ContactKeys {
             return false;
         }
         self.keys.insert(0, random_key());
+        for key in self.keys.iter_mut().skip(CONTACT_KEYS_KEPT) {
+            key.zeroize();
+        }
         self.keys.truncate(CONTACT_KEYS_KEPT);
         self.next_rotation = now + CONTACT_KEY_ROTATION;
         true
@@ -98,7 +109,11 @@ fn same_addr(a: SocketAddr, b: SocketAddr) -> bool {
     canonical(a.ip()) == canonical(b.ip()) && a.port() == b.port()
 }
 
-/// Endpoints lighthouses vouched for recently, by when.
+/// Endpoints lighthouses vouched for recently, by when. Each Punch is good
+/// for one handshake (see `take`): the requester can have the lighthouse
+/// name an address that isn't its own (see "Tokens" in
+/// docs/wire-format.md), so what one Punch makes us send there is one
+/// message 2.
 #[derive(Default)]
 pub(super) struct Vouched {
     addrs: HashMap<SocketAddr, Instant>,
@@ -112,14 +127,31 @@ impl Vouched {
         }
     }
 
-    /// Whether `endpoint` was vouched for recently.
-    pub(super) fn contains(&self, endpoint: &Endpoint, now: Instant) -> bool {
+    /// The entry for `endpoint`, if it was vouched for recently.
+    fn find(&self, endpoint: &Endpoint, now: Instant) -> Option<SocketAddr> {
         let Endpoint::Udp(udp) = endpoint else {
-            return false;
+            return None;
         };
         self.addrs
             .iter()
-            .any(|(&addr, &at)| now < at + VOUCHED_FOR && same_addr(addr, udp.remote))
+            .find(|&(&addr, &at)| now < at + VOUCHED_FOR && same_addr(addr, udp.remote))
+            .map(|(&addr, _)| addr)
+    }
+
+    /// Whether `endpoint` was vouched for recently, and no handshake used
+    /// that yet.
+    pub(super) fn contains(&self, endpoint: &Endpoint, now: Instant) -> bool {
+        self.find(endpoint, now).is_some()
+    }
+
+    /// Use what a lighthouse said for `endpoint`, if it did recently: only
+    /// once.
+    pub(super) fn take(&mut self, endpoint: &Endpoint, now: Instant) -> bool {
+        let found = self.find(endpoint, now);
+        if let Some(addr) = found {
+            self.addrs.remove(&addr);
+        }
+        found.is_some()
     }
 }
 
@@ -234,27 +266,44 @@ impl Control<'_, '_> {
         }
     }
 
-    /// A lighthouse vouched for `addr` (a Punch's `addr`): handshakes from
-    /// there count as proven, those in progress too.
+    /// A lighthouse vouched for `addr` (a Punch's `addr`): one handshake
+    /// from there gets its message 2 without waiting for the token. The
+    /// newest one in progress (an older one more likely has its token
+    /// back, or was given up), or else the next to arrive; none while its
+    /// source has more in progress than it gets under load (see
+    /// `accept_new`).
     pub(super) fn vouch(&mut self, addr: SocketAddr, now: Instant) {
-        self.vouched.insert(addr, now);
-        let ids: Vec<HandshakeId> = self
-            .sessions
-            .iter()
-            .filter(|(_, s)| matches!(s.role, Role::Responding) && !s.spent)
-            .map(|(&id, _)| id)
-            .collect();
-        for id in ids {
-            let session = self.sessions.get_mut(&id).unwrap();
-            let src = session
-                .transport
-                .endpoints()
-                .find(|e| matches!(e, Endpoint::Udp(udp) if same_addr(udp.remote, addr)));
-            if let Some(src) = src {
-                session.transport.vouch(&src);
-                self.flush(&id, now);
-            }
+        let from_there =
+            |e: &Endpoint| matches!(e, Endpoint::Udp(udp) if same_addr(udp.remote, addr));
+        let source = Some(source_of(addr));
+        let responding = || {
+            let sessions = self.sessions.iter();
+            sessions.filter(|(_, s)| matches!(s.role, Role::Responding) && s.finished_at.is_none())
+        };
+        let from_source = responding()
+            .filter(|(_, s)| {
+                let first = s.transport.endpoints().next();
+                first.and_then(|e| e.remote()).map(source_of) == source
+            })
+            .count();
+        let waiting = responding()
+            .filter(|(_, s)| !s.spent)
+            .filter_map(|(&id, s)| {
+                let src = s.transport.endpoints().find(from_there)?;
+                Some((s.transport.started(), id, src))
+            })
+            .max_by_key(|&(started, id, _)| (started, id));
+        let Some((_, id, src)) = waiting else {
+            self.vouched.insert(addr, now);
+            return;
+        };
+        if from_source > MAX_RESPONDERS_PER_SOURCE {
+            return;
         }
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.transport.vouch(&src);
+        }
+        self.flush(&id, now);
     }
 }
 
@@ -268,8 +317,8 @@ mod tests {
         let mut keys = ContactKeys::new(now);
         let first = keys.current();
         assert_ne!(first, OPEN_KEY);
-        assert_eq!(keys.accepted(false), [first, OPEN_KEY]);
-        assert_eq!(keys.accepted(true), [first]);
+        assert_eq!(keys.accepted(false)[..], [first, OPEN_KEY]);
+        assert_eq!(keys.accepted(true)[..], [first]);
         assert!(!keys.rotate(now + CONTACT_KEY_ROTATION / 2));
         let mut at = now;
         let mut all = vec![first];
@@ -279,7 +328,7 @@ mod tests {
             all.insert(0, keys.current());
         }
         // the newest three, newest first
-        assert_eq!(keys.accepted(true), all[..CONTACT_KEYS_KEPT]);
+        assert_eq!(keys.accepted(true)[..], all[..CONTACT_KEYS_KEPT]);
         assert_eq!(keys.next_rotation(), at + CONTACT_KEY_ROTATION);
     }
 
@@ -295,5 +344,12 @@ mod tests {
         assert!(vouched.contains(&mapped, now));
         assert!(!vouched.contains(&other, now));
         assert!(!vouched.contains(&v4, now + VOUCHED_FOR));
+        // good for one handshake
+        assert!(!vouched.take(&other, now));
+        assert!(vouched.take(&mapped, now));
+        assert!(!vouched.contains(&v4, now));
+        assert!(!vouched.take(&v4, now));
+        vouched.insert("192.0.2.1:4242".parse().unwrap(), now);
+        assert!(!vouched.take(&v4, now + VOUCHED_FOR));
     }
 }

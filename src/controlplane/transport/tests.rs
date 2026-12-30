@@ -1040,6 +1040,104 @@ fn responder_amplification_limit_is_per_path() {
     assert!(sent[1] <= budget(small.len()));
 }
 
+/// An endpoint a lighthouse vouched for gets one copy of message 2 beyond
+/// the amplification limit, whenever the lighthouse's word arrives, and no
+/// more: retransmissions wait for the limit or the token like anywhere
+/// else, so whoever had the lighthouse vouch for someone else's address
+/// has one message sent there, not ten.
+#[test]
+fn vouched_endpoints_get_one_copy_beyond_the_limit() {
+    let start = Instant::now();
+    let config = Config::default();
+    let fragment = |message, token, index, count, payload: &[u8]| {
+        Packet {
+            header: Header {
+                message,
+                handshake_id: [7; 8],
+                hidden: false,
+                token,
+            },
+            body: Body::Fragment {
+                index,
+                count,
+                payload,
+            },
+        }
+        .to_vec()
+    };
+    let msg1 = fragment(1, NO_TOKEN, 0, 1, &[1; 100]);
+    let limit = 3 * msg1.len() as u64;
+    let message_2 = vec![2; 20_000];
+    let count = fragment_count(message_2.len(), FRAGMENT_PAYLOAD);
+    let copy = (message_2.len() + count * (HEADER_LEN + 4)) as u64;
+    let drain = |r: &mut HandshakeTransport| {
+        let mut sent = 0;
+        while let Some((to, bytes)) = r.poll_transmit() {
+            assert_eq!(to, i_addr());
+            sent += bytes.len() as u64;
+        }
+        sent
+    };
+    // before message 1, and once message 2 is waiting for the limit
+    for early in [true, false] {
+        let mut r = HandshakeTransport::responder(
+            [7; 8],
+            config.clone(),
+            ReassemblyBudget::new(usize::MAX),
+            start,
+        );
+        r.add_endpoint(i_addr(), [9; 16]);
+        if early {
+            r.vouch(&i_addr());
+        }
+        assert!(r.handle_packet(i_addr(), &msg1, start).is_some());
+        r.send(message_2.clone(), start);
+        let mut sent = drain(&mut r);
+        if !early {
+            assert!(sent <= limit);
+            r.vouch(&i_addr());
+            sent += drain(&mut r);
+        }
+        assert!(sent >= copy && sent <= copy + limit, "{sent}");
+        // the timer sends nothing more there, however long it runs
+        while let Some(at) = r.next_deadline().filter(|_| !r.has_failed()) {
+            r.handle_timeout(at);
+            sent += drain(&mut r);
+        }
+        assert!(sent <= copy + limit, "{sent}");
+        assert_eq!(r.endpoint(), None);
+    }
+    // with the token, the rest goes on as on any proven path
+    let mut r = HandshakeTransport::responder(
+        [7; 8],
+        config.clone(),
+        ReassemblyBudget::new(usize::MAX),
+        start,
+    );
+    r.add_endpoint(i_addr(), [9; 16]);
+    r.vouch(&i_addr());
+    assert!(r.handle_packet(i_addr(), &msg1, start).is_some());
+    r.send(message_2, start);
+    let first = drain(&mut r);
+    let ack = Packet {
+        header: Header {
+            message: 2,
+            handshake_id: [7; 8],
+            hidden: false,
+            token: [9; 16],
+        },
+        body: Body::Ack {
+            count: count as u16,
+            bitmap: &vec![0; bitmap_len(count as u16)],
+        },
+    }
+    .to_vec();
+    r.handle_packet(i_addr(), &ack, start);
+    assert_eq!(r.endpoint(), Some(i_addr()));
+    r.handle_timeout(start + config.initial_rto);
+    assert!(drain(&mut r) >= first);
+}
+
 #[test]
 fn cookies_dont_lock_and_only_affect_their_path() {
     let start = Instant::now();

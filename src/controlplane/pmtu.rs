@@ -273,15 +273,19 @@ impl PathMtu {
 
     /// The sizes to probe for a Packet Too Big that named `size`: that,
     /// the current limit and the largest, from scratch like a periodic
-    /// check.
+    /// check. The current limit twice: one Probe of it that is lost must
+    /// not lower the limit to what anyone could have named, so only both
+    /// missing say it no longer gets through.
     fn suspect_sizes(&mut self, size: usize) -> Vec<usize> {
         let current = self.limit.unwrap_or(self.max);
         self.lo = 0;
         self.hi = self.max + 1;
         self.searching = true;
         self.confirming = false;
-        let mut sizes = vec![size, current, self.max];
-        sizes.dedup();
+        let mut sizes = vec![size, current, current];
+        if current < self.max {
+            sizes.push(self.max);
+        }
         sizes
     }
 
@@ -377,14 +381,18 @@ impl PathMtu {
             return Some((RoundResult::Unanswered, false));
         }
         self.backoff = self.config.round_timeout;
-        for &(probe, acked) in &round.probes {
-            if probe.size == 0 {
-                continue;
-            }
-            if acked {
-                self.lo = self.lo.max(probe.size);
-            } else if probe.size > self.lo {
-                self.hi = self.hi.min(probe.size);
+        // what worked first: a size that was probed twice (see
+        // `suspect_sizes`) works if either Probe was acknowledged
+        let sizes = |acked: bool| {
+            let probes = round.probes.iter();
+            probes.filter_map(move |&(p, a)| (p.size != 0 && a == acked).then_some(p.size))
+        };
+        for size in sizes(true) {
+            self.lo = self.lo.max(size);
+        }
+        for size in sizes(false) {
+            if size > self.lo {
+                self.hi = self.hi.min(size);
             }
         }
         if self.lo >= self.hi {
@@ -427,8 +435,9 @@ impl PathMtu {
     /// at most `size`. Anyone on the path could forge one (and one off it,
     /// who guesses a tunnel ID and a counter), so it changes nothing
     /// itself: it starts a round early that probes `size` and the current
-    /// limit, and only the Probes, which the tunnel authenticates, change
-    /// the limit. Such rounds start at most once per
+    /// limit (twice, so that losing one Probe doesn't count as the limit
+    /// failing), and only the Probes, which the tunnel authenticates,
+    /// change the limit. Such rounds start at most once per
     /// `Config::suspect_interval`; one that comes too soon is deferred,
     /// not dropped, so forged ones can't hide a real one. Returns whether
     /// that scheduled a round, or a smaller size for one.
@@ -720,12 +729,12 @@ mod tests {
         assert!(p.suspect(1000, t));
         assert_eq!(p.limit(), None);
         assert_eq!(p.deadline(), Some(t));
-        // the round tries the size it named, the current limit and the
-        // largest; the path takes everything: nothing changes
+        // the round tries the size it named, the current limit (twice)
+        // and the largest; the path takes everything: nothing changes
         let probes = p.poll(t, false, &mut seq);
         assert_eq!(
             probes.iter().map(|p| p.size).collect::<Vec<_>>(),
-            [0, 1000, MAX]
+            [0, 1000, MAX, MAX]
         );
         answer(&mut p, &probes, MAX, t);
         assert_eq!(p.finish_round(t), Some((RoundResult::Answered, false)));
@@ -757,6 +766,38 @@ mod tests {
         assert!(limit <= 1100 && limit + GRANULARITY >= 1100, "{limit}");
     }
 
+    /// A forged Packet Too Big and a lost Probe of the current limit don't
+    /// make the limit the size it named: the limit is probed twice in its
+    /// round, and either Probe coming back shows that it still works.
+    #[test]
+    fn a_forged_packet_too_big_and_a_lost_probe_lower_nothing() {
+        let t = now();
+        // at the largest size, and at a limit below it
+        for path in [MAX, 1300] {
+            for lost in [0, 1] {
+                let mut p = fresh(t);
+                let mut seq = 0;
+                let (_, t) = settle(&mut p, path, t, &mut seq);
+                let before = p.limit();
+                let current = before.unwrap_or(MAX);
+                assert!(p.suspect(600, t));
+                let probes = p.poll(t, true, &mut seq);
+                let twice: Vec<&Probe> = probes.iter().filter(|p| p.size == current).collect();
+                assert_eq!(twice.len(), 2);
+                let lost = twice[lost].seq;
+                for probe in probes.iter().filter(|p| p.size <= path && p.seq != lost) {
+                    p.ack(probe.seq, t);
+                }
+                let t = t + Duration::from_secs(1);
+                assert_eq!(p.finish_round(t), Some((RoundResult::Answered, false)));
+                assert_eq!(p.limit(), before);
+                // the search that follows only finds more room, if any
+                settle(&mut p, path, t, &mut seq);
+                assert!(p.limit().unwrap_or(MAX) >= current);
+            }
+        }
+    }
+
     #[test]
     fn packet_too_big_rounds_are_deferred_not_dropped() {
         let t = now();
@@ -780,7 +821,7 @@ mod tests {
         let probes = p.poll(at, true, &mut seq);
         assert_eq!(
             probes.iter().map(|p| p.size).collect::<Vec<_>>(),
-            [0, 1300, MAX]
+            [0, 1300, MAX, MAX]
         );
         answer(&mut p, &probes, 1300, at);
         p.finish_round(at + Duration::from_secs(1));
