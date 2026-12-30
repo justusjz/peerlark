@@ -2,7 +2,10 @@
 # (see vendor/README.md and scripts/constant-time.sh): memcheck fails on any
 # branch or memory access that depends on secret data. It takes a few
 # minutes, so it only runs when that code or its build changes (an update
-# of libntruprime or liboqs), or by hand. Actions are pinned like in ci.yml.
+# of libntruprime or liboqs; the dependencies and build settings, and the
+# Dockerfile with the release's compiler), weekly, since the runners'
+# compiler and C library change without a commit, or by hand. Actions are
+# pinned like in ci.yml.
 name: constant time
 
 on:
@@ -17,6 +20,10 @@ on:
       - "src/controlplane/hqc.rs"
       - "src/controlplane/valgrind.rs"
       - "build.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "Dockerfile"
       - "scripts/constant-time.sh"
       - ".github/workflows/constant-time.yml"
   pull_request:
@@ -29,8 +36,15 @@ on:
       - "src/controlplane/hqc.rs"
       - "src/controlplane/valgrind.rs"
       - "build.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "Dockerfile"
       - "scripts/constant-time.sh"
       - ".github/workflows/constant-time.yml"
+  schedule:
+    # on the default branch only; an odd minute, as in advisories.yml
+    - cron: "23 4 * * 1"
   workflow_dispatch:
 
 # A newer push to a pull request stops the runs of older ones. Not on main, where

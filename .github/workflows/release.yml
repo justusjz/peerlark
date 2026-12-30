@@ -71,7 +71,7 @@
 # code-signed: SmartScreen warns about it when it's first run. Nor are the
 # desktop app's installers (docs/desktop.md has how to open them). The APK is
 # signed with hybrid (RSA + ML-DSA-87) keys for Android 17 and newer, and
-# the original RSA key for older versions (see the android job and
+# the original RSA key for older versions (see the android jobs and
 # android/README.md); check the signers with:
 #
 #   apksigner verify -v --print-certs peerlark-<version>-android.apk
@@ -84,9 +84,9 @@ on:
 permissions:
   contents: read
 
-# Nothing here restores a cache from an earlier run: a cache any workflow on
-# main could have written must not reach a release (in the Android job, one
-# with the signing keys). Builds take longer, releases are rare. The Rust
+# Nothing here restores a cache, nor writes one: a cache any workflow on
+# main could have written must not reach a release (the Android build's
+# APK gets signed). Builds take longer, releases are rare. The Rust
 # toolchain is pinned, the same as the Dockerfile's image (update both by
 # hand; FreeBSD's comes from its packages).
 
@@ -109,7 +109,8 @@ jobs:
       # web interface is built with the runner's Node.js)
       - run: cargo test --release --locked --features server
 
-  # no release while a dependency has a known vulnerability (see ci.yml)
+  # no release while a dependency has a known vulnerability (see ci.yml),
+  # or the vendored code differs from its lists
   deny:
     runs-on: ubuntu-latest
     steps:
@@ -119,6 +120,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
           toolchain: "1.100.1"
+      # the vendored code is what its lists say, as in ci.yml: the tag's
+      # commit needn't be one CI has seen
+      - run: .github/scripts/check-vendor.sh
       - run: cargo install --locked cargo-deny@0.22.2
       - run: cargo deny --log-level warn check
       - run: cargo deny --log-level warn --manifest-path android/native/Cargo.toml --config deny.toml check
@@ -127,7 +131,9 @@ jobs:
       - run: cargo deny --log-level warn --manifest-path desktop/Cargo.toml --config desktop/deny.toml check
 
   # The draft the other jobs build into: only this job creates releases. A
-  # re-run leaves an existing draft alone.
+  # re-run leaves an existing draft alone. A release that is published
+  # already stops the run: its tag was pushed again (immutability would
+  # refuse the files, but only where it is turned on).
   draft:
     needs: [test, deny]
     runs-on: ubuntu-latest
@@ -140,8 +146,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            echo "the release for $TAG exists already"
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null); then
+            if [ "$draft" != true ]; then
+              echo "the release for $TAG is published already: not a draft to build into" >&2
+              exit 1
+            fi
+            echo "the draft for $TAG exists already"
             exit 0
           fi
           prerelease=""
@@ -203,9 +213,8 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=ghcr.io/${{ github.repository }}${{ matrix.suffix }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
-          # built afresh, never from a cache earlier runs (or workflows on
-          # main) wrote; the client's cache is for the binary job below
-          cache-to: type=gha,mode=max,scope=image-${{ matrix.target }}-${{ matrix.arch }}
+          # built afresh: no cache is read, and none written (the binary
+          # job takes the binary out of the pushed image)
           provenance: mode=max
           sbom: true
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -215,8 +224,8 @@ jobs:
           push-to-registry: true
           # storage records only exist for organization-owned repositories
           create-storage-record: false
-      # for the image-index job (a matrix job's outputs would overwrite each
-      # other)
+      # for the image-index and binary jobs (a matrix job's outputs would
+      # overwrite each other)
       - env:
           DIGEST: ${{ steps.push.outputs.digest }}
           ARCH: ${{ matrix.arch }}
@@ -296,10 +305,11 @@ jobs:
           retention-days: 1
 
   # The binary from the image, as a tarball, a .deb and an .rpm on the
-  # release, for each architecture. It is exported from the same Dockerfile;
-  # after the image job, every layer comes from its cache, so this is the
-  # very binary in the image (and was tested by the same jobs). A separate
-  # job, so that the image job can't write releases.
+  # release, for each architecture. It is copied out of the image the image
+  # job pushed, by its digest, so this is the very binary in the image (and
+  # was tested by the same jobs): nothing is built here, and no cache
+  # (which a workflow on main could have written) is read. A separate job,
+  # so that the image job can't write releases.
   binary:
     needs: [image, draft]
     strategy:
@@ -315,28 +325,43 @@ jobs:
     permissions:
       # for uploading to the release
       contents: write
+      # for pulling the image, which nothing has made public yet
+      packages: read
       id-token: write
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # the client's final (scratch) stage, written to out/ instead of an
-      # image: just out/peerlark and its old name, the symlink
-      # out/weft; no attestations, which would be written there
-      # as files. (The server is only an image.)
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          context: .
-          target: client
-          platforms: linux/${{ matrix.arch }}
-          outputs: type=local,dest=out
-          # the layers the image job of this run wrote (all of them: mode=max),
-          # which this tag's run finds before anything from main
-          cache-from: type=gha,scope=image-client-${{ matrix.arch }}
-          provenance: false
-          sbom: false
+          name: image-digest-client-${{ matrix.arch }}
+          path: digests
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The client's image for this architecture, by the digest the image
+      # job pushed (the registry can't hand out anything else under it):
+      # out/peerlark is its /peerlark. The container is never started. (The
+      # server is only an image.)
+      - env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          digest=$(cat "digests/$ARCH")
+          if ! printf '%s\n' "$digest" | grep -qxE 'sha256:[0-9a-f]{64}'; then
+            echo "no image digest for $ARCH: $digest" >&2
+            exit 1
+          fi
+          docker pull --quiet "$IMAGE@$digest"
+          container=$(docker create "$IMAGE@$digest")
+          mkdir out
+          docker cp "$container:/peerlark" out/peerlark
+          docker rm "$container" > /dev/null
+          test -f out/peerlark && test ! -L out/peerlark
       # no cargo-auditable: the binary has its dependency list from the
       # Dockerfile
       - run: .github/scripts/install-tools.sh syft nfpm
@@ -390,14 +415,14 @@ jobs:
   # The desktop app for Linux, as a .deb and an .rpm (weft itself is in the
   # packages of the binary job). On the oldest Ubuntu there is, as in ci.yml,
   # which also installs the packages: the app needs the C library it was
-  # built with, or a newer one.
+  # built with, or a newer one. Only built here: the upload job attests the
+  # packages and puts them on the release, so that what runs here (the
+  # build scripts of every dependency) can do neither.
   desktop-linux:
     needs: draft
     runs-on: ubuntu-22.04
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -411,8 +436,7 @@ jobs:
         working-directory: desktop
       - run: cargo auditable build --release --locked
         working-directory: desktop
-      - id: package
-        env:
+      - env:
           TAG: ${{ github.ref_name }}
         run: |
           set -eu
@@ -423,35 +447,22 @@ jobs:
           .github/scripts/sbom.sh "$binary" "assets/$name.spdx.json" "$version"
           .github/scripts/package-desktop.sh "$version" "$binary" amd64
           sha512sum assets/*
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      # for the upload job
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          subject-path: |
-            assets/${{ steps.package.outputs.name }}.spdx.json
-            assets/*.deb
-            assets/*.rpm
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: |
-            assets/*.deb
-            assets/*.rpm
-          sbom-path: assets/${{ steps.package.outputs.name }}.spdx.json
-      # --clobber, so that a re-run replaces the files
-      - env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" --clobber assets/*
+          name: assets-desktop-linux
+          path: assets
+          if-no-files-found: error
+          retention-days: 1
 
   # The macOS binary (see above), built on Intel like CI's macOS tests (the
   # Apple-silicon runners are often too busy), Apple silicon cross-compiled.
+  # Only built here, like desktop-linux.
   macos:
     needs: draft
     runs-on: macos-15-intel
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -464,21 +475,13 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: echo "name=$(.github/scripts/package-macos.sh "${TAG#v}" | tail -1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      # for the upload job
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          subject-path: |
-            assets/${{ steps.package.outputs.name }}.tar.gz
-            assets/${{ steps.package.outputs.name }}.spdx.json
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: assets/${{ steps.package.outputs.name }}.tar.gz
-          sbom-path: assets/${{ steps.package.outputs.name }}.spdx.json
-      # --clobber, so that a re-run replaces the files
-      - env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" --clobber assets/*
+          name: assets-macos
+          path: assets
+          if-no-files-found: error
+          retention-days: 1
       # for desktop-macos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -488,16 +491,15 @@ jobs:
           retention-days: 1
 
   # The Windows binary (see above): self-contained, with the C runtime linked
-  # statically and Wintun's DLL embedded.
+  # statically and Wintun's DLL embedded. Only built here, like
+  # desktop-linux.
   windows:
     needs: draft
     runs-on: windows-latest
     env:
       AWS_LC_SYS_PREBUILT_NASM: "1"
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -512,22 +514,13 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: echo "name=$(.github/scripts/package-windows.sh "${TAG#v}" | tail -1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      # for the upload job
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          subject-path: |
-            assets/${{ steps.package.outputs.name }}.zip
-            assets/${{ steps.package.outputs.name }}.spdx.json
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: assets/${{ steps.package.outputs.name }}.zip
-          sbom-path: assets/${{ steps.package.outputs.name }}.spdx.json
-      # --clobber, so that a re-run replaces the files
-      - shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" --clobber assets/*
+          name: assets-windows
+          path: assets
+          if-no-files-found: error
+          retention-days: 1
       # for desktop-msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -538,14 +531,12 @@ jobs:
 
   # The desktop app for macOS, with the universal binary of the macos job.
   # As in ci.yml, which also installs it (on Intel: nothing here has run on
-  # Apple silicon).
+  # Apple silicon). Only built here, like desktop-linux.
   desktop-macos:
     needs: macos
     runs-on: macos-15-intel
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -561,19 +552,74 @@ jobs:
         with:
           name: macos-universal
           path: universal
-      - id: package
-        env:
+      - env:
           TAG: ${{ github.ref_name }}
-        run: echo "name=$(.github/scripts/package-desktop-macos.sh "${TAG#v}" universal/peerlark | tail -1)" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/package-desktop-macos.sh "${TAG#v}" universal/peerlark
+      # for the upload job
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: assets-desktop-macos
+          path: assets
+          if-no-files-found: error
+          retention-days: 1
+
+  # What the jobs above built on the runners themselves (desktop-linux,
+  # macos, windows, desktop-macos), attested and put on the release. Those
+  # jobs run the build scripts and procedural macros of every dependency
+  # with nothing but read access; this one has the rights, and runs nothing
+  # of the repository: it isn't even checked out. Each job's files are its
+  # packages and their one SBOM.
+  upload:
+    needs: [desktop-linux, macos, windows, desktop-macos]
+    strategy:
+      # one's failure leaves the others' files alone
+      fail-fast: false
+      matrix:
+        include:
+          - build: desktop-linux
+            packages: |-
+              assets/*.deb
+              assets/*.rpm
+          - build: macos
+            packages: assets/*.tar.gz
+          - build: windows
+            packages: assets/*.zip
+          - build: desktop-macos
+            packages: assets/*.pkg
+    runs-on: ubuntu-latest
+    permissions:
+      # for uploading to the release
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: assets-${{ matrix.build }}
+          path: assets
+      # the SBOM's name isn't known here: exactly one, or the attestation
+      # below would take whichever comes first
+      - id: sbom
+        run: |
+          set -eu
+          sha512sum assets/*
+          set -- assets/*.spdx.json
+          if [ $# -ne 1 ] || [ ! -f "$1" ]; then
+            echo "expected one SBOM: $*" >&2
+            exit 1
+          fi
+          echo "path=$1" >> "$GITHUB_OUTPUT"
+      # the SBOM's file gets a provenance too, since the checksums job checks
+      # every file
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            assets/${{ steps.package.outputs.name }}.pkg
-            assets/${{ steps.package.outputs.name }}.spdx.json
+            ${{ matrix.packages }}
+            ${{ steps.sbom.outputs.path }}
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: assets/${{ steps.package.outputs.name }}.pkg
-          sbom-path: assets/${{ steps.package.outputs.name }}.spdx.json
+          subject-path: ${{ matrix.packages }}
+          sbom-path: ${{ steps.sbom.outputs.path }}
       # --clobber, so that a re-run replaces the files
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -701,8 +747,13 @@ jobs:
   # rotated from the original RSA key, which signs for Android 16 and older.
   # Independent of the image: it builds everything itself, in parallel.
   #
-  # The keys live in the "release" environment, whose secrets only this job
-  # sees (and, with a deployment rule for v* tags, only tag runs):
+  # In two jobs: android-build builds the APK, unsigned, and android-sign
+  # signs it. What a build runs (Gradle and its plugins, the SDK's tools,
+  # every crate's build script, Syft) never shares a machine with the keys.
+  #
+  # The keys live in the "release" environment, whose secrets only
+  # android-sign sees (and, with a deployment rule for v* tags, only tag
+  # runs):
   #
   #   WEFT_SIGNING_KEYSTORE        a PKCS12 keystore, base64, with the keys
   #                                weft (original), weft-classical, weft-pqc
@@ -710,19 +761,18 @@ jobs:
   #
   # The rotations are android/signing/lineage-{classical,pqc}, in the
   # repository: apksigner refuses keys that aren't in them, so they pin the
-  # keys (see android/README.md).
-  android:
+  # keys (see android/README.md). Their certificates' SHA-256 are in
+  # android/signing/certificates.sha256, which the signed APK's are checked
+  # against.
+  android-build:
     needs: draft
     runs-on: ubuntu-latest
-    environment: release
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     env:
       # the NDK the JNI bridge is built with (android/native/build.sh)
       NDK_VERSION: 28.2.13676358
-      # the first with v3.2 (hybrid) signing
+      # as in android-sign: zipalign, for the check below
       BUILD_TOOLS_VERSION: 37.0.0
       # the JNI bridge with its dependency list embedded (for the SBOM)
       AUDITABLE: "1"
@@ -756,19 +806,76 @@ jobs:
       - run: .github/scripts/install-tools.sh
       # The runner has an SDK with accepted licenses (the Android Gradle
       # plugin downloads the platform it is missing); the NDK and the build
-      # tools (apksigner) are pinned rather than the runner's newest.
+      # tools are pinned rather than the runner's newest.
       - run: |
           set -eu
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
             "ndk;$NDK_VERSION" "build-tools;$BUILD_TOOLS_VERSION" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       # unsigned (Gradle never signs, see app/build.gradle.kts): Gradle
-      # can't sign hybrid, apksigner does below
+      # can't sign hybrid, apksigner does in android-sign
       - run: ./gradlew --no-daemon assembleRelease
         working-directory: android
-      # The keystore only exists for this step (outside the workspace, which
-      # is cached). Without the secrets or lineages, fail rather than publish
-      # an unsigned or classically signed APK.
+      - env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          bt="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          unsigned=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          # apksigner keeps the alignment it is given (16 KB for the libraries)
+          "$bt/zipalign" -c -P 16 4 "$unsigned"
+          version="${TAG#v}"
+          name="peerlark-$version-android"
+          mkdir unsigned
+          cp "$unsigned" "unsigned/$name-unsigned.apk"
+          # the Rust part only: the JNI bridge, for each ABI
+          .github/scripts/sbom.sh android/app/src/main/jniLibs "unsigned/$name.spdx.json" "$version"
+          sha512sum unsigned/*
+      # for android-sign
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unsigned
+          path: unsigned
+          if-no-files-found: error
+          retention-days: 1
+
+  # Signs what android-build built, and puts it on the release. Nothing of
+  # the repository runs here: only the lineages and the certificates' list
+  # are checked out, and the only tools are the pinned build tools
+  # (apksigner) and the Java they need.
+  android-sign:
+    needs: android-build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      # the first with v3.2 (hybrid) signing
+      BUILD_TOOLS_VERSION: 37.0.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: android/signing
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-unsigned
+          path: unsigned
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      # pinned rather than the runner's newest
+      - run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "build-tools;$BUILD_TOOLS_VERSION" > /dev/null
+      # The keystore only exists for this step (outside the workspace), and
+      # only this step's environment has it and its password. Without the
+      # secrets or lineages, fail rather than publish an unsigned or
+      # classically signed APK.
       - id: package
         env:
           TAG: ${{ github.ref_name }}
@@ -788,14 +895,20 @@ jobs:
             fi
           done
           bt="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
-          unsigned=android/app/build/outputs/apk/release/app-release-unsigned.apk
-          # apksigner keeps the alignment it is given (16 KB for the libraries)
+          version="${TAG#v}"
+          name="peerlark-$version-android"
+          unsigned="unsigned/$name-unsigned.apk"
+          for f in "$unsigned" "unsigned/$name.spdx.json"; do
+            if [ ! -f "$f" ]; then
+              echo "android-build's files lack $f" >&2
+              exit 1
+            fi
+          done
+          # still aligned (16 KB for the libraries), which apksigner keeps
           "$bt/zipalign" -c -P 16 4 "$unsigned"
           ks="$RUNNER_TEMP/release.p12"
           trap 'rm -f "$ks"' EXIT
           (umask 077 && printf '%s' "$KEYSTORE" | base64 -d > "$ks")
-          version="${TAG#v}"
-          name="peerlark-$version-android"
           mkdir assets
           pass=env:WEFT_SIGNING_STOREPASSWORD
           "$bt/apksigner" sign --out "assets/$name.apk" \
@@ -807,8 +920,16 @@ jobs:
             --next-signer --ks "$ks" --ks-pass "$pass" --ks-key-alias weft-pqc \
             --hybrid-signer-role pqc --signer-lineage "$lineages/lineage-pqc" \
             "$unsigned"
-          # both signatures there, and with which certificates
-          "$bt/apksigner" verify -v --print-certs "assets/$name.apk" > verify.txt
+          cp "unsigned/$name.spdx.json" assets/
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      # both signatures there, and with which certificates: only ones of
+      # certificates.sha256 (the keystore is gone by now)
+      - env:
+          NAME: ${{ steps.package.outputs.name }}
+        run: |
+          set -eu
+          bt="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          "$bt/apksigner" verify -v --print-certs "assets/$NAME.apk" > verify.txt
           grep -v -e 'SHA-1' -e 'MD5' verify.txt >> "$GITHUB_STEP_SUMMARY"
           for scheme in "v3 scheme (APK Signature Scheme v3)" "v3.2 scheme (APK Signature Scheme v3.2)"; do
             if ! grep -qxF "Verified using $scheme: true" verify.txt; then
@@ -816,10 +937,18 @@ jobs:
               exit 1
             fi
           done
-          # the Rust part only: the JNI bridge, for each ABI
-          .github/scripts/sbom.sh android/app/src/main/jniLibs "assets/$name.spdx.json" "$version"
+          signers=$(sed -n 's/.*certificate SHA-256 digest: \([0-9a-f]\{64\}\)$/\1/p' verify.txt | sort -u)
+          if [ -z "$signers" ]; then
+            echo "apksigner printed no certificate" >&2
+            exit 1
+          fi
+          for digest in $signers; do
+            if ! grep -q "^$digest  " android/signing/certificates.sha256; then
+              echo "signed with a certificate that android/signing/certificates.sha256 lacks: $digest" >&2
+              exit 1
+            fi
+          done
           sha512sum assets/*
-          echo "name=$name" >> "$GITHUB_OUTPUT"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
@@ -837,13 +966,13 @@ jobs:
 
   # The images' digests (peerlark-1.2.3-image.txt, peerlark-server-1.2.3-image.txt),
   # and SHA512SUMS, over all the draft's files, once they're all there. Any
-  # job above could have changed the draft's files (they all write to it),
-  # so each file is first checked against its build provenance: this
+  # job above that uploads could have changed the draft's files, so each
+  # file is first checked against its build provenance: this
   # workflow built it, in a run for this tag and commit. SHA512SUMS gets a
   # provenance of its own, so that checking it and the sums checks them
   # all. Nothing is built here, and nothing of the repository runs.
   checksums:
-    needs: [image-index, binary, desktop-linux, macos, desktop-macos, windows, desktop-msi, freebsd, android]
+    needs: [image-index, binary, upload, desktop-msi, freebsd, android-sign]
     runs-on: ubuntu-latest
     permissions:
       contents: write

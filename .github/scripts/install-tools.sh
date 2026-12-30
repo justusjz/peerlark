@@ -23,6 +23,11 @@ if [ $# -eq 0 ]; then
     set -- cargo-auditable syft
 fi
 platform="$(uname -s)-$(uname -m)"
+# Where the tools go: outside a workflow the user's own cache, not /tmp,
+# where another user could put a program first (one that is there already
+# isn't checked again).
+base="${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}/peerlark-tools}"
+mkdir -p "$base"
 
 # Download $url to $dir/$file, check it against $sum, and unpack $exe from it
 # (unless it is there already; if $file is $exe, it is the binary itself),
@@ -73,7 +78,7 @@ syft() {
             echo "no pinned Syft for $platform" >&2
             exit 1 ;;
     esac
-    fetch "${RUNNER_TEMP:-/tmp}/syft-$version" "$file" "$sum" \
+    fetch "$base/syft-$version" "$file" "$sum" \
         "https://github.com/anchore/syft/releases/download/v$version/$file" "$exe"
 }
 
@@ -90,7 +95,7 @@ nfpm() {
             echo "no pinned nFPM for $platform" >&2
             exit 1 ;;
     esac
-    fetch "${RUNNER_TEMP:-/tmp}/nfpm-$version" "$file" "$sum" \
+    fetch "$base/nfpm-$version" "$file" "$sum" \
         "https://github.com/goreleaser/nfpm/releases/download/v$version/$file" nfpm
 }
 
@@ -108,10 +113,10 @@ regctl() {
             echo "no pinned regctl for $platform" >&2
             exit 1 ;;
     esac
-    fetch "${RUNNER_TEMP:-/tmp}/regctl-$version" "$file" "$sum" \
+    fetch "$base/regctl-$version" "$file" "$sum" \
         "https://github.com/regclient/regclient/releases/download/$version/$file" "$file"
     # the name the scripts call it by
-    ln -sf "$file" "${RUNNER_TEMP:-/tmp}/regctl-$version/regctl"
+    ln -sf "$file" "$base/regctl-$version/regctl"
 }
 
 for tool in "$@"; do

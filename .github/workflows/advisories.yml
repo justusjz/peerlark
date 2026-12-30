@@ -1,8 +1,9 @@
 # Daily check of the dependencies against new RustSec advisories, so that a
 # vulnerability published after the last push doesn't go unnoticed: Weft's,
-# and those of the apps (Android, iOS, desktop), whose lock files differ.
-# Only advisories: licenses and sources only change with commits, which
-# ci.yml checks.
+# and those of the apps (Android, iOS, desktop) and the fuzz targets, whose
+# lock files differ. Only advisories: licenses and sources only change with
+# commits, which ci.yml checks. And the enrollment server's web interface
+# (web/), against npm's advisories.
 #
 # Scheduled workflows run on the default branch only. Notifications about
 # failures go to whoever last changed the cron line. In a public repository,
@@ -41,4 +42,12 @@ jobs:
       - run: cargo deny --log-level warn --manifest-path ios/native/Cargo.toml --config deny.toml check advisories
         if: ${{ !cancelled() }}
       - run: cargo deny --log-level warn --manifest-path desktop/Cargo.toml --config desktop/deny.toml check advisories
+        if: ${{ !cancelled() }}
+      # never released, but run by hand on a developer's machine
+      - run: cargo deny --log-level warn --manifest-path fuzz/Cargo.toml --config deny.toml check advisories
+        if: ${{ !cancelled() }}
+      # what ends up in the server's binary (not the build tools: Vite,
+      # TypeScript), from the lock file alone: nothing is installed or run
+      - run: npm audit --package-lock-only --omit=dev
+        working-directory: web
         if: ${{ !cancelled() }}

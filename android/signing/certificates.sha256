@@ -1,0 +1,8 @@
+# The SHA-256 of the release keys' certificates (DER), as `apksigner verify
+# --print-certs` prints them: the original key's and the two it is rotated
+# to, as they are in the lineages here (`apksigner lineage --in <lineage>
+# --print-certs`). The release workflow refuses an APK signed with any
+# other. Changes only together with the lineages.
+e6357581f9b39d3bfea2e19bf6597f5de6062e3a16625719e91925bb4327f362  weft
+dfe1a8a2ecbfe6cfa74ffca882e7e6a7129f6590b2f2dcea28beebbd2438cabe  weft-classical
+0e86db2ced63c3c29f904a7283f09398b42e1d1e47e929d2ef039955d8d8e2aa  weft-pqc
