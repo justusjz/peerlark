@@ -5,7 +5,10 @@
 use std::{sync::Arc, thread::sleep, time::Duration};
 
 use eframe::egui::{Key, Theme, accesskit::Role};
-use egui_kittest::{Harness, kittest::Queryable as _};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT as _, Queryable as _},
+};
 use weft::desktop::{RouteState, State};
 
 use crate::{app::App, backend::Demo};
@@ -69,8 +72,26 @@ impl Window {
         self.harness.run_steps(3);
     }
 
+    /// Until the button can be clicked: the one that accepts an invite
+    /// from outside can't right away.
+    fn enabled(&mut self, label: &str) {
+        for _ in 0..200 {
+            self.harness.run_steps(2);
+            let buttons = self
+                .harness
+                .query_all_by_role_and_label(Role::Button, label);
+            let button = buttons.last().map(|b| b.accesskit_node());
+            if button.is_some_and(|b| !b.is_disabled()) {
+                return;
+            }
+            sleep(Duration::from_millis(20));
+        }
+        panic!("the button {label:?} stays disabled");
+    }
+
     fn button(&mut self, label: &str) {
         self.wait(label);
+        self.enabled(label);
         let button = self
             .harness
             .query_all_by_role_and_label(Role::Button, label)
@@ -185,19 +206,46 @@ fn refuses_bad_invites() {
     assert!(dialog(&window));
 }
 
-/// Another start's invite, while the user signs in for this one's.
+/// Another start's invite, while the user signs in for this one's: it
+/// waits, and only the last one.
 #[test]
-fn another_invite_cancels_the_join() {
+fn another_invite_waits_for_the_dialog() {
     let invite = "weft://enroll?server=https://friends.example.net";
     let mut window = Window::new(Demo::new(true), Some(invite));
     window.button("Join");
     window.wait("Code");
+    for other in ["first", "others"] {
+        let other = format!("peerlark://enroll?server=https://{other}.example.net");
+        window.harness.state().inbox().raise(Some(other));
+    }
+    window.wait("Got an invite. It opens when this dialog is closed.");
+    window.wait("Code");
+    assert!(
+        window
+            .harness
+            .query_by_label("Join this network?")
+            .is_none()
+    );
     assert!(window.demo.cancelled().is_empty());
-    let other = "peerlark://enroll?server=https://others.example.net";
-    window.harness.state().inbox().raise(Some(other.into()));
+    window.button("Cancel");
     window.until(|d| *d.cancelled() == ["1"]);
     window.wait("Join this network?");
     window.wait("https://others.example.net");
+    assert!(window.harness.query_by_label("Code").is_none());
+}
+
+/// With no dialog in its way, it opens, and can't be accepted by a click
+/// that was on its way already.
+#[test]
+fn an_invite_from_outside_opens() {
+    let mut window = Window::new(Demo::new(true), None);
+    window.wait("living-room-tv");
+    let invite = "peerlark://enroll?server=https://others.example.net";
+    window.harness.state().inbox().raise(Some(invite.into()));
+    window.wait("Join this network?");
+    window.wait("https://others.example.net");
+    window.button("Join");
+    window.wait("Code");
 }
 
 #[test]

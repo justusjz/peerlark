@@ -106,7 +106,10 @@ fn command(task: &Task) -> io::Result<Command> {
 fn command(task: &Task) -> io::Result<Command> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = Command::new("powershell.exe");
+    // Windows' own, not one of that name that is found first
+    let system = std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("no SystemRoot"))?;
+    let powershell = r"System32\WindowsPowerShell\v1.0\powershell.exe";
+    let mut command = Command::new(std::path::Path::new(&system).join(powershell));
     // the path in the environment, where nothing in it is code
     let arguments = arguments(task)?.join(" ");
     command

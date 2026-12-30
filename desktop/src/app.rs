@@ -96,6 +96,9 @@ pub struct App {
     /// And its tunnels, if it's connected.
     tunnels: Option<(String, Tunnels)>,
     dialog: Option<Dialog>,
+    /// An invite of another start, for when the dialog that's open is closed:
+    /// the last one.
+    queued: Option<String>,
     /// Networks whose switch waits for the service.
     switching: HashSet<String>,
     toast: Option<(String, bool, Instant)>,
@@ -128,6 +131,7 @@ impl App {
             selected: None,
             tunnels: None,
             dialog: invite.map(Dialog::join),
+            queued: None,
             switching: HashSet::new(),
             toast: None,
             poller,
@@ -184,12 +188,17 @@ impl App {
                 Event::Raise(invite) => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    if let Some(invite) = invite {
-                        // a join it was in the middle of ends at the service too
-                        let before = self.dialog.replace(Dialog::join(invite));
-                        if let Some(request) = before.and_then(|d| d.abandoned()) {
-                            self.ask(Purpose::Say(""), request);
+                    match invite {
+                        // whoever made the link, a web page for example,
+                        // decides when it comes: not in place of what the
+                        // user is about to click on
+                        Some(invite) if self.dialog.is_some() => {
+                            self.queued = Some(invite);
+                            let text = "Got an invite. It opens when this dialog is closed.";
+                            self.say(text.into(), false);
                         }
+                        Some(invite) => self.dialog = Some(Dialog::join(invite)),
+                        None => {}
                     }
                 }
                 Event::Elevated(result) => {
@@ -200,6 +209,16 @@ impl App {
                     self.update();
                 }
             }
+        }
+        self.open_queued();
+    }
+
+    /// The invite that waited for the dialog to close.
+    fn open_queued(&mut self) {
+        if self.dialog.is_none()
+            && let Some(invite) = self.queued.take()
+        {
+            self.dialog = Some(Dialog::join(invite));
         }
     }
 
@@ -361,6 +380,7 @@ impl eframe::App for App {
         for action in actions {
             self.act(action);
         }
+        self.open_queued();
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {

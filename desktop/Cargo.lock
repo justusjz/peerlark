@@ -2878,6 +2878,7 @@ dependencies = [
  "ksni",
  "notify-rust",
  "rfd",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "tray-icon",

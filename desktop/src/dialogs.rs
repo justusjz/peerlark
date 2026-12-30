@@ -20,6 +20,9 @@ use crate::{
 
 /// How often to ask whether a device that waits for approval got it.
 const APPROVAL: Duration = Duration::from_secs(61);
+/// How long an invite from outside can't be accepted after it showed up: a
+/// click that was meant for what was there before does nothing.
+const SETTLE: Duration = Duration::from_secs(1);
 
 pub enum Dialog {
     Join(JoinDialog),
@@ -51,6 +54,8 @@ pub struct JoinDialog {
     invite: String,
     step: JoinStep,
     error: Option<String>,
+    /// When it came up with an invite that wasn't typed into it.
+    surprised: Option<Instant>,
 }
 
 enum JoinStep {
@@ -92,14 +97,16 @@ pub struct RuleDialog {
 }
 
 impl Dialog {
-    /// With an invite: it was opened as a link, or pasted.
+    /// With an invite: it was opened as a link, by another program.
     pub fn join(invite: String) -> Dialog {
         let mut dialog = JoinDialog {
             invite,
             step: JoinStep::Invite,
             error: None,
+            surprised: None,
         };
         if !dialog.invite.is_empty() {
+            dialog.surprised = Some(Instant::now());
             dialog.check();
         }
         Dialog::Join(dialog)
@@ -321,6 +328,12 @@ impl CodeEntry {
 }
 
 impl JoinDialog {
+    /// How long the button that joins still waits.
+    fn settling(&self, now: Instant) -> Duration {
+        let until = self.surprised.map(|since| since + SETTLE);
+        until.map_or(Duration::ZERO, |until| until.saturating_duration_since(now))
+    }
+
     fn check(&mut self) {
         match read_invite(self.invite.trim()) {
             Ok(info) => {
@@ -371,6 +384,7 @@ impl JoinDialog {
 
     fn show(&mut self, ui: &mut Ui, networks: Option<&Networks>, actions: &mut Vec<Action>) {
         let error = self.error.clone();
+        let settling = self.settling(Instant::now());
         match &mut self.step {
             JoinStep::Invite => {
                 title(ui, "Join a network");
@@ -418,9 +432,12 @@ impl JoinDialog {
                 let mut join = false;
                 buttons(ui, |ui| {
                     let text = if machine { "Join as a machine" } else { "Join" };
-                    join = primary(ui, text, true).clicked();
+                    join = primary(ui, text, settling.is_zero()).clicked();
                     close(ui, "Cancel", actions);
                 });
+                if !settling.is_zero() {
+                    ui.ctx().request_repaint_after(settling);
+                }
                 if join {
                     self.step = JoinStep::Asking;
                     actions.push(Action::Ask(
@@ -793,4 +810,31 @@ fn about(ui: &mut Ui, networks: Option<&Networks>, actions: &mut Vec<Action>) {
         "https://github.com/justusjz/peerlark",
     );
     buttons(ui, |ui| close(ui, "Close", actions));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only an invite from outside comes as a surprise.
+    #[test]
+    fn an_invite_from_outside_settles() {
+        let invite = "weft://enroll?server=https://friends.example.net";
+        let Dialog::Join(dialog) = Dialog::join(invite.into()) else {
+            panic!("no join");
+        };
+        assert!(matches!(dialog.step, JoinStep::Confirm(_)));
+        let since = dialog.surprised.expect("it's from outside");
+        assert_eq!(dialog.settling(since), SETTLE);
+        assert!(!dialog.settling(since + SETTLE / 2).is_zero());
+        assert!(dialog.settling(since + SETTLE).is_zero());
+
+        let Dialog::Join(mut dialog) = Dialog::join(String::new()) else {
+            panic!("no join");
+        };
+        dialog.invite = invite.into();
+        dialog.check();
+        assert!(matches!(dialog.step, JoinStep::Confirm(_)));
+        assert!(dialog.settling(Instant::now()).is_zero());
+    }
 }

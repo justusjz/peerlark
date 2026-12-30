@@ -68,7 +68,14 @@ to, and refuses to be installed elsewhere.
 
 Links with invites (`weft://…` or `peerlark://…`) open the app on Linux and Windows. On macOS, paste the invite.
 If the window is open already, the link goes to it, over a socket (Windows: a named pipe) that only
-the same user can open; a join that was waiting for a sign-in there is cancelled for the new one.
+the same user can open. If a dialog is open there, the invite waits until it's closed (only the last
+one, if several come). An invite that comes this way can be accepted a second after it shows up, so
+that a click meant for something else doesn't accept it.
+
+Other users of the computer can read a program's arguments. So on Linux, macOS and FreeBSD, when
+`peerlark-desktop <invite>` is the first to run, it starts the window as another process, hands it
+the invite through a pipe, and ends. `peerlark-desktop --invite-stdin` reads the invite from
+standard input. Nothing may follow an invite on the command line.
 
 ### Updating from Weft
 

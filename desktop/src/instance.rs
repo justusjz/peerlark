@@ -5,6 +5,9 @@
 //! take when nobody listens on them: ours is random, in a file of the
 //! user's, only the user may open the pipe, and a start only tells a pipe
 //! that is this user's. What it tells may be an invite.
+//!
+//! Elsewhere it's a file, which only this user may open, wherever it is; and
+//! both ends look at whose the other one is.
 
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -54,7 +57,13 @@ fn file(role: Role) -> io::Result<PathBuf> {
         None => {
             let home = std::env::home_dir().ok_or_else(|| io::Error::other("no home directory"))?;
             let dir = home.join(".cache");
-            std::fs::create_dir_all(&dir)?;
+            let mut new = std::fs::DirBuilder::new();
+            new.recursive(true);
+            // if it's made here, then for this user only; one that's there
+            // stays as it is
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+            new.create(&dir)?;
             dir
         }
     };
@@ -67,14 +76,40 @@ fn socket(role: Role, _new: bool) -> io::Result<Name<'static>> {
     file(role)?.to_fs_name::<GenericFilePath>()
 }
 
+/// Whether this user is at the other end: the file's mode and its directory
+/// should see to that already.
+#[cfg(unix)]
+fn ours(stream: &Stream) -> bool {
+    let me = rustix::process::geteuid().as_raw();
+    stream
+        .peer_creds()
+        .is_ok_and(|peer| peer.euid() == Some(me))
+}
+
+/// The one that runs, if it is this user's.
 #[cfg(unix)]
 fn running(role: Role) -> io::Result<Stream> {
-    socket(role, false).and_then(Stream::connect)
+    let stream = socket(role, false).and_then(Stream::connect)?;
+    if !ours(&stream) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "another user listens on the socket",
+        ));
+    }
+    Ok(stream)
 }
 
 #[cfg(unix)]
 fn options(role: Role) -> io::Result<ListenerOptions<'static>> {
-    Ok(ListenerOptions::new().name(socket(role, true)?))
+    let options = ListenerOptions::new().name(socket(role, true)?);
+    // only this user may connect, whatever the umask and the directory are;
+    // where the mode can't be set before the file is there, `claim` does it
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let options = {
+        use interprocess::os::unix::local_socket::ListenerOptionsExt;
+        options.mode(0o600)
+    };
+    Ok(options)
 }
 
 /// The name of the pipe this process listens on.
@@ -150,19 +185,33 @@ pub fn release(role: Role) {
     let _ = role;
 }
 
+/// Tell the one in this role, if there is one.
+pub fn tell(role: Role, message: &str) -> io::Result<bool> {
+    let Ok(mut stream) = running(role) else {
+        return Ok(false);
+    };
+    stream.write_all(message.replace('\n', " ").as_bytes())?;
+    stream.write_all(b"\n")?;
+    // it has read it
+    let _ = stream.read(&mut [0]);
+    Ok(true)
+}
+
 /// Be the only one in this role, or tell the one there is.
 pub fn claim(role: Role, message: &str) -> io::Result<Claim> {
-    if let Ok(mut stream) = running(role) {
-        stream.write_all(message.replace('\n', " ").as_bytes())?;
-        stream.write_all(b"\n")?;
-        // it has read it
-        let _ = stream.read(&mut [0]);
+    if tell(role, message)? {
         return Ok(Claim::Told);
     }
     // left by one that crashed
     #[cfg(unix)]
     let _ = std::fs::remove_file(file(role)?);
-    Ok(Claim::First(options(role)?.create_sync()?))
+    let listener = options(role)?.create_sync()?;
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "freebsd"))))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(file(role)?, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(Claim::First(listener))
 }
 
 /// End the window and the icon, and wait for that, but not forever.
@@ -196,6 +245,10 @@ pub fn listen(role: Role, listener: Listener, told: impl FnMut(String) + Send + 
                     std::thread::sleep(Duration::from_secs(1));
                     continue;
                 };
+                #[cfg(unix)]
+                if !ours(&stream) {
+                    continue;
+                }
                 let told = told.clone();
                 let one = std::thread::Builder::new().name("instance".into());
                 let _ = one.spawn(move || {

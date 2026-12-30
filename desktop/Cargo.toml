@@ -25,6 +25,10 @@ weft = { path = "..", version = "0.3.5" }
 [target.'cfg(not(windows))'.dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["glow"] }
 
+# whose the other end of the single-instance socket is; in the tree anyway
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
+
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 # the icon in the panel (StatusNotifierItem) and notifications, over D-Bus
 ksni = { version = "0.4.0", default-features = false, features = ["blocking", "zruntime"] }
