@@ -52,7 +52,7 @@ const MTU: usize = 1420;
 struct Collected {
     handshake: Vec<(Vec<u8>, UdpEndpoint)>,
     data: Vec<Vec<u8>>,
-    tun: Vec<Vec<u8>>,
+    tun: Vec<(u8, Vec<u8>)>,
     /// For the WebSocket thread.
     commands: Vec<StreamCommand>,
     /// The WebSocket thread's command queue is full: commands are refused.
@@ -80,7 +80,7 @@ impl ControlIo<'_> for TestIo {
             .lock()
             .unwrap()
             .tun
-            .extend(output.records().map(<[u8]>::to_vec));
+            .extend(output.all_records().map(|r| (r.device, r.data.to_vec())));
     }
 
     fn stream_command(&self, command: StreamCommand) -> bool {
@@ -122,6 +122,8 @@ struct Node {
     io: TestIo,
     /// IP packets delivered to this node's TUN device.
     delivered: Vec<Vec<u8>>,
+    /// And to which one, each time.
+    devices: Vec<u8>,
     /// ICMPv6 errors written back to this node's TUN device.
     back: Vec<Vec<u8>>,
     rx: RxStats,
@@ -257,6 +259,8 @@ struct NodeSpec {
     /// (certificate, CAs, lighthouses, relays, rules, segments); `hosts`,
     /// routes and the rest are the node's.
     further: Vec<NodeSpec>,
+    /// All networks have one TUN device, not each its own.
+    one_device: bool,
 }
 
 impl NodeSpec {
@@ -338,6 +342,7 @@ fn spec(
         websocket: WebSocketSettings::default(),
         websocket_listen: false,
         further: vec![],
+        one_device: false,
     }
 }
 
@@ -462,14 +467,19 @@ fn make_network(spec: &NodeSpec, identity: Identity) -> NetworkSettings {
             })
             .collect(),
         dns_zone: spec.lighthouse.am_lighthouse.then(|| "internal".into()),
+        device: 0,
     }
 }
 
 /// The networks of `spec`: its own, with `identity`, and the further ones.
 fn make_networks(cas: &[SigningKey], spec: &NodeSpec, identity: Identity) -> Vec<NetworkSettings> {
-    let further = spec.further.iter().map(|spec| NetworkSettings {
-        name: Some(format!("network of {}", spec.overlay)),
-        ..make_network(spec, make_identity(cas, spec))
+    let further = (1..)
+        .zip(&spec.further)
+        .map(|(device, further)| (further, device));
+    let further = further.map(|(further, device)| NetworkSettings {
+        name: Some(format!("network of {}", further.overlay)),
+        device: if spec.one_device { 0 } else { device },
+        ..make_network(further, make_identity(cas, further))
     });
     let networks: Vec<_> = std::iter::once(make_network(spec, identity))
         .chain(further)
@@ -515,6 +525,11 @@ fn make_node_at(cas: &[SigningKey], spec: NodeSpec, start: Instant, now: Instant
     assert_eq!(identity.certificate.tbs().address(), overlay);
     let (control_tx, control_rx) = bounded(1024);
     let (handshakes_tx, handshakes_rx) = bounded(1024);
+    let addressing = Addressing::new(
+        Own::new(&spec.all_addresses()),
+        spec.rules.served(),
+        spec_routes(&spec),
+    );
     let shared: &'static Shared = Box::leak(Box::new(Shared {
         table: TunnelTable::new(),
         conntrack: Conntrack::new(1024, 1024),
@@ -523,11 +538,10 @@ fn make_node_at(cas: &[SigningKey], spec: NodeSpec, start: Instant, now: Instant
         output_pool,
         control: control_tx,
         handshakes: handshakes_tx,
-        addressing: Addressing::new(
-            Own::new(&spec.all_addresses()),
-            spec.rules.served(),
-            spec_routes(&spec),
-        ),
+        addressing: match spec.one_device {
+            true => addressing.translating(),
+            false => addressing,
+        },
         tun_offload: TunOffload::TcpUdp,
         epoch: start,
         counters: crate::dataplane::worker::counters(1),
@@ -566,6 +580,7 @@ fn make_node_at(cas: &[SigningKey], spec: NodeSpec, start: Instant, now: Instant
         handshakes: handshakes_rx,
         io,
         delivered: Vec::new(),
+        devices: Vec::new(),
         back: Vec::new(),
         rx: RxStats::default(),
         reassembly: Reassembly::new(),
@@ -885,7 +900,8 @@ impl Sim {
             self.stream_command(i, command);
         }
         self.send_groups(i, collected.data);
-        for record in collected.tun {
+        for (device, record) in collected.tun {
+            self.nodes[i].devices.push(device);
             self.nodes[i]
                 .delivered
                 .push(record[VIRTIO_NET_HDR_LEN..].to_vec());
@@ -1053,8 +1069,10 @@ impl Sim {
                 let mut drainer = RxDrainer::new(&mut ctx);
                 let output = drainer.reassemble(&mut node.reassembly, output);
                 let forward = drainer.side();
-                for record in output.iter().flat_map(Output::records) {
-                    node.delivered.push(record[VIRTIO_NET_HDR_LEN..].to_vec());
+                for record in output.iter().flat_map(Output::all_records) {
+                    node.devices.push(record.device);
+                    node.delivered
+                        .push(record.data[VIRTIO_NET_HDR_LEN..].to_vec());
                 }
                 // a relay's forwarded datagrams
                 if let Some(forward) = forward {

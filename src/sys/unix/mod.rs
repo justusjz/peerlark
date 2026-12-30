@@ -34,4 +34,5 @@ pub mod stream;
 pub mod system;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod terminal;
+pub mod tun_wait;
 pub mod wait;

@@ -119,7 +119,7 @@ the app.
 
 ## What the Service Does
 
-The connected networks run in one node, with one TUN device and one DNS resolver, so that the names of all of
+The connected networks run in one node, with a TUN device for each network and one DNS resolver, so that the names of all of
 them resolve (see "Several Networks" in [configuration.md](configuration.md)). Connecting or disconnecting
 one leaves the others alone, except that rarely, the node has to start again for a new one (e.g. the
 first whose lighthouse has a host name), which interrupts them for a moment. If two networks have the

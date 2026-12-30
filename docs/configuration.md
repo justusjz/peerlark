@@ -48,7 +48,7 @@ TOML.
 | `ca` | none | Trusted CAs (see "Several CAs") |
 | `trusted` | none | IDs of certificates trusted without a CA (see "Without a CA") |
 | `enrollment` | none | The directory `peerlark enroll` stored the enrollment in (e.g. `"/var/lib/peerlark/home"`): the node's certificate, key, CAs, blocklist, lighthouses and relays come from there, and from the enrollment server (see "Enrollment") |
-| `tun_name` | chosen by the kernel | Name of the TUN device, as the system takes them (on Linux, at most 15 bytes); not starting with `-`, and without `/`, `\` or control characters |
+| `tun_name` | chosen by the kernel | Name of the TUN device, as the system takes them (on Linux, at most 15 bytes); not starting with `-`, and without `/`, `\` or control characters. In several networks, that of the first one's (see "Several Networks") |
 | `mtu` | `1420` | MTU of the TUN device: the largest packet sent through any tunnel. 1420 fills a 1500-byte underlay MTU over IPv6 (40 bytes IPv6, 8 UDP, 32 Peerlark). Paths that take less (e.g. mobile networks) are detected, and get smaller packets automatically (see "Path MTU" in [wire-format.md](wire-format.md)): there's no need to lower it for them |
 | `tunnel_lifetime` | `900` | Seconds a tunnel lives before it's replaced by a new handshake (at least 10) |
 | `suite` | `"mlkem1024-p384"` | KEM suite for handshakes this node starts: `"mlkem768-x25519"`, `"mlkem1024-p384"`, `"efrodo976-p384"`, `"efrodo976-hqc192-p384"`, `"sntrup1277-hqc192-p384"`, or one of the last four with `-v2` appended (the same suite with the XOR key schedule) or `-v3` appended (the XOR key schedule over the messages themselves rather than their hash; see "Key Schedule" in [wire-format.md](wire-format.md)) |
@@ -99,8 +99,8 @@ swap, or encrypted swap) should `lock_memory = false` be set; Peerlark then warn
 way, Peerlark's memory is kept out of core dumps.
 
 With the sandbox (the default, on Linux), Peerlark runs as two processes, both called `peerlark`. A
-privileged parent reads the configuration and the files it refers to, creates the TUN device,
-binds the sockets and the local API's socket, and starts the node: the same executable again
+privileged parent reads the configuration and the files it refers to, creates the TUN device
+(one per network, see "Several Networks"), binds the sockets and the local API's socket, and starts the node: the same executable again
 (the hidden command `peerlark node`, only for this), handed all of that. The node runs the tunnels.
 It drops all capabilities (except `CAP_IPC_LOCK`, while memory is locked, and one to mark the
 connections it opens, so that they stay out of the tunnel: `CAP_NET_RAW`, or on kernels before
@@ -120,8 +120,8 @@ enrollment server (which the parent checks itself, see "Enrollment"). For a relo
 hands them over. The parent handles the
 stop signals and `SIGHUP`, stops the node, and exits when the node does: with an error if the
 node stopped on its own (e.g. killed by seccomp, which the parent logs as `signal: 31 (SIGSYS)`).
-Once the node runs, the parent keeps only `CAP_NET_ADMIN` (to change the TUN device's MTU and
-routes on reload) and, while memory is locked, `CAP_IPC_LOCK`. So the configuration's files can be anywhere,
+Once the node runs, the parent keeps only `CAP_NET_ADMIN` (to change the TUN devices and
+their routes on reload) and, while memory is locked, `CAP_IPC_LOCK`. So the configuration's files can be anywhere,
 but file permissions apply to the parent even as root: the files must be readable by the user Peerlark
 runs as, e.g. owned by root with mode 600 (a key owned by another user, as with files mounted into
 a container from the host, isn't). Peerlark checks this at startup, so that a reload can't fail on it
@@ -147,7 +147,7 @@ no other processes; it may ask Windows to check the enrollment server's certific
 processes; Windows has no log mode for that, so `sandbox` is `true` or `false`. The AppContainer
 needs read and execute access to `peerlark.exe`, which it has in `Program Files`; elsewhere, grant it
 with `icacls peerlark.exe /grant *S-1-15-2-2:RX`. Peerlark needs Administrator rights there, for its TUN
-adapter: a Wintun adapter (named after `tun_name`, `weft` by default), whose driver comes with
+adapter: a Wintun adapter (named after `tun_name`, `weft` by default; a further network's is named after the network, too, e.g. `weft work`), whose driver comes with
 `peerlark.exe` and is written to `%ProgramData%\Peerlark` when it starts (or `%ProgramData%\Weft`, where that exists from before the rename). Peerlark keeps that directory (also
 `peerlark enroll`'s state directory) for SYSTEM and Administrators only, and resets its access rights
 at every start. What is in it must be theirs too: a network's directory or configuration, or one of
@@ -582,7 +582,7 @@ way, its files with it, or stay in `/etc/weft`.
 
 ### Several Networks
 
-A node can be in several networks at once, with one process, one TUN device and one UDP port. The
+A node can be in several networks at once, with one process and one UDP port, and a TUN device for each network. The
 top of the configuration is the first network; each further one is an entry in `[[networks]]`, with
 a certificate, key and CAs of its own:
 
@@ -625,21 +625,38 @@ The networks have nothing to do with each other:
   to do with the same group in `work`. Without rules of its own, a network's peers may only ping
   the node.
 - Nothing passes from one network into another through the node, whatever its routes and rules say.
-  An application's packet from the node's address in one network to a peer in another gets the node's
-  address there (see below), so that no peer sees the others.
+  A packet from the node's address in one network to a peer in another is dropped (on Android and
+  iOS, it gets the right address, see below), so that no peer sees the others.
 - Segments of the same name are separate ones. A program's multicast goes to the network whose
-  address it's sent from.
+  address it's sent from, that is, whose TUN device it's sent to.
 
 An entry has a `name` (required), `enrollment` or `certificate`, `key`, `ca`, `trusted`, `blocked`, `lighthouses`,
 `am_lighthouse`, `report_interval`, `relays`, `am_relay`, `advertise`, `segments`, `psk`,
 `accepted_psks`, `require_psk`, `require_contact_key`, `hosts`, `inbound`, `outbound`, `allow_icmp`,
-`inbound_action`, `outbound_action`, `[[networks.dns.forward]]` and `[networks.dns.serve]`, with the same meaning and defaults
+`inbound_action`, `outbound_action`, `tun_name`, `[[networks.dns.forward]]` and `[networks.dns.serve]`, with the same meaning and defaults
 as at the top. All other settings are the whole node's.
+
+Each network has a TUN device of its own, with the node's address there and the routes through that
+network's gateways. So for every packet, the system chooses the node's address in the right network,
+as it does with any network it's connected to. The first network's device has the `tun_name` at the
+top; `tun_name` in an entry names that network's, otherwise the system does (on Windows, it's the
+first one's name and the network's, e.g. `weft work`). `peerlark run` logs which network has which.
+Further devices take no more threads or packet buffers: with `tun_queues`, each thread reads its queue of all of
+them. A node that leaves a network removes its device, and the others stay as they are. (Only when
+the first network goes, or another one becomes the first, do the next one's addresses and routes
+move to the first device.)
+
+Android and iOS have room for one device only, which has all of the node's addresses and routes. There,
+the system often can't know which address is right: it chooses any for what's behind a gateway, and
+Android always takes the first one for IPv4. Peerlark then puts the
+right address in, and the application's into the replies: the peers never
+see the node's addresses in other networks. (Two applications that use the same local port for the
+same server, each from another of the node's addresses, get in each other's way. That's rare.)
 
 Changes apply on reload, also adding, removing and reordering networks: the others' tunnels stay up.
 A network is still the same one, whatever its name and settings, while the node's addresses in it
 are. When the node leaves a network, it tells its peers there, closes its tunnels to them and
-removes its address from the TUN device. If a network's settings are invalid, the reload fails and
+removes its TUN device. If a network's settings are invalid, the reload fails and
 all networks go on as before.
 
 Each network can have DNS zones, which its own servers answer for (see "Split DNS"). The resolver is
@@ -672,13 +689,7 @@ servers = ["fd0b::1"]
 - The limits on entries and zones are for all networks together.
 
 `[[routes]]` are at the top, too, for all networks: the gateways in `via` can be in any of them, but
-those of one route must be in the same one. The gateway's network only takes packets from the node's
-address there, while the system may choose another one for an application. Peerlark then puts the
-right address in, and the application's into the replies: the gateway, and what's behind it, never
-see the node's addresses in other networks. (Two applications that use the same local port for the
-same server, each from another of the node's addresses, get in each other's way.) The same goes for
-packets to the peers themselves, for which most systems choose the right address, but Android, for
-IPv4, the first one.
+those of one route must be in the same one, whose TUN device it goes to.
 
 A lighthouse in several networks can answer for the names in each of them (see "Names for Nodes"):
 `[networks.dns.serve]` in the entry of a network where it has `am_lighthouse = true`. Peers get the
@@ -1107,7 +1118,7 @@ via = "fd00::5"      # any of the gateway's addresses
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `[[routes]]` | none | Networks behind other nodes: `prefix` (with no host bits set) and `via`, any address of the gateway, or a list of up to 8 gateways, the preferred ones first (see "Several Gateways" below). Peerlark adds a route for each to the TUN device, and changes them on reload (on Android, changes need a restart) |
+| `[[routes]]` | none | Networks behind other nodes: `prefix` (with no host bits set) and `via`, any address of the gateway, or a list of up to 8 gateways, the preferred ones first (see "Several Gateways" below). Peerlark adds a route for each to the TUN device (in several networks, that of the gateways'), and changes them on reload (on Android, changes need a restart) |
 
 A gateway serves the networks its firewall rules name in `local_cidrs` (see Firewall): peers may
 send to them through it, and it sends from them into tunnels, as far as the rules allow. Nothing
@@ -1187,7 +1198,8 @@ gateways:    192.168.100.0/24 via fd00::5 (not responding), fd00::6 (used)
 #### Setting Up a Gateway
 
 The examples assume that the gateway's network interface to the served network is `enp2s0`,
-that the TUN device has a fixed name (`tun_name = "weft0"`, so that firewall rules can name it),
+that the TUN device has a fixed name (`tun_name = "weft0"`, so that firewall rules can name it; in
+several networks, that of the peers' network),
 and that the peers' IPv4 overlay addresses are in `10.42.0.0/24`.
 
 1. **Give the gateway an overlay address of each IP version it serves.** Answers from the served
@@ -1434,7 +1446,7 @@ part in what its user accepted (`peerlark accept`, see "Segments" in [enrollment
 What it accepted needs no inbound rule. A `[segments.<name>]` in the configuration replaces the
 server's for that segment, and does need one.
 
-Applications must send to the TUN device: on Linux, a multicast route to it helps where they
+Applications must send to the TUN device (in several networks, the segment's network's): on Linux, a multicast route to it helps where they
 leave the choice to the system, e.g. `ip route add 224.0.0.167/32 dev weft0`.
 
 ### Firewall
@@ -1505,7 +1517,7 @@ the answers, and they already know it exists.
 |-----|---------|---------|
 | `threads` | `1` | Worker threads that encrypt and decrypt |
 | `udp_sockets` | `1` | UDP sockets (with `SO_REUSEPORT`), each with its own receiving thread |
-| `tun_queues` | `1` | TUN queues, each with its own reading thread |
+| `tun_queues` | `1` | Queues of each TUN device, each with its own reading thread (shared by all devices) |
 
 Even a single TCP connection is spread across the worker threads; on a current machine, about 4
 threads carry 20 Gbit/s for one connection. More sockets and queues help with many peers and
@@ -1532,11 +1544,11 @@ Otherwise:
   Names").
 - A changed `mtu` is set on the TUN device, and all tunnels are rekeyed right away, so that they
   send packets of the new size.
-- Changed `[[routes]]` are added to and removed from the TUN device, and apply right away, also to
+- Changed `[[routes]]` are added to and removed from the TUN device of their gateways' network, and apply right away, also to
   what peers may send through existing tunnels.
 - A new certificate with other addresses is like another network: the TUN device gets the new
   addresses and loses the old ones, tunnels in that network are closed, and new ones are set up from
-  the new addresses. Networks in `[[networks]]` can come and go, see "Several Networks".
+  the new addresses. Networks in `[[networks]]` can come and go, with their devices, see "Several Networks".
 - On Android and iOS, `mtu`, `[[routes]]` and the node's addresses (and with them, its networks) need
   a restart: the app's VPN interface has them.
 - A changed tunnel lifetime applies to new tunnels.

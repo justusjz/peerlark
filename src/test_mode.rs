@@ -29,7 +29,7 @@ use crate::dataplane::{
     pending::PendingTable,
     pipeline::Pipeline,
     table::TunnelTable,
-    tun::{TunInput, TunSink, create_device},
+    tun::{Devices, TunDevice, TunInput, TunSink},
     tunnel::{DataTunnel, DataTunnelParams, TunnelId},
     udp::{UdpInput, UdpSink, bind_sockets, gso_supported},
     worker::{self, Shared},
@@ -130,7 +130,7 @@ pub fn run(args: Args) -> io::Result<()> {
     }
     eprintln!("WARNING: running in insecure test mode with static keys");
 
-    let devices = create_device(
+    let device = crate::sys::tun::create(
         args.tun_name.as_deref(),
         &[Prefix::new(args.overlay.into(), args.prefix)
             .ok_or_else(|| invalid("--prefix is too long"))?],
@@ -138,11 +138,13 @@ pub fn run(args: Args) -> io::Result<()> {
         args.mtu,
         args.tun_queues,
     )?;
+    let name = device.name.clone();
+    let devices = Arc::new(Devices::new(vec![TunDevice::created(device)])?);
     let sockets = bind_sockets(args.listen, args.udp_sockets)?;
     eprintln!(
         "listening on port {}, TUN device {}",
         sockets[0].local_addr()?.port(),
-        devices[0].name.clone().unwrap_or_default()
+        name
     );
 
     let inputs = args.udp_sockets + args.tun_queues;
@@ -167,6 +169,7 @@ pub fn run(args: Args) -> io::Result<()> {
         addresses: vec![args.peer.into()],
         routed: vec![],
         foreign: Default::default(),
+        device: 0,
         endpoint: args.peer_endpoint.into(),
         algorithm: args.aead,
         send_key: derive_key(&args.insecure_static_key, args.overlay, args.peer),
@@ -199,7 +202,7 @@ pub fn run(args: Args) -> io::Result<()> {
         control: control_tx,
         handshakes: handshakes_tx,
         addressing: Addressing::only(&[Prefix::host(args.overlay)]),
-        tun_offload: devices[0].offload,
+        tun_offload: devices.offload,
         epoch: Instant::now(),
         counters: crate::dataplane::worker::counters(args.threads),
         stream_ids: Default::default(),
@@ -214,7 +217,7 @@ pub fn run(args: Args) -> io::Result<()> {
     // test mode ends with the process
     let stop: &'static Stop = Box::leak(Box::new(Stop::new()?));
     for (i, socket) in sockets.iter().enumerate() {
-        let sink = TunSink::new(devices[i % devices.len()].clone());
+        let sink = TunSink::new(devices.clone(), i);
         let (pipeline, producer) = Pipeline::leaked(RING_CAPACITY, Box::new(sink), None);
         let input = UdpInput::new(
             socket.try_clone()?,
@@ -229,12 +232,13 @@ pub fn run(args: Args) -> io::Result<()> {
             .name(format!("udp-{i}"))
             .spawn(move || input.run().expect("UDP I/O thread failed"))?;
     }
-    for (j, device) in devices.iter().enumerate() {
+    for j in 0..args.tun_queues {
         let socket = &sockets[j % sockets.len()];
         let sink = UdpSink::new(socket.try_clone()?, gso_supported(socket));
         let (pipeline, producer) = Pipeline::leaked(RING_CAPACITY, Box::new(sink), None);
         let input = TunInput::new(
-            device.clone(),
+            devices.clone(),
+            j,
             recv_pool,
             pipeline,
             producer,

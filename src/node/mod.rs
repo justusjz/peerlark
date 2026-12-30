@@ -26,6 +26,8 @@ pub mod config;
     windows
 ))]
 pub mod daemon;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod devices;
 pub mod dns;
 pub mod files;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -206,6 +208,8 @@ fn load_networks(config: &Config) -> io::Result<Vec<NetworkSettings>> {
                 rules: network.rules(),
                 segments: network.segments(),
                 dns_zone: network.dns.serve.as_ref().map(|s| s.zone.clone()),
+                // whoever has the devices says which
+                device: 0,
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -214,14 +218,11 @@ fn load_networks(config: &Config) -> io::Result<Vec<NetworkSettings>> {
         return Err(invalid(e));
     }
     // a route's packets have our address in its gateways' network
-    let network_of = |addr: IpAddr| {
-        networks.iter().position(|n| {
-            let scope = n.identity.anchors.networks();
-            scope.is_some_and(|s| s.iter().any(|p| p.contains(addr)))
-        })
-    };
     for route in config.routes.iter().filter(|_| networks.len() > 1) {
-        let mut gateways = route.via.iter().map(|via| network_of(via.to_canonical()));
+        let mut gateways = route
+            .via
+            .iter()
+            .map(|via| network_of(&networks, via.to_canonical()));
         let first = gateways.next().flatten();
         if gateways.any(|other| other != first) {
             return Err(invalid(format!(
@@ -231,6 +232,14 @@ fn load_networks(config: &Config) -> io::Result<Vec<NetworkSettings>> {
         }
     }
     Ok(networks)
+}
+
+/// Which of several networks `addr` belongs to: whose CAs may sign for it.
+fn network_of(networks: &[NetworkSettings], addr: IpAddr) -> Option<usize> {
+    networks.iter().position(|n| {
+        let scope = n.identity.anchors.networks();
+        scope.is_some_and(|s| s.iter().any(|p| p.contains(addr)))
+    })
 }
 
 /// Our addresses in all of the networks, the first one's first.

@@ -127,6 +127,8 @@ pub struct Sources {
     /// The addresses of the networks we're in that the peer isn't in; empty
     /// if we're in one only.
     foreign: Arc<[Prefix]>,
+    /// The TUN device for its packets: its network's (see `tun::Devices`).
+    device: u8,
 }
 
 impl Sources {
@@ -136,11 +138,22 @@ impl Sources {
             addresses: addresses.into(),
             routed: routed.into(),
             foreign: Arc::default(),
+            device: 0,
         }
     }
 
-    pub fn with_foreign(self, foreign: Arc<[Prefix]>) -> Sources {
-        Sources { foreign, ..self }
+    /// Of a peer in the network with the TUN device `device`, where `foreign`
+    /// are the others' addresses.
+    pub fn in_network(self, foreign: Arc<[Prefix]>, device: u8) -> Sources {
+        Sources {
+            foreign,
+            device,
+            ..self
+        }
+    }
+
+    pub fn device(&self) -> u8 {
+        self.device
     }
 
     /// Whether `addr` belongs to one of our networks that the peer isn't in,
@@ -277,6 +290,8 @@ pub struct Addressing {
     /// Our segments and their members. Changes when the lighthouses
     /// answer, and when the configuration is reloaded.
     segments: ArcSwap<Segments>,
+    /// See `translating`.
+    translates: bool,
 }
 
 impl Addressing {
@@ -286,7 +301,22 @@ impl Addressing {
             served: ArcSwap::from_pointee(served),
             routes: ArcSwap::from_pointee(routes),
             segments: ArcSwap::from_pointee(Segments::default()),
+            translates: false,
         }
+    }
+
+    /// All networks share one TUN device: our packets may come from our
+    /// address in the wrong one (see `translate`).
+    pub fn translating(self) -> Addressing {
+        Addressing {
+            translates: true,
+            ..self
+        }
+    }
+
+    /// See `translating`.
+    pub fn translates(&self) -> bool {
+        self.translates
     }
 
     /// Only our own addresses: no routes, nothing served.

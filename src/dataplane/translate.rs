@@ -1,11 +1,13 @@
 //! Our address in the right network, for packets to its peers and through
 //! its gateways.
 //!
-//! In several networks, we have an address in each, and the system chooses
-//! which one an application's packet comes from. For a destination behind a
-//! gateway, it can't know in which network the gateway is, and most systems
-//! can't be told. For a peer's address, most take the one in the same
-//! network, but not all: the routes of Android's VPNs are in a table of
+//! In several networks, we have an address in each. Where each network has a
+//! TUN device of its own (see `node::devices`), the system chooses the right
+//! one, and nothing here is used: a packet from the wrong one is dropped.
+//! But Android and iOS have room for one device only. For a destination
+//! behind a gateway, the system can't know in which network the gateway is,
+//! and can't be told. For a peer's address, it may take the one in the same
+//! network, but not always: the routes of Android's VPNs are in a table of
 //! their own, without a source, and Linux then takes the device's first
 //! IPv4 address, wherever the packet goes. The peer's network has nothing
 //! to do with our other addresses, so such a packet gets our address there
@@ -54,7 +56,7 @@ struct Entry {
 }
 
 /// The flows whose packets have another address of ours in the tunnel. Empty
-/// unless we're in several networks.
+/// unless we're in several networks with one device.
 #[derive(Default)]
 pub struct Translations {
     map: papaya::HashMap<Key, Entry>,

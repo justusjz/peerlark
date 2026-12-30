@@ -289,6 +289,8 @@ pub fn together_text(
         };
         let other = table.iter().find(|(key, value)| match key.as_str() {
             "dns" => !networks_own(value),
+            // the first one's stays, whatever network that is
+            "tun_name" => true,
             key => !NETWORK_SETTINGS.contains(&key),
         });
         if let Some((key, _)) = other {

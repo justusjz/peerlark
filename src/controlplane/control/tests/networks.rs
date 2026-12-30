@@ -528,14 +528,17 @@ fn networks_come_and_go() {
     assert_eq!(members, [vec![peer_b], vec![peer_a]]);
 }
 
-/// The system can't know which network a gateway is in: whichever of our
-/// addresses it chooses, the packet gets the one there, and the application
-/// gets the reply.
+/// With one device for all networks, the system can't know which network a
+/// gateway is in: whichever of our addresses it chooses, the packet gets the
+/// one there, and the application gets the reply.
 #[test]
 fn gateways_work_in_any_network() {
     let lan = "2001:db8:5::/64";
     let mut sim = two_networks(|i, s| match i {
-        BOTH => s.routes = vec![(lan, "fd0b::3")],
+        BOTH => {
+            s.routes = vec![(lan, "fd0b::3")];
+            s.one_device = true;
+        }
         IN_B => {
             s.rules = Rules {
                 inbound: vec![Rule {
@@ -574,7 +577,7 @@ fn gateways_work_in_any_network() {
 /// (Android doesn't, with IPv4): the peer only sees the one in its network.
 #[test]
 fn peers_are_reached_from_any_of_our_addresses() {
-    let mut sim = two_networks(|_, _| {});
+    let mut sim = two_networks(|_, s| s.one_device = true);
     sim.advance(Duration::from_secs(6));
     let ours = [sim.nodes[BOTH].overlay, both_in_b()];
     let ends = |sim: &mut Sim, i: usize| {
@@ -596,6 +599,38 @@ fn peers_are_reached_from_any_of_our_addresses() {
         }
     }
     assert_eq!(sim.nodes[BOTH].tx.bad_source, 0);
+}
+
+/// With a device for each network, packets come out of their network's, and
+/// one with our address in the wrong network isn't sent: only an application
+/// that asked for that has it.
+#[test]
+fn every_network_has_its_device() {
+    let mut sim = two_networks(|_, _| {});
+    sim.advance(Duration::from_secs(6));
+    let ours = [sim.nodes[BOTH].overlay, both_in_b()];
+    let peers = [sim.nodes[IN_A].overlay, sim.nodes[IN_B].overlay];
+    for _ in 0..2 {
+        send_from(&mut sim, BOTH, ours[0], peers[0], b"to A");
+        send_from(&mut sim, BOTH, ours[1], peers[1], b"to B");
+        sim.advance(Duration::from_secs(2));
+        sim.send_to(IN_A, ours[0], b"from A");
+        sim.send_to(IN_B, ours[1], b"from B");
+        sim.advance(Duration::from_secs(1));
+        assert_eq!(sim.payloads(IN_A), [b"to A".to_vec()]);
+        assert_eq!(sim.payloads(IN_B), [b"to B".to_vec()]);
+        let got = std::mem::take(&mut sim.nodes[BOTH].devices);
+        assert_eq!(got, [0, 1]);
+        for i in [BOTH, IN_A, IN_B] {
+            sim.nodes[i].delivered.clear();
+        }
+    }
+    for (n, peer) in [IN_A, IN_B].into_iter().enumerate() {
+        send_from(&mut sim, BOTH, ours[1 - n], peers[n], b"astray");
+        sim.advance(Duration::from_secs(2));
+        assert!(sim.payloads(peer).is_empty());
+        assert_eq!(sim.nodes[BOTH].tx.bad_source, n as u64 + 1);
+    }
 }
 
 /// A new certificate with another address is like another network: the

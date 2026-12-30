@@ -223,7 +223,8 @@ pub enum TunOffload {
 
 /// Builds the output of a receive work item, coalescing where possible.
 pub struct Coalescer {
-    open: Option<Open>,
+    /// With the device it's for: packets for others never continue it.
+    open: Option<(Open, u8)>,
     offload: TunOffload,
     /// Segments merged into a previous one.
     pub coalesced: u64,
@@ -249,15 +250,21 @@ impl Coalescer {
         self.open = None;
     }
 
-    /// Append a validated IP packet to `output`, merging it into the last
-    /// record if it continues a superpacket there.
-    pub fn append(&mut self, output: &mut Output, packet: &[u8]) -> Result<(), NoSpace> {
+    /// Append a validated IP packet for the TUN device `device` to `output`,
+    /// merging it into the last record if it continues a superpacket there.
+    pub fn append(
+        &mut self,
+        output: &mut Output,
+        device: u8,
+        packet: &[u8],
+    ) -> Result<(), NoSpace> {
         let segment = match self.offload {
             TunOffload::None => None,
             TunOffload::Tcp => parse_segment(packet, false),
             TunOffload::TcpUdp => parse_segment(packet, true),
         };
-        if let (Some(open), Some(segment)) = (&self.open, &segment)
+        if let (Some((open, to)), Some(segment)) = (&self.open, &segment)
+            && *to == device
             && open.accepts(packet, segment)
             && self.extend(output, packet, segment)
         {
@@ -265,7 +272,7 @@ impl Coalescer {
         }
         self.open = None;
         let record = output
-            .push(VIRTIO_NET_HDR_LEN + packet.len())
+            .push_to(device, VIRTIO_NET_HDR_LEN + packet.len())
             .ok_or(NoSpace)?;
         let (vnet, ip) = record.split_at_mut(VIRTIO_NET_HDR_LEN);
         vnet.fill(0);
@@ -284,7 +291,7 @@ impl Coalescer {
             let mut header = [0u8; MAX_IP_HEADER_LEN + 60];
             let len = segment.ip_len + segment.header_len;
             header[..len].copy_from_slice(&packet[..len]);
-            self.open = Some(Open {
+            let open = Open {
                 proto: segment.proto,
                 header,
                 ip_len: segment.ip_len,
@@ -294,7 +301,8 @@ impl Coalescer {
                 next_id: segment.id.map(|id| id.wrapping_add(1)),
                 segments: 1,
                 payload_len: segment.payload_len,
-            });
+            };
+            self.open = Some((open, device));
         }
         Ok(())
     }
@@ -302,7 +310,7 @@ impl Coalescer {
     /// Merge `packet` into the open superpacket (the last record). Returns
     /// `false` if the output has no room left.
     fn extend(&mut self, output: &mut Output, packet: &[u8], segment: &Segment) -> bool {
-        let open = self.open.as_mut().unwrap();
+        let (open, _) = self.open.as_mut().unwrap();
         let payload = &packet[open.ip_len + segment.header_len..];
         let Some(tail) = output.extend_last(payload.len()) else {
             return false;
@@ -440,7 +448,7 @@ mod tests {
         let mut out = Output::new(BufferPool::leaked(1, OUTPUT_BUF_SIZE)).unwrap();
         let mut c = Coalescer::new(offload);
         for p in packets {
-            c.append(&mut out, p).unwrap();
+            c.append(&mut out, 0, p).unwrap();
         }
         (out.records().map(<[u8]>::to_vec).collect(), c.coalesced)
     }

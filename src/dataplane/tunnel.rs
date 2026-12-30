@@ -170,6 +170,8 @@ pub struct DataTunnelParams {
     pub routed: Vec<Routed>,
     /// The addresses of our other networks (see `Sources::is_foreign`).
     pub foreign: Arc<[Prefix]>,
+    /// The TUN device of the peer's network (see `tun::Devices`).
+    pub device: u8,
     pub endpoint: Endpoint,
     pub algorithm: AeadAlgorithm,
     pub send_key: Zeroizing<[u8; KEY_LEN]>,
@@ -303,7 +305,8 @@ impl DataTunnel {
             remote_id: params.remote_id,
             peer_overlay: params.peer_overlay,
             sources: ArcSwap::from_pointee(
-                Sources::new(&params.addresses, &params.routed).with_foreign(params.foreign),
+                Sources::new(&params.addresses, &params.routed)
+                    .in_network(params.foreign, params.device),
             ),
             addresses: params.addresses.into(),
             segments: params.segments.into(),
@@ -409,8 +412,8 @@ impl DataTunnel {
 
     /// Control thread only: the networks we route through the peer from
     /// now on (after a reload).
-    pub fn set_routed(&self, routed: &[Routed], foreign: Arc<[Prefix]>) {
-        let sources = Sources::new(&self.addresses, routed).with_foreign(foreign);
+    pub fn set_routed(&self, routed: &[Routed], foreign: Arc<[Prefix]>, device: u8) {
+        let sources = Sources::new(&self.addresses, routed).in_network(foreign, device);
         self.sources.store(sources.into());
     }
 
@@ -738,6 +741,7 @@ mod tests {
             addresses: vec![Ipv6Addr::LOCALHOST.into()],
             routed: vec![],
             foreign: Default::default(),
+            device: 0,
             endpoint: "[::1]:4242".parse::<std::net::SocketAddr>().unwrap().into(),
             algorithm: AeadAlgorithm::ChaCha20Poly1305,
             send_key: send.clone(),

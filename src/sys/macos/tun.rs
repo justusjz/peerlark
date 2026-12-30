@@ -16,6 +16,7 @@ use nix::{
 pub use crate::sys::unix::bsd_tun::{
     Device, Reader, add_address, add_route, delete_address, delete_route, set_mtu,
 };
+pub use crate::sys::unix::tun_wait::wait_readable;
 use crate::{
     sys::{
         tun::{Created, Route},

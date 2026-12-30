@@ -287,6 +287,8 @@ const ALLOWED: &[libc::c_long] = &[
     libc::SYS_clock_nanosleep,
     libc::SYS_nanosleep,
     libc::SYS_getrandom,
+    // wakes the TUN threads when a reload changed the devices
+    libc::SYS_eventfd2,
     // the polling variant musl and glibc use on this architecture
     #[cfg(target_arch = "x86_64")]
     libc::SYS_poll,

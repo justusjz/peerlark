@@ -103,13 +103,31 @@ const RECORD_PREFIX: usize = 4;
 /// reassemble (see `Output::push_fragment`), not for the sink.
 const FRAGMENT_RECORD: u32 = 1 << 31;
 
-/// A record's length and whether it's a fragment, from its prefix.
-fn record_len(prefix: &[u8]) -> (usize, bool) {
+/// The bits of a length prefix that say which TUN device the record is for
+/// (see `Output::push_to`), and how far they are shifted.
+const DEVICE_BITS: u32 = 0x7f;
+const DEVICE_SHIFT: u32 = 24;
+/// The bits that are the length.
+const LEN_BITS: u32 = (1 << DEVICE_SHIFT) - 1;
+
+/// A record's length, and what it is otherwise (see `Record`), from its
+/// prefix.
+fn record_len(prefix: &[u8]) -> (usize, bool, u8) {
     let raw = u32::from_le_bytes(prefix.try_into().unwrap());
     (
-        (raw & !FRAGMENT_RECORD) as usize,
+        (raw & LEN_BITS) as usize,
         raw & FRAGMENT_RECORD != 0,
+        (raw >> DEVICE_SHIFT & DEVICE_BITS) as u8,
     )
+}
+
+/// A record in an `Output`.
+pub struct Record<'a> {
+    pub data: &'a [u8],
+    /// For the drainer to reassemble (see `Output::push_fragment`).
+    pub fragment: bool,
+    /// For TUN: the device it's for (see `Output::push_to`).
+    pub device: u8,
 }
 
 /// The result of one work item: a sequence of records in an output buffer,
@@ -139,6 +157,17 @@ impl<'a> Output<'a> {
         self.push_many::<1>(&[len])?.pop()
     }
 
+    /// Append a record of `len` bytes for the TUN device `device` (see
+    /// `tun::Devices`; the others are for the first one).
+    pub fn push_to(&mut self, device: u8, len: usize) -> Option<&mut [u8]> {
+        debug_assert!(u32::from(device) <= DEVICE_BITS);
+        let at = self.buf.len();
+        self.push(len)?;
+        let tagged = len as u32 | (u32::from(device) & DEVICE_BITS) << DEVICE_SHIFT;
+        self.buf[at..at + RECORD_PREFIX].copy_from_slice(&tagged.to_le_bytes());
+        Some(&mut self.buf[at + RECORD_PREFIX..at + RECORD_PREFIX + len])
+    }
+
     /// Append several records at once and return them as separate slices,
     /// or `None` (appending nothing) if they don't all fit.
     pub fn push_many<const N: usize>(&mut self, lens: &[usize]) -> Option<ArrayVec<&mut [u8], N>> {
@@ -148,7 +177,7 @@ impl<'a> Output<'a> {
         let start = self.buf.len();
         let mut end = start;
         for &len in lens {
-            if len >= FRAGMENT_RECORD as usize {
+            if len > LEN_BITS as usize {
                 return None;
             }
             end = end.checked_add(RECORD_PREFIX + len)?;
@@ -185,18 +214,17 @@ impl<'a> Output<'a> {
         Some(&mut self.buf[at + RECORD_PREFIX..at + RECORD_PREFIX + len])
     }
 
-    /// Rewrite the last record's length, keeping whether it's a fragment.
+    /// Rewrite the last record's length, keeping what it is otherwise.
     fn set_last_len(&mut self, len: usize) {
-        let at = self.last_record;
-        let (_, fragment) = record_len(&self.buf[at..at + RECORD_PREFIX]);
-        let raw = len as u32 | if fragment { FRAGMENT_RECORD } else { 0 };
-        self.buf[at..at + RECORD_PREFIX].copy_from_slice(&raw.to_le_bytes());
+        let prefix = &mut self.buf[self.last_record..][..RECORD_PREFIX];
+        let raw = u32::from_le_bytes((&*prefix).try_into().unwrap());
+        prefix.copy_from_slice(&(raw & !LEN_BITS | len as u32).to_le_bytes());
     }
 
     /// Shorten the last record by `by` bytes.
     pub fn shrink_last(&mut self, by: usize) {
         let at = self.last_record;
-        let (len, _) = record_len(&self.buf[at..at + RECORD_PREFIX]);
+        let (len, ..) = record_len(&self.buf[at..at + RECORD_PREFIX]);
         assert!(by <= len, "shrinking record beyond its length");
         self.set_last_len(len - by);
         let new_len = self.buf.len() - by;
@@ -209,7 +237,7 @@ impl<'a> Output<'a> {
             return None;
         }
         let at = self.last_record;
-        let (len, _) = record_len(&self.buf[at..at + RECORD_PREFIX]);
+        let (len, ..) = record_len(&self.buf[at..at + RECORD_PREFIX]);
         Some(&mut self.buf[at + RECORD_PREFIX..at + RECORD_PREFIX + len])
     }
 
@@ -222,9 +250,9 @@ impl<'a> Output<'a> {
         let start = self.buf.len();
         let end = start.checked_add(additional)?;
         let at = self.last_record;
-        let (len, _) = record_len(&self.buf[at..at + RECORD_PREFIX]);
+        let (len, ..) = record_len(&self.buf[at..at + RECORD_PREFIX]);
         let new_len = len + additional;
-        if new_len >= FRAGMENT_RECORD as usize || end > self.buf.capacity() {
+        if new_len > LEN_BITS as usize || end > self.buf.capacity() {
             return None;
         }
         self.buf.set_len(end);
@@ -272,9 +300,8 @@ impl<'a> Output<'a> {
         }
     }
 
-    /// Iterate over all records in order, each with whether it's a
-    /// fragment.
-    pub fn all_records(&self) -> impl Iterator<Item = (bool, &[u8])> {
+    /// Iterate over all records in order, with what each is.
+    pub fn all_records(&self) -> impl Iterator<Item = Record<'_>> {
         let mut records = Records {
             rest: &self.buf,
             which: None,
@@ -296,17 +323,21 @@ pub struct Records<'a> {
 }
 
 impl<'a> Records<'a> {
-    fn next_with_kind(&mut self) -> Option<(bool, &'a [u8])> {
+    fn next_with_kind(&mut self) -> Option<Record<'a>> {
         loop {
             if self.rest.is_empty() {
                 return None;
             }
             let (prefix, rest) = self.rest.split_at(RECORD_PREFIX);
-            let (len, fragment) = record_len(prefix);
-            let (record, rest) = rest.split_at(len);
+            let (len, fragment, device) = record_len(prefix);
+            let (data, rest) = rest.split_at(len);
             self.rest = rest;
             if self.which.is_none_or(|which| which == fragment) {
-                return Some((fragment, record));
+                return Some(Record {
+                    data,
+                    fragment,
+                    device,
+                });
             }
         }
     }
@@ -316,7 +347,7 @@ impl<'a> Iterator for Records<'a> {
     type Item = &'a [u8];
 
     fn next(&mut self) -> Option<&'a [u8]> {
-        self.next_with_kind().map(|(_, record)| record)
+        self.next_with_kind().map(|record| record.data)
     }
 }
 
@@ -516,6 +547,31 @@ mod tests {
         assert_eq!(records, [&b"abc"[..], b"de"]);
         let fragments: Vec<&[u8]> = out.fragment_records().collect();
         assert_eq!(fragments, [&b"frag"[..], b"xy"]);
+    }
+
+    /// The device stays with its record, whatever happens to its length.
+    #[test]
+    fn records_say_their_device() {
+        let pool = BufferPool::leaked(1, 64);
+        let mut out = Output::new(pool).unwrap();
+        out.push(1).unwrap().copy_from_slice(b"a");
+        out.push_to(3, 2).unwrap().copy_from_slice(b"bc");
+        out.extend_last(2).unwrap().copy_from_slice(b"de");
+        out.shrink_last(1);
+        out.push_fragment(1).unwrap().copy_from_slice(b"f");
+        out.push_to(127, 1).unwrap().copy_from_slice(b"g");
+        assert!(out.push_to(1, 64).is_none());
+        let records: Vec<_> = out
+            .all_records()
+            .map(|r| (r.data, r.fragment, r.device))
+            .collect();
+        let expected: [(&[u8], bool, u8); 4] = [
+            (b"a", false, 0),
+            (b"bcd", false, 3),
+            (b"f", true, 0),
+            (b"g", false, 127),
+        ];
+        assert_eq!(records, expected);
     }
 
     #[test]

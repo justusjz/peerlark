@@ -52,17 +52,21 @@ pub enum ToNode {
     /// The first message: lock memory (or not), before the keys arrive
     /// with `Start` or `Wait`.
     Protect { lock_memory: bool },
-    /// Run. The handles come with it: the TUN device's queues, then the
-    /// UDP sockets, then the WebSocket listener (if `Start::websocket`),
-    /// then the local API's listener.
+    /// A TUN device, before the message that uses it: `Start`, with one for
+    /// each network, in their order, or `Reload`. Its queues' handles come
+    /// with it.
+    Tun(TunInfo),
+    /// Run. The handles come with it: the UDP sockets, then the WebSocket
+    /// listener (if `Start::websocket`), then the local API's listener.
     Start(Box<Start>),
     /// Don't run yet: an enrolled node whose certificate expired only runs
     /// its enrollment thread and the local API (its listener comes with it),
     /// until the parent stored a bundle with a valid certificate and says
     /// `Stop`. Then the parent starts a new node.
     Wait(Box<Loaded>),
-    /// The configuration read again: apply it, and answer `Reloaded`.
-    Reload(Box<Loaded>),
+    /// The configuration read again: apply it, and answer `Reloaded`. With
+    /// the number of each network's TUN device (see `node::devices`).
+    Reload(Box<Loaded>, Vec<u8>),
     /// The answer to the node's `ReloadRequest`.
     ReloadAnswer(Result<(), String>),
     /// How a reload went, whoever asked (before the `ReloadAnswer`, if the
@@ -107,17 +111,18 @@ pub enum ToParent {
 #[derive(Debug)]
 pub struct Start {
     pub loaded: Loaded,
-    pub tun: TunInfo,
     /// How many UDP sockets come with the message.
     pub sockets: usize,
     /// Whether the WebSocket listener comes with it.
     pub websocket: bool,
 }
 
-/// The TUN device the parent created (`sys::tun::Created`, without the
+/// A TUN device the parent created (`sys::tun::Created`, without the
 /// queues, which come as handles).
 #[derive(Debug)]
 pub struct TunInfo {
+    /// See `dataplane::tun::Devices`.
+    pub number: u8,
     pub queues: usize,
     /// How many handles each queue takes (see `sys::tun`).
     pub handles_per_queue: usize,
@@ -306,13 +311,22 @@ impl Message for ToNode {
                 "start",
                 [
                     ("loaded", start.loaded.to_value()?),
-                    ("tun", start.tun.to_value()),
                     ("sockets", (start.sockets as u64).into()),
                     ("websocket", start.websocket.into()),
                 ],
             ),
+            ToNode::Tun(tun) => message("tun", [("tun", tun.to_value())]),
             ToNode::Wait(loaded) => message("wait", [("loaded", loaded.to_value()?)]),
-            ToNode::Reload(loaded) => message("reload", [("loaded", loaded.to_value()?)]),
+            ToNode::Reload(loaded, devices) => {
+                let devices = devices.iter().map(|&d| u64::from(d).into());
+                message(
+                    "reload",
+                    [
+                        ("loaded", loaded.to_value()?),
+                        ("devices", Value::Array(devices.collect())),
+                    ],
+                )
+            }
             ToNode::ReloadAnswer(result) => message("reload_answer", error_field(result)),
             ToNode::Reloaded(result) => message("reloaded", error_field(result)),
             ToNode::Stored(result) => message("stored", error_field(result)),
@@ -341,21 +355,28 @@ impl Message for ToNode {
         let kind = value.fields()?.get("type")?.as_text()?;
         Some(match kind {
             "start" => {
-                let f = strict(value, &["type", "loaded", "tun", "sockets", "websocket"])?;
+                let f = strict(value, &["type", "loaded", "sockets", "websocket"])?;
                 ToNode::Start(Box::new(Start {
                     loaded: Loaded::from_value(f.get("loaded")?)?,
-                    tun: TunInfo::from_value(f.get("tun")?)?,
                     sockets: f.get("sockets")?.as_uint()?,
                     websocket: f.get("websocket")?.as_bool()?,
                 }))
+            }
+            "tun" => {
+                let f = strict(value, &["type", "tun"])?;
+                ToNode::Tun(TunInfo::from_value(f.get("tun")?)?)
             }
             "wait" => {
                 let f = strict(value, &["type", "loaded"])?;
                 ToNode::Wait(Box::new(Loaded::from_value(f.get("loaded")?)?))
             }
             "reload" => {
-                let f = strict(value, &["type", "loaded"])?;
-                ToNode::Reload(Box::new(Loaded::from_value(f.get("loaded")?)?))
+                let f = strict(value, &["type", "loaded", "devices"])?;
+                let devices = f.get("devices")?.as_array()?.iter();
+                ToNode::Reload(
+                    Box::new(Loaded::from_value(f.get("loaded")?)?),
+                    devices.map(Value::as_uint).collect::<Option<_>>()?,
+                )
             }
             "reload_answer" => {
                 ToNode::ReloadAnswer(result_from(strict(value, &["type", "error"])?)?)
@@ -447,6 +468,7 @@ impl Message for ToParent {
 impl TunInfo {
     fn to_value(&self) -> Value<'_> {
         Value::map([
+            ("number", u64::from(self.number).into()),
             ("queues", (self.queues as u64).into()),
             ("handles_per_queue", (self.handles_per_queue as u64).into()),
             ("vnet_hdr", self.vnet_hdr.into()),
@@ -457,6 +479,7 @@ impl TunInfo {
 
     fn from_value(value: &Value) -> Option<TunInfo> {
         let known = [
+            "number",
             "queues",
             "handles_per_queue",
             "vnet_hdr",
@@ -465,6 +488,7 @@ impl TunInfo {
         ];
         let f = strict(value, &known)?;
         Some(TunInfo {
+            number: f.get("number")?.as_uint()?,
             queues: f.get("queues")?.as_uint()?,
             handles_per_queue: f.get("handles_per_queue")?.as_uint()?,
             vnet_hdr: f.get("vnet_hdr")?.as_bool()?,
@@ -652,13 +676,6 @@ mod tests {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let start = ToNode::Start(Box::new(Start {
             loaded: loaded(),
-            tun: TunInfo {
-                queues: 1,
-                handles_per_queue: 1,
-                vnet_hdr: true,
-                udp_offload: false,
-                name: "weft".into(),
-            },
             sockets: 2,
             websocket: true,
         }));
@@ -671,7 +688,6 @@ mod tests {
         };
         assert_eq!(start.sockets, 2);
         assert!(start.websocket);
-        assert_eq!(start.tun.name, "weft");
         assert_eq!(start.loaded.files[1].1.0.as_str(), "text of a.key");
         assert_eq!(start.loaded.system.hosts, "192.0.2.1 example\n");
         assert_eq!(
@@ -746,6 +762,14 @@ mod tests {
             assert_eq!(decode::<ToParent>(&bytes).unwrap(), message);
         }
         for message in [
+            ToNode::Tun(TunInfo {
+                number: 3,
+                queues: 1,
+                handles_per_queue: 1,
+                vnet_hdr: true,
+                udp_offload: false,
+                name: "weft".into(),
+            }),
             ToNode::Stop,
             ToNode::Protect { lock_memory: true },
             ToNode::Protect { lock_memory: false },
@@ -753,7 +777,7 @@ mod tests {
             ToNode::ReloadAnswer(Err("busy".into())),
             ToNode::Reloaded(Ok(())),
             ToNode::Reloaded(Err("bad".into())),
-            ToNode::Reload(Box::new(loaded())),
+            ToNode::Reload(Box::new(loaded()), vec![0, 3]),
             ToNode::UsualServers(vec!["192.0.2.53:53".parse().unwrap()]),
             ToNode::Interfaces(vec![Interface {
                 name: "eth0".into(),
@@ -797,9 +821,9 @@ mod tests {
     fn exact_sizes() {
         // each secret decoded into an allocation of its size, and the
         // encoded message in one of its size
-        let bytes = encode(&ToNode::Reload(Box::new(loaded()))).unwrap();
+        let bytes = encode(&ToNode::Reload(Box::new(loaded()), vec![0, 3])).unwrap();
         assert_eq!(bytes.capacity(), bytes.len());
-        let ToNode::Reload(decoded) = decode(&bytes).unwrap() else {
+        let ToNode::Reload(decoded, _) = decode(&bytes).unwrap() else {
             panic!("not a reload");
         };
         for (_, text) in &decoded.files {

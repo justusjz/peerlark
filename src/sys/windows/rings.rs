@@ -38,7 +38,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::event::{Event, StopEvent, wait_any};
+use super::event::Event;
 use crate::util::ring_writers::RingWriters;
 
 /// The data of each ring (Wintun allows 128 KiB to 64 MiB, a power of
@@ -51,6 +51,8 @@ const HEADER: usize = 12;
 /// Room after the data, so that a packet starting near its end needn't
 /// wrap (`TUN_MAX_PACKET_SIZE - TUN_ALIGNMENT`).
 const SLACK: usize = align(4 + MAX_PACKET) - 4;
+/// Both rings, and whether they were given to a node (see `Rings::claim`).
+const SECTION: usize = 2 * RING + 4;
 /// A whole ring.
 const RING: usize = HEADER + CAPACITY as usize + SLACK;
 /// `TUN_IOCTL_REGISTER_RINGS`: device type 51820, function 0x970,
@@ -194,7 +196,7 @@ unsafe impl Sync for Rings {}
 impl Rings {
     /// New rings, in a new section, with their events.
     pub fn new() -> io::Result<Rings> {
-        let size = 2 * RING;
+        let size = SECTION;
         // SAFETY: an anonymous section (backed by the paging file), with no
         // security attributes or name, both optional
         let section = unsafe {
@@ -228,9 +230,9 @@ impl Rings {
         written: OwnedHandle,
     ) -> io::Result<Rings> {
         // SAFETY: a section handle; all of it is mapped, which fails if it
-        // is smaller than both rings
+        // is smaller
         let view =
-            unsafe { MapViewOfFile(section.as_raw_handle(), FILE_MAP_ALL_ACCESS, 0, 0, 2 * RING) };
+            unsafe { MapViewOfFile(section.as_raw_handle(), FILE_MAP_ALL_ACCESS, 0, 0, SECTION) };
         if view.Value.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -252,6 +254,17 @@ impl Rings {
             writers: RingWriters::new(CAPACITY, tail),
             _view: View(view),
         })
+    }
+
+    /// Take the rings for this process, once: `false` if they were taken
+    /// already. A second mapping would have its own idea of who reads, and
+    /// where the writers are.
+    pub fn claim(&self) -> bool {
+        // SAFETY: 4-byte aligned (a ring's size is a multiple of 4) and the
+        // section's last 4 bytes, mapped as long as `self`; only accessed
+        // atomically, and never by the driver
+        let taken = unsafe { &*(self.send.base.add(2 * RING) as *const AtomicU32) };
+        taken.swap(1, Ordering::AcqRel) == 0
     }
 
     /// The send ring's one reader, where the ring is now.
@@ -401,10 +414,16 @@ impl Rings {
         true
     }
 
-    /// Wait until a packet may be waiting, or `stop` is set.
-    pub fn wait_readable(&self, stop: &StopEvent) -> io::Result<()> {
-        wait_any(&[self.readable.as_handle(), stop.handle()], None)?;
-        Ok(())
+    /// Whether there's something to read (or an error to find).
+    pub fn has_packets(&self) -> bool {
+        self.send.tail().load(Ordering::Acquire) != self.send.head().load(Ordering::Relaxed)
+    }
+
+    /// Set by the driver when there's another packet to read, and reset by
+    /// waiting for it: before, look for those that are there already
+    /// (`has_packets`).
+    pub fn readable(&self) -> BorrowedHandle<'_> {
+        self.readable.as_handle()
     }
 }
 
@@ -533,6 +552,24 @@ mod tests {
         // the driver closes a ring by setting its tail beyond the capacity
         rings.send.tail().store(u32::MAX, Ordering::Release);
         assert!(rings.read(&mut reader, &mut buf).is_err());
+    }
+
+    #[test]
+    fn given_once() {
+        let rings = Rings::new().unwrap();
+        assert!(!rings.has_packets());
+        Driver(&rings).send(b"x");
+        assert!(rings.has_packets());
+        assert!(rings.claim());
+        let copies = rings.handles().map(|h| h.try_clone_to_owned().unwrap());
+        let [section, readable, written] = copies;
+        let again = Rings::from_handles(section, readable, written).unwrap();
+        assert!(!again.claim());
+        assert_eq!(
+            again.read(&mut again.reader(), &mut [0; 9]).unwrap(),
+            Some(1)
+        );
+        assert!(!rings.has_packets());
     }
 
     #[test]

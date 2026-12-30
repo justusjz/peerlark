@@ -6,6 +6,7 @@
 use std::io;
 
 pub use crate::sys::unix::bsd_tun::{Device, Reader};
+pub use crate::sys::unix::tun_wait::wait_readable;
 use crate::{
     sys::tun::{Created, Route},
     util::prefix::Prefix,

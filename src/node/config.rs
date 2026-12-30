@@ -942,7 +942,7 @@ fn suites<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Suite>, D::Error> {
 
 /// What a `[[networks]]` entry can have: everything else is the whole
 /// node's, and in the configuration once.
-pub const NETWORK_SETTINGS: [&str; 25] = [
+pub const NETWORK_SETTINGS: [&str; 26] = [
     "name",
     "enrollment",
     "certificate",
@@ -969,6 +969,8 @@ pub const NETWORK_SETTINGS: [&str; 25] = [
     "outbound_action",
     // only the zones (see `complete_networks`)
     "dns",
+    // each has a device of its own (see `node::devices`)
+    "tun_name",
 ];
 
 /// Networks a node can be in at most.
@@ -1056,6 +1058,8 @@ impl Config {
             }
             let further = own(&name, std::mem::take(&mut config.networks));
             config.name = Some(name);
+            // in an app, all have one device
+            config.tun_name = None;
             all.networks.push(config);
             all.networks.extend(further);
         }
@@ -1084,6 +1088,7 @@ impl Config {
         }
         let mut names: Vec<String> = self.name.iter().cloned().collect();
         let mut enrollments: Vec<PathBuf> = self.enrollment.iter().cloned().collect();
+        let mut devices: Vec<String> = self.tun_name.iter().cloned().collect();
         for network in &mut self.networks {
             let name = match &network.name {
                 Some(name) if !name.is_empty() && !name.chars().any(char::is_control) => name,
@@ -1101,6 +1106,12 @@ impl Config {
                     ));
                 }
                 enrollments.push(dir.clone());
+            }
+            if let Some(device) = &network.tun_name {
+                if devices.contains(device) {
+                    return Err(format!("two networks have the tun_name {device:?}"));
+                }
+                devices.push(device.clone());
             }
             network.listen = self.listen;
             network.suite = self.suite;
@@ -1875,7 +1886,9 @@ impl Config {
         }
     }
 
-    /// Swap what's a network's (see `NETWORK_SETTINGS`) with `other`.
+    /// Swap what's a network's (see `NETWORK_SETTINGS`) with `other`, but the
+    /// name of its TUN device: the first one is always called as the top of
+    /// the configuration says (see `node::devices`).
     fn swap_network(&mut self, other: &mut Config) {
         macro_rules! swap {
             ($($($field:ident).+),+ $(,)?) => {
@@ -2146,13 +2159,12 @@ impl Config {
             .unwrap_or(machine && cfg!(target_os = "linux"))
     }
 
-    /// The routes to the TUN device, but default routes, which take more
-    /// than that (see `node::full_tunnel`). Which of our addresses packets
-    /// there come from is the system's choice (see `dataplane::translate`).
-    pub fn device_routes(&self) -> Vec<crate::sys::tun::Route> {
+    /// Those routes to the TUN devices that `which` says, but default routes,
+    /// which take more than that (see `node::full_tunnel`).
+    pub fn device_routes(&self, which: impl Fn(&Route) -> bool) -> Vec<crate::sys::tun::Route> {
         self.routes
             .iter()
-            .filter(|r| r.prefix.len() > 0)
+            .filter(|r| r.prefix.len() > 0 && which(r))
             .map(|r| crate::sys::tun::Route {
                 prefix: r.prefix,
                 yields: r.yields,
@@ -2887,6 +2899,28 @@ local_cidrs = ["192.168.7.0/24"]
         assert!(!config.has_inline_secrets());
         let inline = TWO_NETWORKS.replace("\"work.key\"", "\"-----BEGIN KEY\"");
         assert!(Config::parse(&inline).unwrap().has_inline_secrets());
+    }
+
+    /// Each network has a TUN device, which can have a name.
+    #[test]
+    fn networks_name_their_devices() {
+        let parse = |first: &str, second: &str| {
+            let network = |name| {
+                format!(
+                    "name = \"{name}\"\ncertificate = \"{name}.crt\"\nkey = \"{name}.key\"\n\
+                     ca = [\"{name}-ca.crt\"]\n"
+                )
+            };
+            let (home, work) = (network("home"), network("work"));
+            Config::parse(&format!("{first}\n{home}[[networks]]\n{second}\n{work}"))
+        };
+        let named = parse("tun_name = \"a0\"", "tun_name = \"b0\"").unwrap();
+        assert_eq!(named.tun_name.as_deref(), Some("a0"));
+        assert_eq!(named.networks[0].tun_name.as_deref(), Some("b0"));
+        assert_eq!(parse("", "").unwrap().networks[0].tun_name, None);
+        let e = parse("tun_name = \"a0\"", "tun_name = \"a0\"").unwrap_err();
+        assert!(e.contains("two networks have the tun_name"), "{e}");
+        assert!(parse("", "tun_name = \"-x\"").is_err());
     }
 
     #[test]
@@ -3664,7 +3698,7 @@ ca = ["ca.crt"]
                 cut_off,
             ]
         );
-        assert!(config.device_routes().iter().all(|r| r.yields));
+        assert!(config.device_routes(|_| true).iter().all(|r| r.yields));
         // decided here: used, and before others
         decisions.decide_route("0.0.0.0/0".parse().unwrap(), true);
         decisions.decide_route("203.0.113.0/24".parse().unwrap(), true);
@@ -3672,7 +3706,7 @@ ca = ["ca.crt"]
         offer(&mut config, &decisions, |n| n.routes = routes.to_vec());
         assert_eq!(config.offered_routes[2].state, RouteState::Accepted);
         assert_eq!(config.offered_routes[4].state, RouteState::Accepted);
-        let route = &config.device_routes()[1];
+        let route = &config.device_routes(|_| true)[1];
         assert_eq!(
             (route.prefix.to_string().as_str(), route.yields),
             ("203.0.113.0/24", false)

@@ -18,14 +18,10 @@ use arrayvec::ArrayVec;
 use nix::{
     errno::Errno,
     fcntl::{FcntlArg, OFlag, fcntl},
-    poll::{PollFd, PollFlags, PollTimeout, poll},
     sys::uio::{readv, writev},
 };
 
-use crate::{
-    sys::{event::StopEvent, tun::Route},
-    util::prefix::Prefix,
-};
+use crate::{sys::tun::Route, util::prefix::Prefix};
 
 const IFCONFIG: &str = "/sbin/ifconfig";
 pub(in crate::sys) const ROUTE: &str = "/sbin/route";
@@ -142,20 +138,6 @@ impl Device {
                 Ok(_) => return true,
                 Err(Errno::EINTR) => continue,
                 Err(_) => return false,
-            }
-        }
-    }
-
-    pub fn wait_readable(&self, stop: &StopEvent) -> io::Result<()> {
-        let mut fds = [
-            PollFd::new(self.fd.as_fd(), PollFlags::POLLIN),
-            PollFd::new(stop.as_fd(), PollFlags::POLLIN),
-        ];
-        loop {
-            match poll(&mut fds, PollTimeout::NONE) {
-                Ok(_) => return Ok(()),
-                Err(Errno::EINTR) => continue,
-                Err(err) => return Err(err.into()),
             }
         }
     }

@@ -1,8 +1,8 @@
 #!/bin/sh
 # End-to-end test of a node in several networks at once: two enrollment
 # servers with a CA each (and their own lighthouses), "home" and "work",
-# and a device that enrolls with both, and runs as one node with one TUN
-# device. It joins and leaves them while it runs, by hand and with the desktop
+# and a device that enrolls with both, and runs as one node with a TUN
+# device for each. It joins and leaves them while it runs, by hand and with the desktop
 # app's service:
 #
 #   cargo build --release
@@ -142,17 +142,18 @@ peerlark status > status.out
 grep -q "enrollment:  home, https://10.9.0.1:8443" status.out || fail "no enrollment home"
 grep -q "enrollment:  work, https://10.9.0.2:8443" status.out || fail "no enrollment work"
 
-echo "== the system chooses the wrong address"
-# as on Android: the VPN's routes are in a table of their own, without a
-# source, so that packets come from the first address, home's
-tun=$(in_ns device ip route show 10.43.0.0/24 | sed -n 's/.* dev \([^ ]*\).*/\1/p')
-in_ns device ip route add 10.43.0.0/24 dev "$tun" table 100
-in_ns device ip rule add prio 100 to 10.43.0.0/24 lookup 100
-in_ns device ip route get $WORK_NODE | grep -q "src 10\.42\." || fail "not the wrong address"
-reaches $WORK_NODE || fail "work doesn't answer home's address"
-in_ns device ip rule del prio 100
-in_ns device ip route flush table 100
-reaches $WORK_NODE || fail "work doesn't answer the right address anymore"
+echo "== each network has a TUN device"
+tun_of() { in_ns device ip route show "$1" | sed -n 's/.* dev \([^ ]*\).*/\1/p'; }
+[ -n "$(tun_of 10.43.0.0/24)" ] || fail "no device for work"
+[ "$(tun_of 10.42.0.0/24)" != "$(tun_of 10.43.0.0/24)" ] || fail "one device for both"
+# so the system knows our address there, whatever is behind the device
+in_ns device ip route add 10.78.0.0/16 dev "$(tun_of 10.43.0.0/24)"
+in_ns device ip route get 10.78.0.1 | grep -q "src 10\.43\." || fail "not from work's address"
+in_ns device ip route del 10.78.0.0/16
+# and only who asks for the wrong one gets it, and no answer
+OURS=$(in_ns device ip -4 -o addr show "$(tun_of 10.42.0.0/24)" | sed -n 's/.* inet \([^/]*\).*/\1/p')
+in_ns device ping -c 1 -W 1 -I "$OURS" $WORK_NODE >/dev/null 2>&1 &&
+  fail "home's address in the network work"
 
 echo "== each network's server"
 peerlark refresh > refresh.out && fail "refreshed, but which one?"
@@ -185,6 +186,7 @@ kill -0 $DEVICE 2>/dev/null || fail "the node stopped: $(tail -3 device.log)"
 reaches $HOME_NODE || fail "home doesn't answer after leaving work"
 reaches $WORK_NODE 1 && fail "still reaches work"
 in_ns device ip addr | grep -q 10.43 && fail "still has work's address"
+[ "$(in_ns device ip -o link show type tun | wc -l)" = 1 ] || fail "still has work's device"
 peerlark status | grep -q "not in this network for now: .*removed" || fail "status doesn't say so"
 
 echo "== a restart"

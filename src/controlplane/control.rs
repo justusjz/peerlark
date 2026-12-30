@@ -1487,7 +1487,8 @@ impl<'n, 'a> Control<'n, 'a> {
                 ));
                 // and the networks we route through it may have changed
                 let routed = self.shared.addressing.routed(|via| tbs.has_address(via));
-                info.tunnel.set_routed(&routed, network.foreign.clone());
+                info.tunnel
+                    .set_routed(&routed, network.foreign.clone(), network.device);
             }
         }
 
@@ -3306,6 +3307,7 @@ impl<'n, 'a> Control<'n, 'a> {
             addresses: addresses.clone(),
             routed: self.shared.addressing.routed(|via| tbs.has_address(via)),
             foreign: network.foreign.clone(),
+            device: network.device,
             endpoint,
             algorithm: established.aead,
             send_key: established.send_key,

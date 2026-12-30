@@ -9,9 +9,10 @@ use std::{io, path::Path, thread, time::Duration};
 
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 
-use super::{Link, Loaded, MAX_TO_NODE, Secret, Start, ToNode, ToParent};
+use super::{Link, Loaded, MAX_TO_NODE, Secret, Start, ToNode, ToParent, TunInfo};
 use crate::{
     controlplane::sign::SigningKey,
+    dataplane::tun::{Queues, TunDevice},
     enroll::{
         agent::{self, SignIn, Store},
         https::{self, Https},
@@ -22,7 +23,7 @@ use crate::{
         config::Sandbox,
         daemon::protect_memory,
         files,
-        instance::{Node, Prepared, Tun},
+        instance::{NetworkDevices, Node, Prepared, Tun},
         invalid, logging,
     },
     sys::{
@@ -60,31 +61,29 @@ fn run_node() -> io::Result<()> {
         Some(_) => return Err(invalid("the parent didn't start with Protect")),
         None => return Err(invalid("the parent went away")),
     }
-    let (start, fds) = match link.recv::<ToNode>(MAX_TO_NODE)? {
-        Some((ToNode::Start(start), fds)) => (*start, fds),
-        Some((ToNode::Wait(loaded), fds)) => return wait(&link, *loaded, fds),
-        Some(_) => return Err(invalid("the parent didn't start with Start or Wait")),
-        None => return Err(invalid("the parent went away")),
+    let mut devices = Vec::new();
+    let (start, fds) = loop {
+        match link.recv::<ToNode>(MAX_TO_NODE)? {
+            Some((ToNode::Tun(tun), fds)) => devices.push(tun_device(tun, fds)?.1),
+            Some((ToNode::Start(start), fds)) => break (*start, fds),
+            Some((ToNode::Wait(loaded), fds)) => return wait(&link, *loaded, fds),
+            Some(_) => return Err(invalid("the parent didn't start with Start or Wait")),
+            None => return Err(invalid("the parent went away")),
+        }
     };
     let Start {
         loaded,
-        tun,
         sockets,
         websocket,
     } = start;
-    if fds.len() != tun.queues * tun.handles_per_queue + sockets + usize::from(websocket) + 1 {
+    if fds.len() != sockets + usize::from(websocket) + 1 {
         return Err(invalid(format!(
-            "{} handles from the parent, for {} queues, {sockets} sockets and {} WebSocket \
-             listeners",
+            "{} handles from the parent, for {sockets} sockets and {} WebSocket listeners",
             fds.len(),
-            tun.queues,
             usize::from(websocket)
         )));
     }
     let mut fds = fds.into_iter();
-    let queues: Vec<Vec<OwnedHandle>> = (0..tun.queues)
-        .map(|_| fds.by_ref().take(tun.handles_per_queue).collect())
-        .collect();
     let sockets = fds.by_ref().take(sockets).map(channel::socket).collect();
     // only on Unix (see `Config::check`)
     #[cfg(unix)]
@@ -115,12 +114,7 @@ fn run_node() -> io::Result<()> {
     let prepared = Prepared::with_sockets(
         config,
         &loaded.system,
-        Tun::Given {
-            queues,
-            vnet_hdr: tun.vnet_hdr,
-            udp_offload: tun.udp_offload,
-            name: tun.name,
-        },
+        Tun::Devices(devices),
         sockets,
         websocket,
     )?;
@@ -195,6 +189,28 @@ fn run_node() -> io::Result<()> {
         link.close();
         result
     })
+}
+
+/// The parent's TUN device, with its number.
+fn tun_device(tun: TunInfo, handles: Vec<OwnedHandle>) -> io::Result<(u8, Queues)> {
+    let TunInfo {
+        number,
+        queues,
+        handles_per_queue,
+        vnet_hdr,
+        udp_offload,
+        name,
+    } = tun;
+    if queues == 0 || Some(handles.len()) != queues.checked_mul(handles_per_queue) {
+        return Err(invalid(format!(
+            "{} handles from the parent, for a TUN device with {queues} queues",
+            handles.len()
+        )));
+    }
+    let mut handles = handles.into_iter();
+    let handles = (0..queues).map(|_| handles.by_ref().take(handles_per_queue).collect());
+    let queues = TunDevice::given(handles.collect(), vnet_hdr, udp_offload, name)?;
+    Ok((number, queues))
 }
 
 /// The enrollment thread's HTTPS client, made before the sandbox: the
@@ -326,8 +342,10 @@ fn serve(
     stored: &Sender<Result<(), String>>,
     enrolling: Option<(Sender<agent::Command>, SignIn)>,
 ) {
+    // the devices for the next reload
+    let mut devices = Vec::new();
     loop {
-        let (message, _) = match link.recv::<ToNode>(MAX_TO_NODE) {
+        let (message, fds) = match link.recv::<ToNode>(MAX_TO_NODE) {
             Ok(Some(received)) => received,
             Ok(None) => {
                 // after our own close, or the parent is gone: either way, stop
@@ -341,14 +359,18 @@ fn serve(
             }
         };
         match message {
-            ToNode::Reload(loaded) => {
-                let result = loaded.config().and_then(|config| {
+            // whatever is wrong with it, the reload fails then
+            ToNode::Tun(tun) => devices.push(tun_device(tun, fds)),
+            ToNode::Reload(loaded, numbers) => {
+                let new = devices.drain(..).collect::<io::Result<_>>();
+                let config = new.and_then(|new| Ok((loaded.config()?, new)));
+                let result = config.and_then(|(config, new)| {
                     let level = config.log_level;
                     let agents = match &enrolling {
                         Some((_, sign_in)) => agent::agents(&config, sign_in)?,
                         None => Vec::new(),
                     };
-                    node.reload(config)?;
+                    node.reload_devices(config, NetworkDevices { numbers, new })?;
                     if let Some((commands, _)) = &enrolling {
                         let _ = commands.send(agent::Command::Agents(agents));
                     }

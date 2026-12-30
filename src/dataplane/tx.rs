@@ -558,6 +558,7 @@ pub fn process_tun_message_to(
     let rule_hits = &mut ctx.rule_hits;
     let packet = &mut message[VIRTIO_NET_HDR_LEN..];
     let routes = ctx.addressing.routes();
+    let translates = ctx.addressing.translates();
     let mut send = |tunnel: &DataTunnel| {
         let sources = tunnel.sources();
         // to another network than the peer's, by a route through the peer
@@ -565,9 +566,11 @@ pub fn process_tun_message_to(
             stats.bad_source += 1;
             return;
         }
-        // our own packet, not one of a network we serve
+        // our own packet, not one of a network we serve; with a TUN device
+        // per network, the system chose the address, or the application did
+        // (see `translate`)
         let translations = &conntrack.translations;
-        let from_us = !multicast && own.contains(src);
+        let from_us = translates && !multicast && own.contains(src);
         let partial = hdr.flags & VIRTIO_NET_HDR_F_NEEDS_CSUM != 0;
         // the address we took from it, if another one is right there
         let mut original = None;
@@ -619,7 +622,7 @@ pub fn process_tun_message_to(
                 if verdict == Verdict::Reject && tunnel.may_answer(tick) {
                     restore(packet);
                     let answer = icmp::prohibited(packet);
-                    if push_to_tun(side, pool, &answer) {
+                    if push_to_tun(side, pool, sources.device(), &answer) {
                         stats.rejected += 1;
                     }
                 }
@@ -649,7 +652,7 @@ pub fn process_tun_message_to(
                         stats.too_big += 1;
                         restore(packet);
                         let answer = icmp::too_big(packet, IPV6_MIN_MTU);
-                        push_to_tun(side, pool, &answer);
+                        push_to_tun(side, pool, sources.device(), &answer);
                         return None;
                     }
                     let segments = Segments { hdr: &hdr, scratch };
@@ -661,7 +664,7 @@ pub fn process_tun_message_to(
                     stats.too_big += 1;
                     restore(packet);
                     let answer = icmp::too_big(packet, cap);
-                    push_to_tun(side, pool, &answer);
+                    push_to_tun(side, pool, sources.device(), &answer);
                     return None;
                 }
                 false => send_via(tunnel, &hop, cap, &hdr, packet, output, stats)?,
@@ -1061,15 +1064,20 @@ fn matches_header(hdr: &VirtioNetHdr, transport: Transport) -> bool {
     at_checksum && gso_ok
 }
 
-/// Write a packet back into TUN (an ICMP error for a local application)
-/// through the side output, taking it from the pool if needed.
-fn push_to_tun<'p>(side: &mut Option<Output<'p>>, pool: &'p BufferPool, packet: &[u8]) -> bool {
+/// Write a packet back into the TUN device `device` (an ICMP error for a
+/// local application) through the side output, taking it from the pool if needed.
+fn push_to_tun<'p>(
+    side: &mut Option<Output<'p>>,
+    pool: &'p BufferPool,
+    device: u8,
+    packet: &[u8],
+) -> bool {
     if side.is_none() {
         *side = Output::new(pool);
     }
     let Some(record) = side
         .as_mut()
-        .and_then(|out| out.push(VIRTIO_NET_HDR_LEN + packet.len()))
+        .and_then(|out| out.push_to(device, VIRTIO_NET_HDR_LEN + packet.len()))
     else {
         return false;
     };
@@ -1200,6 +1208,7 @@ mod tests {
             addresses: vec![overlay.into(), v4(overlay).into()],
             routed: vec![],
             foreign: Default::default(),
+            device: 0,
             endpoint: endpoint(),
             algorithm: AeadAlgorithm::ChaCha20Poly1305,
             send_key: Zeroizing::new([send; KEY_LEN]),

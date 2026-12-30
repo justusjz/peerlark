@@ -8,10 +8,8 @@
 //! - `write(pieces)`: write one packet, given in pieces (at most 3), from
 //!   any thread, without waiting for another; returns whether it was
 //!   written (a packet that can't be is dropped)
-//! - `wait_readable(stop)`: wait until a packet may be waiting, or `stop`
-//!   is set
 //!
-//! and `create(...)`, which creates a device we own, with our addresses and
+//! and `wait_readable(devices, events)` (see there), and `create(...)`, which creates a device we own, with our addresses and
 //! routes (see `Created`). The Linux backend also has `Device::from_fd`, a
 //! device someone else set up (Android's `VpnService`), and so do the BSD
 //! ones (iOS); and all but Android and iOS `device.handles()` and
@@ -21,9 +19,17 @@
 
 use std::io;
 
-use crate::util::prefix::Prefix;
+use crate::{sys::event::StopEvent, util::prefix::Prefix};
 
 pub use super::imp::tun::{Device, Reader};
+
+/// Wait until a packet may be waiting in one of `devices` (at most 32), or
+/// one of `events` is set: which of the devices, as bits (on Windows, maybe
+/// more of them than have any).
+pub fn wait_readable(devices: &[&Device], events: [&StopEvent; 2]) -> io::Result<u32> {
+    assert!(devices.len() <= 32, "too many TUN devices");
+    super::imp::tun::wait_readable(devices, events)
+}
 
 /// A route to a device we created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

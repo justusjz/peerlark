@@ -34,10 +34,11 @@ pub struct Wanted {
 }
 
 pub struct SystemDns {
-    /// The TUN device's.
+    /// The first TUN device's.
     name: String,
-    /// Whether the node's resolver runs: that's settled at the start.
-    runs: bool,
+    /// The addresses of the node's resolver, if it runs: that's settled at
+    /// the start.
+    runs: Vec<IpAddr>,
     /// What's set up.
     current: Option<Wanted>,
     /// The servers the node knows.
@@ -45,18 +46,20 @@ pub struct SystemDns {
 }
 
 impl SystemDns {
-    /// For the device `name` with our `addresses`, and a node started with
+    /// For the device `name`, with our `addresses` in each network, and a node started with
     /// `config` and `servers`. Sets nothing up yet.
     pub fn new(
         name: String,
-        addresses: &[Prefix],
+        addresses: &[Vec<Prefix>],
         config: &Config,
         servers: Vec<SocketAddr>,
     ) -> SystemDns {
         let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
         // not if a network or route has its addresses, either
-        let runs = config.runs_resolver()
-            && resolver::addresses(addresses, &routes).is_ok_and(|a| !a.is_empty());
+        let runs = match config.runs_resolver() {
+            true => resolver::first_addresses(addresses, &routes).unwrap_or_default(),
+            false => Vec::new(),
+        };
         SystemDns {
             name,
             runs,
@@ -96,15 +99,16 @@ impl SystemDns {
     }
 
     /// What `config` wants the system to ask the resolver for, if anything,
-    /// with our `addresses`.
-    pub fn wanted(&self, config: &Config, addresses: &[Prefix]) -> Option<Wanted> {
-        if !self.runs || !config.dns.resolver {
+    /// with our `addresses` in each network.
+    pub fn wanted(&self, config: &Config, addresses: &[Vec<Prefix>]) -> Option<Wanted> {
+        if self.runs.is_empty() || !config.dns.resolver {
             return None;
         }
         let zones = config.zones();
         let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
         // the node has checked that already
-        let addresses = resolver::addresses(addresses, &routes).ok()?;
+        let mut addresses = resolver::first_addresses(addresses, &routes).ok()?;
+        addresses.retain(|a| self.runs.contains(a));
         (!zones.is_empty() && !addresses.is_empty()).then_some(Wanted { addresses, zones })
     }
 

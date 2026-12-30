@@ -22,6 +22,7 @@ use std::{
     ptr,
 };
 
+use arrayvec::ArrayVec;
 use aws_lc_rs::digest::{SHA256, digest};
 use windows_sys::{
     Win32::{
@@ -42,7 +43,7 @@ use windows_sys::{
 
 pub use super::rings::Reader;
 use super::{
-    event::StopEvent,
+    event::{StopEvent, wait_any},
     ipconfig,
     rings::Rings,
     wintun::{self, Wintun, wide},
@@ -104,12 +105,11 @@ impl Device {
                 "a Wintun session takes three handles",
             ));
         };
+        let rings = Rings::from_handles(section, readable, written)?;
         // the rings' state (who reads, where the writers are) lives in
         // `Rings`: a second mapping of the same rings in this process
-        // would have its own, and both would think they own the rings.
-        // A node gets one session, once
-        static GIVEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if GIVEN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        // would have its own, and both would think they own the rings
+        if !rings.claim() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "a Wintun session was given twice",
@@ -117,7 +117,7 @@ impl Device {
         }
         Ok(Device {
             _owner: None,
-            rings: Rings::from_handles(section, readable, written)?,
+            rings,
         })
     }
 
@@ -140,10 +140,25 @@ impl Device {
     pub fn write(&self, pieces: &[&[u8]]) -> bool {
         self.rings.write(pieces)
     }
+}
 
-    pub fn wait_readable(&self, stop: &StopEvent) -> io::Result<()> {
-        self.rings.wait_readable(stop)
+/// First what's there already: an event is only set for new packets, and one
+/// read may have left some. After a wait, which tells of one event only, all
+/// count as ready: looking into a ring costs no system call.
+pub fn wait_readable(devices: &[&Device], events: [&StopEvent; 2]) -> io::Result<u32> {
+    let ready = devices.iter().enumerate();
+    let ready = ready.filter(|(_, d)| d.rings.has_packets());
+    let ready = ready.fold(0, |bits, (i, _)| bits | 1 << i);
+    if ready != 0 {
+        return Ok(ready);
     }
+    let handles: ArrayVec<BorrowedHandle, 34> = devices
+        .iter()
+        .map(|d| d.rings.readable())
+        .chain(events.map(StopEvent::handle))
+        .collect();
+    wait_any(&handles, None)?;
+    Ok(!0)
 }
 
 /// Open the device file of the network adapter whose instance GUID

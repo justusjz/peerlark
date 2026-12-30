@@ -9,7 +9,7 @@
 use std::{
     io,
     net::{SocketAddr, TcpListener, UdpSocket},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     thread::{self, JoinHandle},
     time::Instant,
 };
@@ -35,7 +35,7 @@ use crate::{
         resolver::{Injector, ResolverTap, ServeTap, ZoneTap},
         stream::{self, Doorbell, StreamSender},
         table::TunnelTable,
-        tun::{TunDevice, TunInput, TunSink},
+        tun::{Devices, Queues, TunInput, TunSink},
         udp::{UdpInput, UdpSink, bind_sockets, gso_supported},
         websocket,
         worker::{self, Shared},
@@ -122,7 +122,7 @@ fn interface(config: &Config, name: String, per_network: &[Vec<Prefix>]) -> io::
             routes.push(route);
         }
     }
-    let dns = resolver_addresses(config, per_network)?;
+    let dns = resolver_addresses(config, per_network, true)?;
     Ok(Interface {
         name,
         addresses,
@@ -165,47 +165,52 @@ fn resolver_zones(config: &Config, per_network: &[Vec<Prefix>]) -> io::Result<re
 /// With `[dns] resolver`, the resolver's addresses for ours in each network
 /// (see `node::resolver`); an error where it can't run. Without it, but
 /// where the resolver runs anyway (see `Config::runs_resolver`), none if it
-/// can't.
+/// can't. The system reaches it through the first network's device, unless
+/// all networks have `one_device`.
 fn resolver_addresses(
     config: &Config,
     per_network: &[Vec<Prefix>],
+    one_device: bool,
 ) -> io::Result<Vec<std::net::IpAddr>> {
     if !config.runs_resolver() {
         return Ok(Vec::new());
     }
-    let addresses = per_network.concat();
     let routes: Vec<Prefix> = config.routes.iter().map(|r| r.prefix).collect();
+    let addresses = match one_device {
+        true => resolver::addresses(&per_network.concat(), &routes),
+        false => resolver::first_addresses(per_network, &routes),
+    };
     if !config.dns.resolver {
-        return Ok(resolver::addresses(&addresses, &routes).unwrap_or_default());
+        return Ok(addresses.unwrap_or_default());
     }
     if let Some(reason) = &config.no_resolver {
         return Err(invalid(format!("[dns] resolver can't be used: {reason}")));
     }
     resolver_zones(config, per_network)?;
-    resolver::addresses(&addresses, &routes).map_err(invalid)
+    addresses.map_err(invalid)
 }
 
-/// Where the node's TUN device comes from.
+/// The node's TUN devices.
 pub enum Tun {
-    /// Create it, with the addresses from our certificate and the routes,
-    /// name, MTU and queues from the configuration (not on Android and iOS).
+    /// Those we created, or the privileged parent (see `node::devices`), one
+    /// for each network, in their order.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    Create,
+    Devices(Vec<Queues>),
     /// A device someone else set up, with its addresses and routes, e.g.
     /// Android's `VpnService` (on iOS, a socket pair's end, see
-    /// `sys::ios::tun`): one queue, plain packets without virtio-net
-    /// headers. Its MTU must be the configuration's.
+    /// `sys::ios::tun`), for all networks: one queue, plain packets without
+    /// virtio-net headers. Its MTU must be the configuration's.
     #[cfg(unix)]
     Fd(std::os::fd::OwnedFd),
-    /// The queues of a device the privileged parent created (see
-    /// `privsep`), each as its handles, and how.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    Given {
-        queues: Vec<Vec<crate::sys::channel::OwnedHandle>>,
-        vnet_hdr: bool,
-        udp_offload: bool,
-        name: String,
-    },
+}
+
+/// The TUN devices for a new configuration, of those who create them for the
+/// node (see `node::devices`).
+pub struct NetworkDevices {
+    /// Each network's, by its number (see `Devices`).
+    pub numbers: Vec<u8>,
+    /// Those that aren't there yet.
+    pub new: Vec<(u8, Queues)>,
 }
 
 /// A node with everything opened, nothing running yet.
@@ -214,7 +219,7 @@ pub struct Prepared {
     networks: Vec<NetworkSettings>,
     /// Ours in all of them.
     addresses: Vec<Prefix>,
-    devices: Vec<Arc<TunDevice>>,
+    devices: Arc<Devices>,
     sockets: Vec<UdpSocket>,
     /// The same ones, which `sys::underlay` keeps out of the tunnel for as
     /// long as these are here.
@@ -248,7 +253,8 @@ pub struct Prepared {
     /// For the "started" line: getting these may need system calls the
     /// sandbox doesn't allow.
     port: u16,
-    tun_name: String,
+    /// The networks' devices, or the one for all.
+    tun_names: Vec<String>,
     /// Whether someone else owns the device's MTU, addresses and routes (Android's
     /// `VpnService`), so that changing them needs a restart.
     fixed_device: bool,
@@ -306,41 +312,45 @@ impl Prepared {
         tun: Tun,
         given: Option<(Vec<UdpSocket>, Option<TcpListener>)>,
     ) -> io::Result<Prepared> {
-        let networks = load_networks(&config)?;
+        let mut networks = load_networks(&config)?;
         let addresses = all_addresses(&networks);
         warn_overlapping_routes(&config, &addresses);
         config.warn_not_hidden();
-        let resolver = resolver_addresses(&config, &addresses_by_network(&networks))?;
-        // the files' texts (keys among them) aren't needed anymore
-        config.forget_files();
         #[cfg(unix)]
         let fixed_device = matches!(tun, Tun::Fd(_));
         #[cfg(not(unix))]
         let fixed_device = false;
-        let devices = match tun {
+        let per_network = addresses_by_network(&networks);
+        let resolver = resolver_addresses(&config, &per_network, fixed_device)?;
+        // the files' texts (keys among them) aren't needed anymore
+        config.forget_files();
+        let devices: Vec<Queues> = match tun {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            Tun::Create => crate::dataplane::tun::create_device(
-                config.tun_name.as_deref(),
-                &addresses,
-                &config.device_routes(),
-                config.mtu,
-                config.tun_queues,
-            )?,
+            Tun::Devices(devices) => {
+                if devices.len() != networks.len() {
+                    return Err(invalid(format!(
+                        "{} TUN devices for {} networks",
+                        devices.len(),
+                        networks.len()
+                    )));
+                }
+                devices
+            }
             #[cfg(unix)]
-            Tun::Fd(fd) => vec![Arc::new(TunDevice::from_fd(fd)?)],
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            Tun::Given {
-                queues,
-                vnet_hdr,
-                udp_offload,
-                name,
-            } => queues
-                .into_iter()
-                .map(|handles| {
-                    TunDevice::given(handles, vnet_hdr, udp_offload, name.clone()).map(Arc::new)
-                })
-                .collect::<io::Result<_>>()?,
+            Tun::Fd(fd) => {
+                vec![vec![Arc::new(crate::dataplane::tun::TunDevice::from_fd(
+                    fd,
+                )?)]]
+            }
         };
+        if !fixed_device {
+            networks.iter_mut().zip(0..).for_each(|(n, i)| n.device = i);
+        }
+        let name = |queues: &Queues| queues.first().and_then(|q| q.name.clone());
+        let tun_names = devices.iter().map(name);
+        let tun_names = tun_names.map(|n| n.unwrap_or_else(|| "(given)".into()));
+        let tun_names = tun_names.collect();
+        let devices = Arc::new(Devices::new(devices)?);
         let (sockets, websocket_listener) = match given {
             Some(given) => given,
             None => (
@@ -385,7 +395,6 @@ impl Prepared {
         if !gso {
             log::debug!("the kernel doesn't support UDP GSO: sending datagrams one by one");
         }
-        let tun_name = devices[0].name.clone().unwrap_or_else(|| "(given)".into());
         // only for host names, so that nodes without them have no DNS
         // sockets
         // datagrams for the DNS client, from its receiving thread; while
@@ -401,7 +410,6 @@ impl Prepared {
             true => resolver::ZoneSockets { v4: None, v6: None },
             false => resolver::ZoneSockets::new(),
         };
-        let per_network = addresses_by_network(&networks);
         let (resolver_zones, overlay_ports) = match resolver.is_empty() {
             true => Default::default(),
             false => (
@@ -436,7 +444,7 @@ impl Prepared {
             resolver,
             stop: Stop::new()?,
             port,
-            tun_name,
+            tun_names,
             fixed_device,
             websocket_listener,
             websocket_max_connections,
@@ -451,16 +459,6 @@ impl Prepared {
         self.port
     }
 
-    /// The TUN device's name.
-    pub fn tun_name(&self) -> &str {
-        &self.tun_name
-    }
-
-    /// Our addresses in all networks, from the certificates.
-    pub fn addresses(&self) -> &[Prefix] {
-        &self.addresses
-    }
-
     /// The configuration the node runs with.
     pub fn config(&self) -> &Config {
         &self.config
@@ -471,13 +469,14 @@ impl Prepared {
     /// by `Node::wait`.
     pub fn start(self) -> io::Result<Node> {
         let per_network = addresses_by_network(&self.networks);
-        for network in &self.networks[1..] {
+        for (at, network) in self.networks.iter().enumerate().skip(1) {
             let tbs = network.identity.certificate.tbs();
             log::info!(
                 network = network.name.as_deref().unwrap_or_default(),
                 name = tbs.name.as_str(),
                 addresses = tbs.addresses.iter().map(Prefix::to_string).collect::<Vec<_>>().join(",").as_str(),
-                groups = tbs.groups.join(",").as_str();
+                groups = tbs.groups.join(",").as_str(),
+                tun = self.tun_names.get(at).unwrap_or(&self.tun_names[0]).as_str();
                 "also in this network"
             );
         }
@@ -487,7 +486,7 @@ impl Prepared {
             addresses = tbs.addresses.iter().map(Prefix::to_string).collect::<Vec<_>>().join(",").as_str(),
             groups = tbs.groups.join(",").as_str(),
             port = self.port,
-            tun = self.tun_name.as_str();
+            tun = self.tun_names[0].as_str();
             "started"
         );
         let served = self.config.served();
@@ -503,6 +502,7 @@ impl Prepared {
             new_servers: self.new_servers.0.clone(),
             dns_status: self.upstream.is_some().then(|| self.dns_status.0.clone()),
             config: self.config.clone(),
+            devices: Arc::downgrade(&self.devices),
             fixed_device: self.fixed_device,
             has_dns: self.dns.is_some(),
             listen: SocketAddr::new(self.config.listen.ip(), self.port),
@@ -541,6 +541,7 @@ impl Prepared {
             networks,
             addresses,
             devices,
+            fixed_device,
             sockets,
             followed: _followed,
             gso,
@@ -648,6 +649,7 @@ impl Prepared {
             drop(gateway_tx);
             None
         };
+        let addressing = Addressing::new(Own::new(&addresses), config.served(), config.routes());
         let shared = Shared {
             table: TunnelTable::new(),
             relay: Default::default(),
@@ -656,8 +658,11 @@ impl Prepared {
             output_pool: &output_pool,
             control: control_tx,
             handshakes: handshakes_tx,
-            addressing: Addressing::new(Own::new(&addresses), config.served(), config.routes()),
-            tun_offload: devices[0].offload,
+            addressing: match fixed_device {
+                true => addressing.translating(),
+                false => addressing,
+            },
+            tun_offload: devices.offload,
             epoch: Instant::now(),
             counters: worker::counters(config.threads),
             stream_ids: Default::default(),
@@ -678,13 +683,13 @@ impl Prepared {
         };
         let mut stream_sender = || -> Option<StreamSender> { stream_senders.pop() };
 
-        // UDP socket i writes received packets to TUN queue i % tun_queues,
-        // TUN queue j sends through socket j % udp_sockets
+        // UDP socket i writes received packets to queue i % tun_queues of
+        // their TUN device, queue j of every device sends through socket j % udp_sockets
         let mut udp_pipelines = Vec::with_capacity(sockets.len());
         // for `weft status`
         let (mut udp_sinks, mut tun_sinks) = (Vec::new(), Vec::new());
         for (i, socket) in sockets.iter().enumerate() {
-            let sink = TunSink::new(devices[i % devices.len()].clone());
+            let sink = TunSink::new(devices.clone(), i);
             // forwarded datagrams leave through the socket they arrived on
             let forward = UdpSink::new(socket.try_clone()?, gso);
             tun_sinks.push(sink.stats.clone());
@@ -696,11 +701,11 @@ impl Prepared {
                 stream_sender(),
             ));
         }
-        let mut tun_pipelines = Vec::with_capacity(devices.len());
-        for (j, device) in devices.iter().enumerate() {
+        let mut tun_pipelines = Vec::with_capacity(devices.queues());
+        for j in 0..devices.queues() {
             let sink = UdpSink::new(sockets[j % sockets.len()].try_clone()?, gso);
             // Packet Too Big goes back into the same queue
-            let back = TunSink::new(device.clone());
+            let back = TunSink::new(devices.clone(), j);
             udp_sinks.push(sink.stats.clone());
             tun_sinks.push(back.stats.clone());
             tun_pipelines.push(Pipeline::with_side(
@@ -717,7 +722,7 @@ impl Prepared {
         // connection)
         let websocket_pipeline = match stream_receiver {
             Some(_) => {
-                let sink = TunSink::new(devices[0].clone());
+                let sink = TunSink::new(devices.clone(), 0);
                 let forward = UdpSink::new(sockets[0].try_clone()?, gso);
                 tun_sinks.push(sink.stats.clone());
                 udp_sinks.push(forward.stats.clone());
@@ -736,7 +741,7 @@ impl Prepared {
         let resolver_pipeline = match overlay {
             true => {
                 let sink = UdpSink::new(sockets[0].try_clone()?, gso);
-                let back = TunSink::new(devices[0].clone());
+                let back = TunSink::new(devices.clone(), 0);
                 udp_sinks.push(sink.stats.clone());
                 tun_sinks.push(back.stats.clone());
                 Some(Pipeline::with_side(
@@ -753,7 +758,7 @@ impl Prepared {
         let gateway_pipeline = match gateway.is_some() {
             true => {
                 let sink = UdpSink::new(sockets[0].try_clone()?, gso);
-                let back = TunSink::new(devices[0].clone());
+                let back = TunSink::new(devices.clone(), 0);
                 udp_sinks.push(sink.stats.clone());
                 tun_sinks.push(back.stats.clone());
                 Some(Pipeline::with_side(
@@ -770,7 +775,7 @@ impl Prepared {
         let serve_pipeline = match serve {
             true => {
                 let sink = UdpSink::new(sockets[0].try_clone()?, gso);
-                let back = TunSink::new(devices[0].clone());
+                let back = TunSink::new(devices.clone(), 0);
                 udp_sinks.push(sink.stats.clone());
                 tun_sinks.push(back.stats.clone());
                 Some(Pipeline::with_side(
@@ -784,6 +789,8 @@ impl Prepared {
         };
         let (serve_pipeline, serve_producer) = serve_pipeline.unzip();
         let control_streams = stream_sender();
+        // the system reaches the resolver through the first device
+        let resolver_device = devices.first();
 
         // after the pipelines: work items borrow them
         // a queue per input: its reorder ring keeps at most RING_CAPACITY
@@ -829,14 +836,11 @@ impl Prepared {
                             }
                         })?;
                 }
-                for (j, ((device, pipeline), producer)) in devices
-                    .iter()
-                    .zip(&tun_pipelines)
-                    .zip(tun_producers)
-                    .enumerate()
+                for (j, (pipeline, producer)) in tun_pipelines.iter().zip(tun_producers).enumerate()
                 {
                     let input = TunInput::new(
-                        device.clone(),
+                        devices.clone(),
+                        j,
                         &recv_pool,
                         pipeline,
                         producer,
@@ -943,7 +947,7 @@ impl Prepared {
                         .name("resolver-zones".into())
                         .spawn_scoped(scope, move || dns::receive(&sockets, &zone_tx, stop))?;
                     let quit = quit_rx.clone();
-                    let (resolver, device, mtu) = (&resolver, &devices[0], config.mtu);
+                    let (resolver, device, mtu) = (&resolver, &resolver_device, config.mtu);
                     let overlay = resolver_pipeline
                         .as_ref()
                         .zip(resolver_producer)
@@ -1003,7 +1007,7 @@ impl Prepared {
                 let io = NetIo::new(
                     sockets[0].try_clone()?,
                     control_streams.zip(stream_commands),
-                    TunSink::new(devices[0].clone()),
+                    TunSink::new(devices.clone(), 0),
                 );
                 let mut control = Control::new(
                     networks,
@@ -1076,6 +1080,8 @@ struct Local {
 pub struct Node {
     /// What it was started with, to compare reloads with.
     config: Arc<Config>,
+    /// As long as it runs: they close when it stops.
+    devices: Weak<Devices>,
     /// See `Prepared::fixed_device`: otherwise, whoever reloads sets the
     /// device's MTU, addresses and routes, and the node follows.
     fixed_device: bool,
@@ -1162,10 +1168,42 @@ impl Node {
     /// Apply a new configuration: identity, peers, rules and timers.
     /// Settings that only take effect on a restart are logged, and keep
     /// their old values. Fails if the configuration doesn't fit the
-    /// running node, or the node has stopped. Unless the device is someone
-    /// else's (`Tun::Fd`), it may be in other networks, or have other
-    /// addresses: whoever created the device sets them there.
+    /// running node, or the node has stopped. For a device someone else set
+    /// up (`Tun::Fd`), which stays as it is.
     pub fn reload(&self, config: Config) -> io::Result<()> {
+        if !self.fixed_device {
+            return Err(invalid("a reload without the networks' TUN devices"));
+        }
+        self.reload_with(config, None)
+    }
+
+    /// The same, for a node with a device per network: it may be in other
+    /// networks, or have other addresses. Whoever created the devices sets
+    /// them there, and removes those that no network has anymore, which the
+    /// node uses no longer.
+    pub fn reload_devices(&self, config: Config, devices: NetworkDevices) -> io::Result<()> {
+        let NetworkDevices { numbers, new } = devices;
+        let ours = self.devices.upgrade();
+        let ours = ours.ok_or_else(|| io::Error::other("the node has stopped"))?;
+        let had = ours.numbers();
+        ours.add(new)?;
+        let there = ours.numbers();
+        let reloaded = match numbers.iter().find(|n| !there.contains(n)) {
+            None => self.reload_with(config, Some(&numbers)),
+            Some(number) => Err(invalid(format!("there's no TUN device {number}"))),
+        };
+        let keep = match reloaded {
+            Ok(()) => &numbers,
+            Err(_) => &had,
+        };
+        // the network changed anyway: it isn't worth failing for
+        if let Err(e) = ours.retain(keep) {
+            log::warn!(error:% = e; "can't let go of a TUN device");
+        }
+        reloaded
+    }
+
+    fn reload_with(&self, config: Config, devices: Option<&[u8]>) -> io::Result<()> {
         let running = &self.config;
         if config.has_host_names() && !self.has_dns {
             return Err(invalid(
@@ -1180,12 +1218,21 @@ impl Node {
                 "the configuration has an enrollment now, the first one: this needs a restart",
             ));
         }
-        let networks = load_networks(&config)?;
+        let mut networks = load_networks(&config)?;
+        if let Some(devices) = devices {
+            if devices.len() != networks.len() {
+                return Err(invalid("not a TUN device for each network"));
+            }
+            networks
+                .iter_mut()
+                .zip(devices)
+                .for_each(|(n, d)| n.device = *d);
+        }
         let addresses = all_addresses(&networks);
         let per_network = addresses_by_network(&networks);
         warn_overlapping_routes(&config, &addresses);
         config.warn_not_hidden();
-        resolver_addresses(&config, &per_network)?;
+        resolver_addresses(&config, &per_network, self.fixed_device)?;
         // the resolver takes new zones right away (starting it needs a
         // restart, and in the apps, turning it off, too)
         let zones = match &self.zones {
@@ -1201,9 +1248,20 @@ impl Node {
                  changing them needs a restart",
             ));
         }
+        // the first network's device, and those of the networks that stay
+        let names = |config: &Config| {
+            let further = config.networks.iter();
+            let further = further.map(|n| (n.name.clone(), n.tun_name.clone()));
+            (config.tun_name.clone(), further.collect::<Vec<_>>())
+        };
+        let renamed = |a: &Config, b: &Config| {
+            let ((first, a), (other, b)) = (names(a), names(b));
+            let of = |name: &Option<String>| b.iter().find(|n| n.0 == *name);
+            first != other || a.iter().any(|n| of(&n.0).is_some_and(|m| m.1 != n.1))
+        };
         let restart = [
             ("listen", config.listen != running.listen),
-            ("tun_name", config.tun_name != running.tun_name),
+            ("tun_name", renamed(&config, running)),
             ("mtu", self.fixed_device && config.mtu != running.mtu),
             ("threads", config.threads != running.threads),
             ("udp_sockets", config.udp_sockets != running.udp_sockets),
@@ -1385,13 +1443,14 @@ fn shut_down(commands: &Sender<Command>) {
 
 // The tests run nodes on socket pairs as TUN devices, and UDP: so far Linux.
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::controlplane::{
         cert::{Certificate, Tbs, TrustAnchor},
         sign::SigningKey,
     };
     use crate::dataplane::segment::{checksum, pseudo_header_sum};
+    use crate::dataplane::tun::TunDevice;
     use crate::node::files::{LABEL_PRIVATE_KEY, encode_ca, encode_certificate, encode_key};
     use nix::{
         poll::{PollFd, PollFlags, PollTimeout, poll},
@@ -1459,7 +1518,7 @@ mod tests {
 
     /// A configuration for the networks fd0a::/64 and fd0b::/64 (or what
     /// the second one's CA is given).
-    fn two_networks(second: &str, extra: &str) -> Config {
+    pub(in crate::node) fn two_networks(second: &str, extra: &str) -> Config {
         let mut text = String::new();
         for (i, (name, scope)) in [("home", "fd0a::/64"), ("work", second)].iter().enumerate() {
             let ca_key = SigningKey::generate();
@@ -1602,6 +1661,60 @@ mod tests {
         assert!(describe(&config(&stranger, &ca, 2, "")).is_err());
     }
 
+    /// A reload may bring networks with new devices, and take them away; one
+    /// that fails leaves the devices as they were.
+    #[test]
+    fn devices_come_and_go_with_a_reload() {
+        let queues = || {
+            let (ours, theirs) = device();
+            let queues = TunDevice::given(vec![vec![ours]], false, false, "given".into());
+            (queues.unwrap(), theirs)
+        };
+        let gone = |fd: &OwnedFd| {
+            let end = recv(fd.as_raw_fd(), &mut [0; 9], MsgFlags::MSG_DONTWAIT);
+            matches!(end, Ok(0) | Err(nix::errno::Errno::ECONNRESET))
+        };
+        let both = || {
+            let mut config = two_networks("fd0b::/64", "");
+            config.listen = "[::1]:0".parse().unwrap();
+            config
+        };
+        let none = SystemInfo::default();
+        let (first, _first) = queues();
+        let (second, theirs) = queues();
+        // one for each
+        let (only, _only) = queues();
+        let one = Prepared::new(both(), &none, Tun::Devices(vec![only]));
+        assert!(one.is_err_and(|e| e.to_string().contains("1 TUN devices for 2")));
+        let node = Prepared::new(both(), &none, Tun::Devices(vec![first, second]))
+            .unwrap()
+            .start()
+            .unwrap();
+        let reload = |config, numbers: &[u8], new| {
+            let numbers = numbers.to_vec();
+            node.reload_devices(config, NetworkDevices { numbers, new })
+        };
+        let alone = |mut config: Config| {
+            config.networks.clear();
+            config
+        };
+        // the wrong number of devices, or one that isn't there
+        let (new, third) = queues();
+        assert!(reload(both(), &[0], vec![(2, new)]).is_err());
+        assert!(gone(&third) && !gone(&theirs));
+        assert!(reload(both(), &[0, 2], vec![]).is_err());
+        assert!(node.reload(both()).is_err());
+        // out of the second network, and back in it
+        reload(alone(both()), &[0], vec![]).unwrap();
+        assert!(gone(&theirs));
+        let (new, third) = queues();
+        reload(both(), &[0, 1], vec![(1, new)]).unwrap();
+        assert!(!gone(&third));
+        node.stop();
+        node.wait().unwrap();
+        assert!(gone(&third));
+    }
+
     /// Two nodes in one process, each with a TUN device handed to it (as
     /// on Android): a packet written into one comes out of the other, and
     /// both stop cleanly.
@@ -1618,11 +1731,9 @@ mod tests {
         let none = SystemInfo::default();
         // one node as the privileged parent would hand it its device and
         // sockets, the other as Android does
-        let given = |fd| Tun::Given {
-            queues: vec![vec![fd]],
-            vnet_hdr: false,
-            udp_offload: false,
-            name: "given".into(),
+        let given = |fd| {
+            let queues = TunDevice::given(vec![vec![fd]], false, false, "given".into());
+            Tun::Devices(vec![queues.unwrap()])
         };
         let listen = "[::1]:0".parse().unwrap();
         // as many sockets as the configuration says
@@ -1646,7 +1757,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(a.tun_name, "given");
+        assert_eq!(a.tun_names, ["given"]);
         let a_port = a.port;
         let a = a.start().unwrap();
         let (b_tun, b_other) = device();

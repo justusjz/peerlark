@@ -11,11 +11,10 @@ use arrayvec::ArrayVec;
 use nix::{
     errno::Errno,
     fcntl::{FcntlArg, OFlag, fcntl},
-    poll::{PollFd, PollFlags, PollTimeout, poll},
     sys::uio::writev,
 };
 
-use super::event::StopEvent;
+pub use crate::sys::unix::tun_wait::wait_readable;
 #[cfg(target_os = "linux")]
 use crate::{
     sys::tun::{Created, Route},
@@ -79,20 +78,6 @@ impl Device {
                 Ok(_) => return true,
                 Err(Errno::EINTR) => continue,
                 Err(_) => return false,
-            }
-        }
-    }
-
-    pub fn wait_readable(&self, stop: &StopEvent) -> io::Result<()> {
-        let mut fds = [
-            PollFd::new(self.as_fd(), PollFlags::POLLIN),
-            PollFd::new(stop.as_fd(), PollFlags::POLLIN),
-        ];
-        loop {
-            match poll(&mut fds, PollTimeout::NONE) {
-                Ok(_) => return Ok(()),
-                Err(Errno::EINTR) => continue,
-                Err(err) => return Err(err.into()),
             }
         }
     }

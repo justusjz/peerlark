@@ -777,7 +777,7 @@ pub fn gro(data: &[u8]) {
     let mut coalescer = Coalescer::new(offload);
     let mut appended = 0;
     for p in &packets {
-        if coalescer.append(&mut output, p).is_err() {
+        if coalescer.append(&mut output, 0, p).is_err() {
             break;
         }
         appended += 1;

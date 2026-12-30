@@ -536,11 +536,15 @@ impl<'p> Drainer<'p> for RxDrainer<'_, '_, 'p> {
             return Some(output);
         };
         // it fits: a packet takes less room than its fragment records did
-        for (fragment, record) in output.all_records() {
-            if !fragment {
+        for record in output.all_records() {
+            let (device, record) = match record.fragment {
+                true => (None, record.data),
+                false => (Some(record.device), record.data),
+            };
+            if let Some(device) = device {
                 // as it is; nothing may be merged into it
                 self.gro.end_superpacket();
-                if let Some(copy) = rebuilt.push(record.len()) {
+                if let Some(copy) = rebuilt.push_to(device, record.len()) {
                     copy.copy_from_slice(record);
                 }
                 continue;
@@ -702,7 +706,7 @@ fn deliver_checked(
         // delivered as it is, never merged with others
         gro.end_superpacket();
     }
-    match gro.append(output, packet) {
+    match gro.append(output, peer.sources.device(), packet) {
         Ok(()) => ctx.stats.delivered += 1,
         Err(_) => ctx.stats.no_space += 1,
     }
@@ -1036,6 +1040,7 @@ mod tests {
                 addresses: vec![overlay.into(), v4(overlay).into()],
                 routed: vec![],
                 foreign: Default::default(),
+                device: 0,
                 endpoint: endpoint(),
                 algorithm: AeadAlgorithm::ChaCha20Poly1305,
                 send_key: send.clone(),
@@ -1672,6 +1677,7 @@ mod tests {
                         routed("10.0.0.0/8", true),
                     ],
                     Default::default(),
+                    0,
                 )
             })
             .unwrap();
@@ -1697,7 +1703,7 @@ mod tests {
         let mut s = setup();
         s.table
             .with_id(OUR_ID, |t| {
-                t.set_routed(&[routed("10.0.0.0/8", true)], Default::default())
+                t.set_routed(&[routed("10.0.0.0/8", true)], Default::default(), 0)
             })
             .unwrap();
         let behind = Ipv4Addr::new(10, 9, 9, 9);
@@ -2059,6 +2065,7 @@ mod tests {
             addresses: vec![TARGET.into()],
             routed: vec![],
             foreign: Default::default(),
+            device: 0,
             endpoint: endpoint(),
             algorithm: AeadAlgorithm::ChaCha20Poly1305,
             send_key: Zeroizing::new([5; KEY_LEN]),
@@ -2090,6 +2097,7 @@ mod tests {
             addresses: vec![US.into()],
             routed: vec![],
             foreign: Default::default(),
+            device: 0,
             endpoint: endpoint(),
             algorithm: AeadAlgorithm::ChaCha20Poly1305,
             send_key: Zeroizing::new([6; KEY_LEN]),
@@ -2122,6 +2130,7 @@ mod tests {
             addresses: vec![TARGET.into()],
             routed: vec![],
             foreign: Default::default(),
+            device: 0,
             endpoint: "[2001:db8::3]:4242"
                 .parse::<std::net::SocketAddr>()
                 .unwrap()
@@ -2184,6 +2193,7 @@ mod tests {
             addresses: vec![peer_overlay.into()],
             routed: vec![],
             foreign: Default::default(),
+            device: 0,
             endpoint: "[2001:db8::3]:4242"
                 .parse::<std::net::SocketAddr>()
                 .unwrap()

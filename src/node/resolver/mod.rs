@@ -69,6 +69,21 @@ pub fn addresses(addresses: &[Prefix], routes: &[Prefix]) -> Result<Vec<IpAddr>,
     Ok(resolvers)
 }
 
+/// The same with our addresses in each network, for a node with a TUN device
+/// for each: the system reaches the resolver through the first one, so only
+/// that one's families count.
+pub fn first_addresses(
+    per_network: &[Vec<Prefix>],
+    routes: &[Prefix],
+) -> Result<Vec<IpAddr>, String> {
+    let mut resolvers = addresses(&per_network.concat(), routes)?;
+    if let Some(first) = per_network.first() {
+        let reaches = |r: &IpAddr| first.iter().any(|a| a.addr().is_ipv6() == r.is_ipv6());
+        resolvers.retain(reaches);
+    }
+    Ok(resolvers)
+}
+
 /// Our networks' zones, as the resolver uses them (see `Zones::new`): its
 /// at the start, and again on a reload.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

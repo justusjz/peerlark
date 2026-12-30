@@ -313,6 +313,7 @@ mod tests {
             addresses: vec![Ipv6Addr::from_bits(overlay).into()],
             routed: vec![],
             foreign: Default::default(),
+            device: 0,
             endpoint: "[::1]:4242".parse::<std::net::SocketAddr>().unwrap().into(),
             algorithm: AeadAlgorithm::ChaCha20Poly1305,
             send_key: Zeroizing::new([0; 32]),
@@ -368,6 +369,7 @@ mod tests {
             addresses: vec![ip(7).into(), v4],
             routed: vec![],
             foreign: Default::default(),
+            device: 0,
             ..params(id, 7)
         }));
         table.insert(t.clone());

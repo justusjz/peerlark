@@ -33,6 +33,8 @@ pub struct NetworkSettings {
     /// With `[dns.serve]`: the zone of the hostnames we answer for (see
     /// `hostnames`).
     pub dns_zone: Option<String>,
+    /// Its TUN device (see `tun::Devices`): 0 if all networks share one.
+    pub device: u8,
 }
 
 /// The addresses that are `identity`'s network's: those its CAs may sign
@@ -138,6 +140,7 @@ pub(super) struct Network {
     pub(super) segments: SegmentState,
     /// See `NetworkSettings`.
     pub(super) dns_zone: Option<String>,
+    pub(super) device: u8,
     /// Counts our certificate's changes on reloads. A handshake keeps the
     /// certificate it started with, so one that was running during a
     /// reload brings up a tunnel with the old one, which is rekeyed at once
@@ -164,6 +167,7 @@ impl Network {
             rules,
             segments,
             dns_zone,
+            device,
         } = settings;
         let network = Network {
             id,
@@ -180,6 +184,7 @@ impl Network {
             contact_keys: ContactKeys::new(now),
             segments: SegmentState::default(),
             dns_zone,
+            device,
             certificate_generation: 0,
             // connect to the lighthouses and relays right away
             next_report: now,
@@ -205,9 +210,11 @@ impl Network {
             rules,
             segments,
             dns_zone,
+            device,
         } = settings;
         self.name = name;
         self.dns_zone = dns_zone;
+        self.device = device;
         let recertified = identity.certificate.as_bytes() != self.identity.certificate.as_bytes();
         if recertified {
             self.certificate_generation += 1;

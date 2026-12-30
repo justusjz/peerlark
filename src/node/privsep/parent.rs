@@ -24,8 +24,8 @@ use crate::{
     dataplane::{udp::bind_sockets, websocket},
     enroll::{message::SignedBundle, state},
     node::{
-        all_addresses,
-        daemon::{DeviceSettings, Wanted, open_firewall, protect_memory, warn_if_readable},
+        daemon::{protect_memory, warn_if_readable},
+        devices::{TunDevices, Wanted},
         files,
         full_tunnel::FullTunnel,
         load_networks, logging, now,
@@ -36,6 +36,7 @@ use crate::{
         channel::{self, Channel, MAX_FDS, Passed},
         process::{Child, Killer, spawn_node},
         signals::{Signal, Signals},
+        tun::Created,
     },
 };
 
@@ -93,15 +94,19 @@ pub fn run(config_path: &Path) -> io::Result<()> {
              of ending Peerlark"
         );
     }
-    // the queues (up to three handles each), the sockets, the WebSocket
-    // listener and the local API's listener
-    let websocket = usize::from(config.websocket_listen.is_some());
-    if 3 * config.tun_queues + config.udp_sockets + websocket + 1 > MAX_FDS {
-        return Err(io::Error::other(format!(
-            "with the sandbox, tun_queues and udp_sockets are too many: at most {} handles \
-             for the node (three per queue, one per socket)",
-            MAX_FDS - 1 - websocket
-        )));
+    // in one message: a device's queues (up to three handles each); the
+    // sockets, the WebSocket listener and the local API's listener
+    let listeners = 1 + usize::from(config.websocket_listen.is_some());
+    let too_many = |setting: &str, most: usize| {
+        io::Error::other(format!(
+            "{setting} is too large with the sandbox: at most {most}"
+        ))
+    };
+    if 3 * config.tun_queues > MAX_FDS {
+        return Err(too_many("tun_queues", MAX_FDS / 3));
+    }
+    if config.udp_sockets + listeners > MAX_FDS {
+        return Err(too_many("udp_sockets", MAX_FDS - listeners));
     }
     // first: so that no signal goes unnoticed while switching from waiting
     let mut signals = Signals::new()?;
@@ -118,28 +123,20 @@ pub fn run(config_path: &Path) -> io::Result<()> {
     // start
     let api = sys::api::Listener::bind(&config.local_api)?;
     // checks that the certificate, key and CAs fit, before anything is
-    // created; the device gets the certificate's addresses
-    let addresses = all_addresses(&load_networks(&config)?);
-    let routes = config.device_routes();
-    let tun = sys::tun::create(
-        config.tun_name.as_deref(),
-        &addresses,
-        &routes,
-        config.mtu,
-        config.tun_queues,
-    )?;
+    // created; the devices get the certificates' addresses
+    let wanted = Wanted::of(&config, &load_networks(&config)?);
+    let created: Vec<_> = (0..).zip(wanted.create(config.tun_queues)?).collect();
     let sockets = bind_sockets(config.listen, config.udp_sockets)?;
+    let port = sockets[0].local_addr()?.port();
     let websocket = config.websocket_listen.map(websocket::bind).transpose()?;
-    let device = DeviceSettings::new(tun.name.clone(), Wanted::with(&config, addresses.clone()));
-    // as long as we run
-    let _firewall = open_firewall(&config, sockets[0].local_addr()?.port(), &tun.name)?;
+    let addresses = wanted.addresses();
     let mut system_dns = SystemDns::new(
-        tun.name.clone(),
+        created[0].1.name.clone(),
         &addresses,
         &config,
         loaded.system.usual_servers.clone(),
     );
-    let mut full_tunnel = FullTunnel::new(tun.name.clone());
+    let mut full_tunnel = FullTunnel::new(created[0].1.name.clone());
     config.forget_files();
 
     let (mut ours, theirs) = Channel::pair()?;
@@ -150,7 +147,9 @@ pub fn run(config_path: &Path) -> io::Result<()> {
     let protect = ToNode::Protect {
         lock_memory: config.lock_memory,
     };
-    if let Err(e) = link.send(&protect, &[]) {
+    let sent = link.send(&protect, &[]);
+    let sent = sent.and_then(|()| created.iter().try_for_each(|c| send_device(&link, c)));
+    if let Err(e) = sent {
         let _ = child.kill();
         let _ = child.wait();
         return Err(io::Error::new(
@@ -160,24 +159,12 @@ pub fn run(config_path: &Path) -> io::Result<()> {
     }
     let start = ToNode::Start(Box::new(Start {
         loaded,
-        tun: TunInfo {
-            queues: tun.queues.len(),
-            handles_per_queue: tun.queues[0].handles().len(),
-            vnet_hdr: tun.vnet_hdr,
-            udp_offload: tun.udp_offload,
-            name: tun.name.clone(),
-        },
         sockets: sockets.len(),
         websocket: websocket.is_some(),
     }));
-    // a conversion only on Windows
-    #[allow(clippy::useless_conversion)]
-    let fds: Vec<Passed> = tun
-        .queues
+    let fds: Vec<Passed> = sockets
         .iter()
-        .flat_map(|queue| queue.handles())
-        .map(Passed::from)
-        .chain(sockets.iter().map(channel::borrow_socket))
+        .map(channel::borrow_socket)
         .chain(websocket.iter().map(channel::borrow_socket))
         .chain([channel::borrow(&api)])
         .collect();
@@ -189,8 +176,8 @@ pub fn run(config_path: &Path) -> io::Result<()> {
             format!("can't start the node: {e}"),
         ));
     }
-    // the node has its own copies; the device's queues stay open here, so
-    // that the device lives as long as we do
+    // the node has its own copies; the devices' queues stay open here, so
+    // that they live as long as we do
     drop(fds);
     drop((start, api, websocket));
     // on Windows, the node takes a socket over only when it uses it, and
@@ -199,6 +186,15 @@ pub fn run(config_path: &Path) -> io::Result<()> {
     drop(sockets);
     #[cfg(windows)]
     let _sockets = sockets;
+    let (names, queues) = created.into_iter().map(|(_, c)| (c.name, c.queues)).unzip();
+    let mut devices = match TunDevices::new(&config, wanted.clone(), names, queues, port) {
+        Ok(devices) => devices,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+    };
     #[cfg(target_os = "linux")]
     if let Err(e) = limit(config_path, &config) {
         let _ = child.kill();
@@ -249,7 +245,7 @@ pub fn run(config_path: &Path) -> io::Result<()> {
                     .spawn_scoped(scope, move || {
                         let tell = |underlay| link.send(&ToNode::Underlay(underlay), &[]);
                         // the network works without these, too
-                        if let Err(e) = full_tunnel.apply(FullTunnel::wanted(running), &tell) {
+                        if let Err(e) = full_tunnel.apply(devices.defaults(&wanted), &tell) {
                             log::error!("{e}");
                         }
                         if let Err(e) = system_dns.apply(system_dns.wanted(running, &addresses)) {
@@ -268,7 +264,7 @@ pub fn run(config_path: &Path) -> io::Result<()> {
                                     config_path,
                                     link,
                                     &replies,
-                                    &device,
+                                    &mut devices,
                                     &mut full_tunnel,
                                     &mut system_dns,
                                     discovery,
@@ -599,14 +595,33 @@ fn serve_waiting(link: &Link, enrollments: &Enrollments) -> io::Result<Waited> {
     }
 }
 
-/// Read the configuration again, have the node apply it, and then the TUN
-/// device's MTU, addresses and routes where they changed (see `DeviceSettings`).
+/// Hand the node a TUN device with its number, for the next `Start` or
+/// `Reload`.
+fn send_device(link: &Link, (number, device): &(u8, Created)) -> io::Result<()> {
+    let info = ToNode::Tun(TunInfo {
+        number: *number,
+        queues: device.queues.len(),
+        handles_per_queue: device.queues[0].handles().len(),
+        vnet_hdr: device.vnet_hdr,
+        udp_offload: device.udp_offload,
+        name: device.name.clone(),
+    });
+    let handles = device.queues.iter().flat_map(|queue| queue.handles());
+    // a conversion only on Windows
+    #[allow(clippy::useless_conversion)]
+    let handles: Vec<Passed> = handles.map(Passed::from).collect();
+    link.send(&info, &handles)
+}
+
+/// Read the configuration again, have the node apply it, with a TUN device
+/// for every new network, and then the devices' MTU, addresses and routes
+/// where they changed (see `TunDevices`).
 #[allow(clippy::too_many_arguments)]
 fn reload(
     config_path: &Path,
     link: &Link,
     replies: &Receiver<Result<(), String>>,
-    device: &DeviceSettings,
+    devices: &mut TunDevices,
     full_tunnel: &mut FullTunnel,
     system_dns: &mut SystemDns,
     discovery: &Discovery,
@@ -630,21 +645,30 @@ fn reload(
             }
         }
     }
-    let wanted = Wanted::of(&config).map_err(|e| e.to_string())?;
+    let networks = load_networks(&config).map_err(|e| e.to_string())?;
+    let wanted = Wanted::of(&config, &networks);
+    drop(networks);
+    let (change, created) = devices.prepare(wanted.clone()).map_err(|e| e.to_string())?;
     // an answer that came too late for an earlier reload
     while replies.try_recv().is_ok() {}
-    link.send(&ToNode::Reload(Box::new(loaded)), &[])
+    let numbers = change.numbers().to_vec();
+    created
+        .iter()
+        .try_for_each(|device| send_device(link, device))
+        .and_then(|()| link.send(&ToNode::Reload(Box::new(loaded), numbers), &[]))
         .map_err(|e| e.to_string())?;
     replies
         .recv_timeout(RELOAD_TIMEOUT)
         .map_err(|_| "the node didn't apply the configuration".to_string())??;
     *enrollments.lock().unwrap_or_else(|e| e.into_inner()) = new;
     discovery.set(&config);
-    let zones = system_dns.wanted(&config, &wanted.addresses);
-    device.apply(wanted).map_err(|e| e.to_string())?;
+    let zones = system_dns.wanted(&config, &wanted.addresses());
+    full_tunnel.leave(&devices.leaving(&change));
+    let queues = created.into_iter().map(|(n, c)| (n, c.queues)).collect();
+    devices.apply(change, queues).map_err(|e| e.to_string())?;
     logging::set_level(config.log_level);
     // the zones, too, if there can't be a default route
-    let tunnel = full_tunnel.apply(FullTunnel::wanted(&config), &|underlay| {
+    let tunnel = full_tunnel.apply(devices.defaults(&wanted), &|underlay| {
         link.send(&ToNode::Underlay(underlay), &[])
     });
     let dns = system_dns.apply(zones);
