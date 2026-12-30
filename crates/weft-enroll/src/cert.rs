@@ -292,6 +292,15 @@ pub fn valid_hostnames(hostnames: &[String]) -> bool {
             .all(|(i, h)| !hostnames[..i].contains(h))
 }
 
+/// Whether `name` and `groups` are valid for a certificate: any text
+/// without control characters. They are for people to read, in status
+/// output, logs and apps, where a newline would start a line of its own.
+pub fn valid_labels(name: &str, groups: &[String]) -> bool {
+    !std::iter::once(name)
+        .chain(groups.iter().map(String::as_str))
+        .any(|text| text.chars().any(char::is_control))
+}
+
 /// The contents of a certificate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tbs {
@@ -360,9 +369,10 @@ pub struct Certificate {
 }
 
 impl Certificate {
-    /// Issue a certificate signed by `ca`. Its addresses, segments
-    /// and hostnames must be valid (`valid_addresses`, `valid_segments`,
-    /// `valid_hostnames`), and it must fit (`fits`).
+    /// Issue a certificate signed by `ca`. Its addresses, segments,
+    /// hostnames, name and groups must be valid (`valid_addresses`,
+    /// `valid_segments`, `valid_hostnames`, `valid_labels`), and it must
+    /// fit (`fits`).
     pub fn issue(tbs: Tbs, ca: &SigningKey) -> Certificate {
         Certificate::build(tbs, Some(ca))
     }
@@ -392,6 +402,7 @@ impl Certificate {
         assert!(valid_addresses(&tbs.addresses));
         assert!(valid_segments(&tbs.segments));
         assert!(valid_hostnames(&tbs.hostnames));
+        assert!(valid_labels(&tbs.name, &tbs.groups));
         let raw = RawTbs::new(&tbs, ca.map(SigningKey::public_key));
         let tbs_bytes = raw.encode();
         let signature = ca.map_or_else(Vec::new, |ca| ca.sign(CERTIFICATE_CONTEXT, &tbs_bytes));
@@ -432,7 +443,10 @@ impl Certificate {
             .collect::<Option<Vec<Prefix>>>()
             .filter(|n| valid_addresses(n))
             .ok_or(CertError::Malformed)?;
-        if !valid_segments(&tbs.segments) || !valid_hostnames(&tbs.hostnames) {
+        if !valid_segments(&tbs.segments)
+            || !valid_hostnames(&tbs.hostnames)
+            || !valid_labels(&tbs.name, &tbs.groups)
+        {
             return Err(CertError::Malformed);
         }
         // unsigned: neither an issuer nor a signature; signed: both

@@ -19,7 +19,7 @@ use aws_lc_rs::{digest, rand};
 use super::{
     cert::{
         Certificate, MAX_CERTIFICATE_LEN, MAX_HOSTNAMES, MAX_SEGMENTS, Tbs, TrustAnchor,
-        valid_addresses, valid_hostname, valid_hostnames, valid_segments,
+        valid_addresses, valid_hostname, valid_hostnames, valid_labels, valid_segments,
     },
     log_limit::limited,
     message::{
@@ -46,9 +46,10 @@ const NONCE_LIFETIME: u64 = 2 * MAX_CLOCK_SKEW;
 const PENDING_LIFETIME: u64 = 30 * 60;
 /// Pending enrollments of new devices at most (Enroll needs no account,
 /// only a fresh key), and from one client (see `client_network`). Beyond
-/// the latter, the answer is `busy`; beyond the former, one that nobody
-/// signed in for makes room (see `Op::make_room`), so that whoever fills
-/// the table doesn't keep everyone else out.
+/// either, one that nobody signed in for makes room: the client's own
+/// oldest, or one of whoever has the most (see `Op::make_room`), so that
+/// whoever fills the table (or shares an address with others) doesn't keep
+/// everyone else out. `busy` only if users signed in for all of them.
 const MAX_PENDING: usize = 4096;
 const MAX_PENDING_PER_IP: usize = 64;
 /// Nonces remembered per key at most (within `NONCE_LIFETIME`): beyond,
@@ -68,6 +69,17 @@ const CONFLICT_RETRY: u64 = 2;
 /// How long a hand-back code is valid, and how many tries it gets.
 const HANDBACK_LIFETIME: u64 = 10 * 60;
 const HANDBACK_TRIES: u32 = 5;
+/// How long a key stays blocked, and a removed device's addresses taken,
+/// after its certificate's `not_after`: a peer whose clock is behind still
+/// accepts the certificate then.
+const EXPIRY_GRACE: u64 = MAX_CLOCK_SKEW;
+/// How long after a device's last bundle a request's other `ca_version`
+/// counts: a device that alternates between versions would otherwise have
+/// the CA sign a new bundle for every request.
+const CA_VERSION_INTERVAL: u64 = 60;
+/// How often an old key used without a fresh challenge is put into the
+/// audit log, per device: whoever has the key could otherwise fill the log.
+const OLD_KEY_NOTE_INTERVAL: u64 = 60 * 60;
 /// Notices a bundle carries at most.
 const MAX_NOTICES: usize = 16;
 /// Longest device name taken from a request.
@@ -463,6 +475,10 @@ pub struct Server<D, S> {
     store: S,
     /// The last bundle couldn't be issued (beyond the limits): logged.
     too_large: bool,
+    /// When an old key of a device was last noted in the audit log without
+    /// a removal (see `OLD_KEY_NOTE_INTERVAL`). Per server: with replicas,
+    /// each notes it once.
+    old_key_noted: HashMap<DeviceId, u64>,
     challenges: Challenges,
 }
 
@@ -544,6 +560,9 @@ struct Op<'a, D, T> {
     directory: &'a mut D,
     tx: &'a T,
     too_large: bool,
+    /// `Server::old_key_noted`, and what this transaction adds to it.
+    old_key_noted: &'a HashMap<DeviceId, u64>,
+    noted: Option<(DeviceId, u64)>,
     /// Lines for the log, written once committed (a transaction that
     /// conflicted didn't do what they say).
     log: Vec<String>,
@@ -590,6 +609,7 @@ where
             directory,
             store,
             too_large: false,
+            old_key_noted: HashMap::new(),
             challenges: Challenges {
                 key: aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &key),
             },
@@ -628,6 +648,8 @@ where
             directory: &mut self.directory,
             tx: &tx,
             too_large: self.too_large,
+            old_key_noted: &self.old_key_noted,
+            noted: None,
             log: Vec::new(),
             challenges: &self.challenges,
             generation: None,
@@ -636,9 +658,14 @@ where
             key_known: false,
         };
         let result = f(&mut op)?;
-        let (too_large, log) = (op.too_large, op.log);
+        let (too_large, noted, log) = (op.too_large, op.noted, op.log);
         tx.commit()?;
         self.too_large = too_large;
+        if let Some((id, now)) = noted {
+            self.old_key_noted
+                .retain(|_, at| now.saturating_sub(*at) < OLD_KEY_NOTE_INTERVAL);
+            self.old_key_noted.insert(id, now);
+        }
         for text in log {
             log::info!(event = text.as_str(); "enrollment server");
         }
@@ -722,6 +749,9 @@ where
         if grant.machine && grant.user.is_some() {
             return Ok(Err("a machine belongs to nobody: not for a user".into()));
         }
+        if !valid_labels(&grant.name, &grant.groups) {
+            return Ok(Err("no control characters in names and groups".into()));
+        }
         self.op(|op| {
             if let Some(addresses) = &grant.addresses
                 && let Err(e) = op.check_fixed(addresses, now)?
@@ -740,8 +770,38 @@ where
     /// (logged), with nothing of the request stored; one that still
     /// conflicts after `ATTEMPTS` answers `busy`, with a short wait.
     pub fn handle(&mut self, bytes: &[u8], ctx: &Context) -> Vec<u8> {
-        let answer = self.op(|op| op.answer(bytes, ctx)).unwrap_or_else(|e| {
-            match e.is_conflict() {
+        let answer = match self.admit(bytes, ctx) {
+            Ok(request) => self.answer(&request, ctx),
+            Err(answer) => answer,
+        };
+        answer.encode_with(Some(&self.challenges.issue(ctx.now)))
+    }
+
+    /// The request in `bytes`, if it's one for this server, signed, and of
+    /// now; otherwise the answer. Before any transaction: anyone can send
+    /// bytes, and checking signatures takes time that a transaction would
+    /// keep the database for (and again each time it conflicts).
+    fn admit(&self, bytes: &[u8], ctx: &Context) -> std::result::Result<Request, Answer> {
+        let Ok(request) = Request::verify(bytes) else {
+            return Err(Answer::error(ErrorCode::Malformed));
+        };
+        if request.server != self.settings.url {
+            return Err(Answer::error(ErrorCode::Malformed));
+        }
+        if request.time.abs_diff(ctx.now) > MAX_CLOCK_SKEW {
+            return Err(Answer::Error {
+                error: ErrorCode::Time,
+                message: None,
+                time: Some(ctx.now),
+                retry_after: None,
+            });
+        }
+        Ok(request)
+    }
+
+    fn answer(&mut self, request: &Request, ctx: &Context) -> Answer {
+        self.op(|op| op.answer(request, ctx))
+            .unwrap_or_else(|e| match e.is_conflict() {
                 true => {
                     limited!(
                         log::Level::Warn,
@@ -759,9 +819,7 @@ where
                     log::error!(error:% = e; "enrollment server: a request failed");
                     Answer::error(ErrorCode::Internal)
                 }
-            }
-        });
-        answer.encode_with(Some(&self.challenges.issue(ctx.now)))
+            })
     }
 
     /// What the sign-in page shows about a pending enrollment.
@@ -863,6 +921,10 @@ where
         who: &str,
         now: u64,
     ) -> Result<std::result::Result<(), String>> {
+        if !valid_labels("", &groups) {
+            return Ok(Err("no control characters in groups".into()));
+        }
+        let groups = clean_groups(groups);
         self.op(|op| {
             let Some(mut device) = op.tx.device(&id)? else {
                 return Ok(Err("no such device".into()));
@@ -880,7 +942,7 @@ where
                     "it belongs to a user, whose groups it has (from the directory)".into(),
                 ));
             }
-            if device.groups == groups {
+            if same_groups(&device.groups, &groups) {
                 return Ok(Ok(()));
             }
             let text = format!(
@@ -1083,7 +1145,9 @@ where
     /// to keep their transactions small), and once revoked keys take
     /// effect (see `set_groups`), it makes every bundle stale: they're in
     /// the blocklist from then on. Without it, expired pending
-    /// enrollments pile up until new ones get `busy`, and devices whose
+    /// enrollments and nonces pile up (new ones still get in: expired
+    /// ones make room, and don't count for a key's limit, as far as the
+    /// storage tells, see `Transaction::nonces_since`), and devices whose
     /// groups changed stay in the network with the old ones.
     pub fn maintain(&mut self, now: u64) -> Result<()> {
         self.op(|op| {
@@ -1108,11 +1172,9 @@ where
     pub fn invite(&self, code: Option<String>) -> Invite {
         Invite {
             server: self.settings.url.clone(),
-            ca: self
-                .settings
-                .cas
-                .first()
-                .map(|ca| ca.public_key.fingerprint()),
+            // the one that signs: a device takes its first bundle only
+            // from the CA its invite names
+            ca: Some(self.ca.public_key().fingerprint()),
             code,
             machine: false,
         }
@@ -1327,21 +1389,8 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         Ok(())
     }
 
-    fn answer(&mut self, bytes: &[u8], ctx: &Context) -> Result<Answer> {
-        let Ok(request) = Request::verify(bytes) else {
-            return Ok(Answer::error(ErrorCode::Malformed));
-        };
-        if request.server != self.settings.url {
-            return Ok(Answer::error(ErrorCode::Malformed));
-        }
-        if request.time.abs_diff(ctx.now) > MAX_CLOCK_SKEW {
-            return Ok(Answer::Error {
-                error: ErrorCode::Time,
-                message: None,
-                time: Some(ctx.now),
-                retry_after: None,
-            });
-        }
+    /// The answer to a request that `Server::admit` let in.
+    fn answer(&mut self, request: &Request, ctx: &Context) -> Result<Answer> {
         let fingerprint = request.key.fingerprint();
         let state = self.tx.key_state(&fingerprint)?;
         self.generation = Some(state.generation);
@@ -1352,13 +1401,18 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         {
             return Ok(Answer::error(ErrorCode::Replayed));
         }
+        // those that `maintain` hasn't dropped yet don't count: only read
+        // again at the limit
         if state.nonces.len() >= MAX_NONCES_PER_KEY {
-            return Ok(busy("too many requests"));
+            let since = ctx.now.saturating_sub(NONCE_LIFETIME);
+            if self.tx.nonces_since(&fingerprint, since)?.len() >= MAX_NONCES_PER_KEY {
+                return Ok(busy("too many requests"));
+            }
         }
         self.key_use = state.key_use;
         self.key_device = state.device;
         self.key_known = state.key_use.is_some();
-        let answer = self.dispatch(&request, ctx)?;
+        let answer = self.dispatch(request, ctx)?;
         // remembered once the key is known (a device's, or a pending
         // enrollment's, possibly this one's): requests from keys that stay
         // unknown take no space, and replaying them does nothing
@@ -1513,11 +1567,15 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         // one pending enrollment per key: a new one replaces the last,
         // which could otherwise make a second device with the same key
         self.tx.delete_pending_of(&request.key)?;
-        // anyone can start one: so many at once, and from one address
+        // anyone can start one: so many at once, and from one client,
+        // whose oldest makes room for another one (others may share its
+        // address, and would get nothing while someone keeps it full)
         let (new, from_ip) = self.tx.count_new_pending(ctx.ip)?;
-        if (ctx.ip.is_some() && from_ip >= MAX_PENDING_PER_IP)
-            || (new >= MAX_PENDING && !self.make_room(ctx.ip)?)
-        {
+        let room = match ctx.ip {
+            Some(ip) if from_ip >= MAX_PENDING_PER_IP => self.make_room_of(ip)?,
+            _ => new < MAX_PENDING || self.make_room(ctx.ip, ctx.now)?,
+        };
+        if !room {
             limited!(
                 log::Level::Warn,
                 ip:? = ctx.ip;
@@ -1544,13 +1602,42 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         })
     }
 
+    /// Drop the oldest pending enrollment of `ip`'s client (see
+    /// `client_network`) that nobody signed in for yet, for a new one of
+    /// its own. False if there's none.
+    fn make_room_of(&mut self, ip: IpAddr) -> Result<bool> {
+        let client = client_network(ip);
+        let oldest = self
+            .tx
+            .unsigned_pending()?
+            .into_iter()
+            .filter(|(_, from, _)| from.map(client_network) == Some(client))
+            .min_by_key(|(id, _, started)| (*started, id.clone()));
+        match oldest {
+            Some((id, ..)) => {
+                self.tx.delete_pending(&id)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     /// Drop a pending enrollment of a new device that nobody signed in for
-    /// yet, for one from `ip`: the oldest of whoever has the most (see
+    /// yet, for one from `ip`: an expired one (which `maintain` hasn't
+    /// dropped yet), or else the oldest of whoever has the most (see
     /// `pending_origin`), so someone who fills the table loses their own,
     /// and a few clients can't push out what others started. False if
     /// there's none: then users signed in for all of them.
-    fn make_room(&mut self, ip: Option<IpAddr>) -> Result<bool> {
+    fn make_room(&mut self, ip: Option<IpAddr>, now: u64) -> Result<bool> {
         let unsigned = self.tx.unsigned_pending()?;
+        let expired = unsigned
+            .iter()
+            .filter(|(_, _, started)| now.saturating_sub(*started) > PENDING_LIFETIME)
+            .min_by_key(|(id, _, started)| (*started, id));
+        if let Some((id, ..)) = expired {
+            self.tx.delete_pending(id)?;
+            return Ok(true);
+        }
         // per origin: how many, and its oldest (when started, and which)
         let mut count = HashMap::new();
         let mut oldest = HashMap::new();
@@ -1602,7 +1689,15 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
             return Ok(Answer::error(ErrorCode::Expired));
         };
         let matches = match (&pending.sign_in, code) {
-            (Some(sign_in), Some(code)) => sign_in.code == code && ctx.now <= sign_in.expires,
+            // in constant time: the answer mustn't tell how much of a
+            // guess was right
+            (Some(sign_in), Some(code)) => {
+                let same = aws_lc_rs::constant_time::verify_slices_are_equal(
+                    sign_in.code.as_bytes(),
+                    code.as_bytes(),
+                );
+                same.is_ok() && ctx.now <= sign_in.expires
+            }
             _ => false,
         };
         if !matches {
@@ -1755,9 +1850,14 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
             return Ok(Err(Answer::error(ErrorCode::Denied)));
         }
         // it was updated (or went back to an older version): the CAs in the
-        // form it knows now
+        // form it knows now. Not right after its last bundle (see
+        // `CA_VERSION_INTERVAL`): then a later request says so again
         let ca_version = request.ca_version.min(CA_VERSION);
-        if device.ca_version != ca_version && !device.removed {
+        let settled = device
+            .bundle
+            .as_ref()
+            .is_none_or(|b| ctx.now.saturating_sub(b.bundle().issued_at) >= CA_VERSION_INTERVAL);
+        if device.ca_version != ca_version && !device.removed && settled {
             device.ca_version = ca_version;
             device.dirty = true;
         }
@@ -1786,13 +1886,22 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
                         .challenges
                         .fresh(request.challenge.as_deref(), ctx.now, after)
                 {
-                    let name = device.name.clone();
-                    self.log(
-                        ctx.now,
-                        format!(
-                            "an old key of {name} was used without a fresh challenge: asked for one"
-                        ),
-                    )?;
+                    // once in a while: such requests can come without end
+                    let noted = self
+                        .old_key_noted
+                        .get(&id)
+                        .is_some_and(|&at| ctx.now.saturating_sub(at) < OLD_KEY_NOTE_INTERVAL);
+                    if !noted {
+                        let name = device.name.clone();
+                        self.log(
+                            ctx.now,
+                            format!(
+                                "an old key of {name} was used without a fresh challenge: asked \
+                                 for one"
+                            ),
+                        )?;
+                        self.noted = Some((id, ctx.now));
+                    }
                     return Ok(Err(Answer::error(ErrorCode::Challenge)));
                 }
                 if !device.removed {
@@ -1829,7 +1938,8 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
     }
 
     /// Whether the device's user may still be in the network (Config and
-    /// Renew ask): the answer if not. Takes the user's current groups.
+    /// Renew ask): the answer if not (a Config still gets a new bundle
+    /// first, see `config`). Takes the user's current groups.
     ///
     /// Signing in again is per device: once the user has to, each of their
     /// devices does, and only its own Reauth clears that. Signing in for
@@ -1855,6 +1965,8 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
             })),
             Check::Reauth => {
                 self.require_reauth(&user, ctx.now)?;
+                // as it's stored now
+                device.reauth = true;
                 Ok(Some(Answer::Reauth {
                     url: self.settings.url.clone(),
                 }))
@@ -1871,7 +1983,9 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         groups: Vec<String>,
         now: u64,
     ) -> Result<()> {
-        if device.groups == groups {
+        // in any order: a provider may list them differently each time
+        let groups = clean_groups(groups);
+        if same_groups(&device.groups, &groups) {
             return Ok(());
         }
         let text = format!(
@@ -1911,9 +2025,11 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
             Ok(current) => current,
             Err(answer) => return Ok(answer),
         };
-        if let Some(answer) = self.check_user(id, &mut device, ctx)? {
-            return Ok(answer);
-        }
+        // a user who has to sign in again keeps the device from renewing,
+        // not from its bundles: its certificate is valid for a while yet,
+        // and it should block whoever was removed meanwhile. So `reauth`
+        // is the answer once it has the newest one (and again at each poll)
+        let reauth = self.check_user(id, &mut device, ctx)?;
         let current = device.bundle.as_ref().map_or(0, |b| b.bundle().serial);
         let stale = device.dirty
             || device.generation != self.generation()?
@@ -1922,6 +2038,9 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
                 ctx.now >= b.issued_at + (b.expires - b.issued_at) / 2
             });
         if serial == current && !stale {
+            if let Some(answer) = reauth {
+                return Ok(answer);
+            }
             // it has this bundle: told the admin, for a machine
             if device.machine && device.confirmed != serial {
                 device.confirmed = serial;
@@ -1961,14 +2080,32 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         // not before `renew_after` (allowing for the device's clock), as
         // devices do: otherwise one device could renew in a loop, and as
         // each removed device's keys go on the blocklist, grow everyone's
-        // bundles beyond what devices accept
-        let renew_after = renew_after(&device.certificate);
-        if !device.renew_requested && ctx.now.saturating_add(MAX_CLOCK_SKEW) < renew_after {
+        // bundles beyond what devices accept. So could groups that keep
+        // changing: each change blocks a key (see `replace_certificate`)
+        let wait = if device.renew_requested {
+            // the server asked for it: at once, unless it keeps asking
+            let wait = requested_renewal_at(&device, self.settings, ctx.now) - ctx.now;
+            if wait > 0 {
+                limited!(
+                    log::Level::Warn,
+                    device = device.name.as_str();
+                    "a device is asked to renew too often: it has to wait"
+                );
+            }
+            wait
+        } else {
+            let renew_after = renew_after(&device.certificate);
+            match ctx.now.saturating_add(MAX_CLOCK_SKEW) < renew_after {
+                true => renew_after - ctx.now,
+                false => 0,
+            }
+        };
+        if wait > 0 {
             return Ok(Answer::Error {
                 error: ErrorCode::Busy,
                 message: Some("not time to renew yet".into()),
                 time: None,
-                retry_after: Some(renew_after - ctx.now),
+                retry_after: Some(wait),
             });
         }
         if let Some(answer) = self.check_user(id, &mut device, ctx)? {
@@ -2015,8 +2152,9 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         // several keys on), or they'd be forgotten when it's removed
         let excess = device.keys.len().saturating_sub(MAX_KEYS_PER_DEVICE);
         for (fingerprint, not_after) in device.keys.drain(..excess) {
-            if not_after >= now {
-                self.tx.revoke_key(&fingerprint, &id, now, not_after)?;
+            let until = not_after.saturating_add(EXPIRY_GRACE);
+            if until >= now {
+                self.tx.revoke_key(&fingerprint, &id, now, until)?;
             }
         }
         device.key = new_key.clone();
@@ -2064,16 +2202,20 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         // certificate with its blocked key
         let effective = now.saturating_add(self.settings.poll_interval);
         for &(fingerprint, not_after) in &device.keys {
-            if not_after >= now {
-                self.tx
-                    .revoke_key(&fingerprint, &id, effective, not_after)?;
+            let until = not_after.saturating_add(EXPIRY_GRACE);
+            if until >= now {
+                self.tx.revoke_key(&fingerprint, &id, effective, until)?;
             }
         }
         self.tx.revoke_key(
             &device.key.fingerprint(),
             &id,
             effective,
-            device.certificate.tbs().not_after,
+            device
+                .certificate
+                .tbs()
+                .not_after
+                .saturating_add(EXPIRY_GRACE),
         )
     }
 
@@ -2244,6 +2386,18 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
             machine,
             ca_version,
         } = kind;
+        // (a code from before they were checked may still have such a name)
+        if !valid_labels(&name, &[]) {
+            self.log(
+                now,
+                format!(
+                    "{} can't enroll: control characters in its name",
+                    name.escape_default()
+                ),
+            )?;
+            return Ok(None);
+        }
+        let groups = clean_groups(groups);
         // its own name, unless another device has it by now
         let mut hostnames = Vec::new();
         if self.settings.hostname_zone.is_some() {
@@ -2345,13 +2499,17 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
 
     /// The addresses devices have, and with `codes`, those unexpired
     /// enrollment codes fix. A removed device's addresses become free once
-    /// its last certificate expired: nobody accepts them anymore.
+    /// its last certificate expired (for every peer's clock, see
+    /// `EXPIRY_GRACE`): nobody accepts them anymore.
     fn taken(&self, now: u64, codes: bool) -> Result<HashSet<IpAddr>> {
         let mut taken: HashSet<IpAddr> = self
             .tx
             .holders()?
             .into_iter()
-            .filter(|d| !d.removed || d.keys.iter().any(|&(_, until)| until >= now))
+            .filter(|d| {
+                let valid = |&(_, until): &(_, u64)| until.saturating_add(EXPIRY_GRACE) >= now;
+                !d.removed || d.keys.iter().any(valid)
+            })
             .flat_map(|d| d.addresses.into_iter().map(|a| a.addr()))
             .collect();
         if codes {
@@ -2748,7 +2906,7 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
     }
 
     /// The configured entries, and the keys of removed devices whose
-    /// certificates haven't expired yet.
+    /// certificates haven't expired yet (or only just, see `EXPIRY_GRACE`).
     fn blocklist(&self, now: u64) -> Result<Vec<BlockedEntry>> {
         let inputs = self.tx.bundle_inputs(now)?;
         Ok(self.blocklist_for(&inputs, now, None))
@@ -2771,7 +2929,7 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
             }
         }
         for &(fingerprint, not_after) in &inputs.removed {
-            if not_after >= now {
+            if not_after.saturating_add(EXPIRY_GRACE) >= now {
                 entries.push(BlockedEntry {
                     what: Blocked::Key(fingerprint),
                     not_after: Some(not_after),
@@ -2875,8 +3033,52 @@ pub fn renew_after(certificate: &Certificate) -> u64 {
 /// removed), newest first.
 const MAX_KEYS_PER_DEVICE: usize = 4;
 
+/// The groups a device gets, of those it's given: each once, in a fixed
+/// order (so that the same ones in another order are no change), and none
+/// with control characters, which certificates don't take (see
+/// `valid_labels`). Such a group is left out rather than cleaned: what's
+/// left of its name could be another group's.
+fn clean_groups(mut groups: Vec<String>) -> Vec<String> {
+    groups.retain(|group| valid_labels(group, &[]));
+    groups.sort();
+    groups.dedup();
+    groups
+}
+
+/// Whether a device with `groups` has the ones in `new` (from
+/// `clean_groups`): in whatever order it has them (devices from before
+/// they were sorted).
+fn same_groups(groups: &[String], new: &[String]) -> bool {
+    clean_groups(groups.to_vec()) == new
+}
+
+/// When the device may renew as the server asked it to (see
+/// `Device::renew_requested`): `now`, unless all the keys its record
+/// keeps are from the last while. Each such renewal can leave a key on
+/// everyone's blocklist until its certificate expires, so a device whose
+/// groups keep changing gets a few at once, and then one from time to
+/// time. Until then it's cut off once its key is blocked.
+fn requested_renewal_at(device: &Device, settings: &Settings, now: u64) -> u64 {
+    if device.keys.len() < MAX_KEYS_PER_DEVICE {
+        return now;
+    }
+    let window = settings
+        .poll_interval
+        .max(settings.certificate_lifetime / 32);
+    // when the oldest one's certificate was issued, as far as the lifetime
+    // tells (it may have changed since)
+    let oldest = device
+        .keys
+        .iter()
+        .map(|&(_, not_after)| not_after.saturating_sub(settings.certificate_lifetime))
+        .min()
+        .unwrap_or(0);
+    oldest.min(now).saturating_add(window).max(now)
+}
+
 /// A certificate, unless it would be too large (`MAX_CERTIFICATE_LEN`):
-/// with too many groups, say.
+/// with too many groups, say, or its name isn't valid for one. Groups that
+/// aren't valid (in a record from before they were checked) are left out.
 #[allow(clippy::too_many_arguments)]
 fn issue(
     ca: &SigningKey,
@@ -2889,10 +3091,18 @@ fn issue(
     key: &PublicKey,
     now: u64,
 ) -> Option<Certificate> {
+    let groups: Vec<String> = groups
+        .iter()
+        .filter(|group| valid_labels(group, &[]))
+        .cloned()
+        .collect();
+    if !valid_labels(name, &[]) {
+        return None;
+    }
     let tbs = Tbs {
         name: name.to_owned(),
         addresses: addresses.to_vec(),
-        groups: groups.to_vec(),
+        groups,
         segments: segments.to_vec(),
         hostnames: match settings.hostname_zone {
             Some(_) => hostnames.to_vec(),
@@ -2906,6 +3116,12 @@ fn issue(
 }
 
 fn too_large(name: &str) -> String {
+    if !valid_labels(name, &[]) {
+        return format!(
+            "no certificate for {}: control characters in its name",
+            name.escape_default()
+        );
+    }
     format!(
         "no certificate for {name}: it would be larger than {} KiB (too many groups?)",
         MAX_CERTIFICATE_LEN >> 10
@@ -3273,6 +3489,14 @@ mod tests {
         };
         let second = SignedBundle::decode(&bundle).unwrap();
         assert_ne!(address(&second), address(&first));
+        // just expired (at 520): a peer whose clock is behind still takes
+        // the certificate, so nobody else gets the address yet
+        let Answer::Ok { bundle } = enroll_at(&mut server, &SigningKey::generate(), "dave", 600)
+        else {
+            panic!()
+        };
+        let meanwhile = SignedBundle::decode(&bundle).unwrap();
+        assert_ne!(address(&meanwhile), address(&first));
         // expired: the same one
         let Answer::Ok { bundle } = enroll_at(&mut server, &SigningKey::generate(), "carol", 1000)
         else {
@@ -3419,6 +3643,16 @@ mod tests {
         SignedBundle::decode(&bundle).unwrap().bundle().clone()
     }
 
+    /// The answer to a poll at `t` by a device that has its newest bundle
+    /// (it asks for that first, like `current_bundle`).
+    fn poll_with_newest(server: &mut TestServer, key: &SigningKey, t: u64) -> Answer {
+        let serial = match send(server, key, None, Body::Config { serial: 0 }, t) {
+            Answer::Ok { bundle } => SignedBundle::decode(&bundle).unwrap().bundle().serial,
+            answer => return answer,
+        };
+        send(server, key, None, Body::Config { serial }, t)
+    }
+
     fn blocks(bundle: &Bundle, key: &SigningKey) -> bool {
         let fingerprint = key.public_key().fingerprint();
         bundle
@@ -3490,6 +3724,201 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
+    }
+
+    /// The same groups in another order, or listed twice, are no change: a
+    /// provider that lists them differently each time would otherwise have
+    /// every device renew, and its key blocked, at each poll.
+    #[test]
+    fn groups_in_another_order_are_no_change() {
+        let (mut server, _) = server();
+        let key = SigningKey::generate();
+        let phone = enroll_with_code(&mut server, &key, "phone", 100);
+        let id: DeviceId = phone.bundle().device.as_slice().try_into().unwrap();
+        let groups = |names: &[&str]| names.iter().map(|g| g.to_string()).collect::<Vec<_>>();
+        let set = |server: &mut TestServer, names: &[&str], t| {
+            server.set_groups(id, groups(names), "root", t).unwrap()
+        };
+        assert_eq!(set(&mut server, &["staff", "admins"], 200), Ok(()));
+        let changes = |server: &mut TestServer| {
+            let audit = server.audit();
+            audit.iter().filter(|(_, t)| t.contains("groups")).count()
+        };
+        assert_eq!(changes(&mut server), 1);
+        let stored = |server: &mut TestServer| server.with_tx(|tx| tx.device(&id)).unwrap();
+        assert_eq!(stored(&mut server).groups, ["admins", "staff"]);
+        assert_eq!(
+            set(&mut server, &["admins", "staff", "admins"], 210),
+            Ok(())
+        );
+        // also for a device whose record has them in the order they came
+        // (from before they were sorted), and for what a provider says
+        server.with_tx(|tx| {
+            let mut device = tx.device(&id)?.unwrap();
+            device.groups = groups(&["staff", "admins"]);
+            tx.put_device(&id, &device)
+        });
+        assert_eq!(set(&mut server, &["admins", "staff"], 220), Ok(()));
+        let update = |server: &mut TestServer, names: &[&str], t| {
+            server
+                .op(|op| {
+                    let mut device = op.device(&id)?;
+                    op.update_groups(id, &mut device, groups(names), t)
+                })
+                .unwrap()
+        };
+        update(&mut server, &["admins", "staff", "staff"], 230);
+        assert_eq!(changes(&mut server), 1);
+        assert_eq!(stored(&mut server).groups, ["staff", "admins"]);
+        // and others are one
+        update(&mut server, &["staff"], 240);
+        assert_eq!(changes(&mut server), 2);
+        assert_eq!(stored(&mut server).groups, ["staff"]);
+    }
+
+    /// Names and groups end up in certificates, which take no control
+    /// characters (and in the audit log, where a newline would start a line
+    /// of its own): an admin's are refused, a provider's group is left out,
+    /// and a record that has one all the same still renews.
+    #[test]
+    fn no_control_characters_in_names_and_groups() {
+        let (mut server, _) = server();
+        let code = |server: &mut TestServer, name: &str, group: &str| {
+            let grant = Grant {
+                groups: vec![group.into()],
+                ..grant(name)
+            };
+            server.create_code(grant, 100).unwrap()
+        };
+        assert!(code(&mut server, "prin\nter", "staff").is_err());
+        assert!(code(&mut server, "printer", "sta\u{1b}ff").is_err());
+        assert!(code(&mut server, "printer", "staff").is_ok());
+
+        let key = SigningKey::generate();
+        let phone = enroll_with_code(&mut server, &key, "phone", 100);
+        let id: DeviceId = phone.bundle().device.as_slice().try_into().unwrap();
+        let refused = server.set_groups(id, vec!["a\nb".into()], "root", 110);
+        assert!(refused.unwrap().unwrap_err().contains("control characters"));
+
+        // a provider's: not the group, and no other one made of its name
+        let user_key = SigningKey::generate();
+        let laptop = enroll(&mut server, &user_key, "alice");
+        let user_device: DeviceId = laptop.bundle().device.as_slice().try_into().unwrap();
+        server
+            .op(|op| {
+                let mut device = op.device(&user_device)?;
+                let groups = vec!["staff".into(), "ad\nmins".into(), "\0".into()];
+                op.update_groups(user_device, &mut device, groups, 200)
+            })
+            .unwrap();
+        let stored = server.with_tx(|tx| tx.device(&user_device)).unwrap();
+        assert_eq!(stored.groups, ["staff"]);
+        assert!(!stored.renew_requested);
+        let signed_in = User {
+            groups: vec!["staff\r".into(), "ops".into()],
+            ..user("bob")
+        };
+        let bob_key = SigningKey::generate();
+        let Answer::Pending { enrollment, .. } =
+            send(&mut server, &bob_key, None, enroll_body(), 210)
+        else {
+            panic!()
+        };
+        let code = Some(server.signed_in(&enrollment, signed_in, 211).unwrap());
+        let collect = Body::Collect { enrollment, code };
+        let Answer::Ok { bundle } = send(&mut server, &bob_key, None, collect, 212) else {
+            panic!()
+        };
+        let bundle = SignedBundle::decode(&bundle).unwrap();
+        let network = bundle.bundle().network.as_ref().unwrap();
+        assert_eq!(network.certificate.tbs().groups, ["ops"]);
+
+        // a record from before they were checked
+        server.with_tx(|tx| {
+            let mut device = tx.device(&id)?.unwrap();
+            device.groups = vec!["staff".into(), "ad\nmins".into()];
+            tx.put_device(&id, &device)
+        });
+        let new_key = SigningKey::generate();
+        let renew = Body::Renew {
+            new_key: new_key.public_key().clone(),
+        };
+        let Answer::Ok { bundle } = send(&mut server, &key, Some(&new_key), renew, 300) else {
+            panic!()
+        };
+        let bundle = SignedBundle::decode(&bundle).unwrap();
+        let network = bundle.bundle().network.as_ref().unwrap();
+        assert_eq!(network.certificate.tbs().groups, ["staff"]);
+    }
+
+    /// Groups that keep changing don't have a device renew each time
+    /// without end: each renewal can leave a key on everyone's blocklist
+    /// until its certificate expires. A few at once are fine; then the
+    /// device waits (`busy`), and renews once it's time.
+    #[test]
+    fn requested_renewals_are_limited() {
+        let (mut server, _) = server();
+        let lifetime = 32 * 86400;
+        server.settings.certificate_lifetime = lifetime;
+        let window = lifetime / 32;
+        let mut key = SigningKey::generate();
+        let phone = enroll_with_code(&mut server, &key, "phone", 100);
+        let id: DeviceId = phone.bundle().device.as_slice().try_into().unwrap();
+        let change = |server: &mut TestServer, key: &SigningKey, t: u64| {
+            let groups = vec![format!("group-{t}")];
+            assert_eq!(server.set_groups(id, groups, "root", t).unwrap(), Ok(()));
+            let new_key = SigningKey::generate();
+            let renew = Body::Renew {
+                new_key: new_key.public_key().clone(),
+            };
+            (send(server, key, Some(&new_key), renew, t + 10), new_key)
+        };
+        // the record keeps 4 keys: with the one it enrolled with, 3 more
+        for i in 1..MAX_KEYS_PER_DEVICE as u64 {
+            let (answer, new_key) = change(&mut server, &key, 1000 * i);
+            assert!(matches!(answer, Answer::Ok { .. }), "{answer:?}");
+            key = new_key;
+        }
+        let (answer, new_key) = change(&mut server, &key, 5000);
+        let Answer::Error {
+            error: ErrorCode::Busy,
+            retry_after: Some(wait),
+            ..
+        } = answer
+        else {
+            panic!("{answer:?}")
+        };
+        // until the oldest of them (issued at 100) is a while ago
+        assert_eq!(5010 + wait, 100 + window);
+        let renew = Body::Renew {
+            new_key: new_key.public_key().clone(),
+        };
+        let early = send(
+            &mut server,
+            &key,
+            Some(&new_key),
+            renew.clone(),
+            99 + window,
+        );
+        assert!(matches!(early, Answer::Error { .. }), "{early:?}");
+        // then the same request goes through, with the newest groups
+        let answer = send(&mut server, &key, Some(&new_key), renew, 100 + window);
+        let Answer::Ok { bundle } = answer else {
+            panic!("{answer:?}")
+        };
+        let bundle = SignedBundle::decode(&bundle).unwrap();
+        let network = bundle.bundle().network.as_ref().unwrap();
+        assert_eq!(network.certificate.tbs().groups, ["group-5000"]);
+        // and the next one waits for the next key's time (issued at 1010)
+        let (answer, _) = change(&mut server, &new_key, 200 + window);
+        let Answer::Error {
+            retry_after: Some(wait),
+            ..
+        } = answer
+        else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(210 + window + wait, 1010 + window);
     }
 
     /// A device that renewed has two certificates for a while. One that
@@ -4292,7 +4721,7 @@ mod tests {
         // and it renews only while the directory allows alice
         allow(&mut server, false);
         assert!(matches!(
-            send(&mut server, &key, None, Body::Config { serial: 1 }, 160),
+            poll_with_newest(&mut server, &key, 160),
             Answer::Reauth { .. }
         ));
     }
@@ -4610,29 +5039,49 @@ mod tests {
     }
 
     /// Dec 14 review #5: anyone can start enrollments, but not unboundedly
-    /// many from one address, and fresh keys' nonces aren't kept.
+    /// many from one address, and fresh keys' nonces aren't kept. At the
+    /// limit, a client's new one takes the place of its oldest that nobody
+    /// signed in for: others behind the same address still get theirs.
     #[test]
     fn enrollments_and_nonces_are_bounded() {
         let (mut server, _) = server();
-        for _ in 0..MAX_PENDING_PER_IP {
-            assert!(matches!(
-                send(
-                    &mut server,
-                    &SigningKey::generate(),
-                    None,
-                    enroll_body(),
-                    100
-                ),
-                Answer::Pending { .. }
-            ));
+        let start = |server: &mut TestServer, t| {
+            let key = SigningKey::generate();
+            match send(server, &key, None, enroll_body(), t) {
+                Answer::Pending { enrollment, .. } => Ok(enrollment),
+                answer => Err(answer),
+            }
+        };
+        let mut pending = Vec::new();
+        for i in 0..MAX_PENDING_PER_IP {
+            pending.push(start(&mut server, 100 + i as u64).unwrap());
         }
-        let answer = send(
+        let count = |server: &mut TestServer| server.with_tx(|tx| Ok(tx.pending_ids()?.len()));
+        // someone signed in for the oldest: the next one goes instead
+        server.signed_in(&pending[0], user("alice"), 190).unwrap();
+        let newest = start(&mut server, 200).unwrap();
+        assert_eq!(count(&mut server), MAX_PENDING_PER_IP);
+        let there = |server: &mut TestServer, id: &[u8]| server.with_tx(|tx| tx.pending(id));
+        assert!(there(&mut server, &pending[0]).is_some());
+        assert!(there(&mut server, &pending[1]).is_none());
+        assert!(there(&mut server, &pending[2]).is_some());
+        assert!(there(&mut server, &newest).is_some());
+        // only the pending ones' nonces are kept
+        let kept = |server: &mut TestServer| server.with_tx(|tx| tx.count_nonces());
+        assert_eq!(kept(&mut server), MAX_PENDING_PER_IP + 1);
+        send(
             &mut server,
             &SigningKey::generate(),
             None,
-            enroll_body(),
-            100,
+            Body::Config { serial: 1 },
+            200,
         );
+        assert_eq!(kept(&mut server), MAX_PENDING_PER_IP + 1);
+        // those that users signed in for stay: `busy` once it's all of them
+        for id in pending[2..].iter().chain([&newest]) {
+            server.signed_in(id, user("alice"), 210).unwrap();
+        }
+        let answer = start(&mut server, 220).unwrap_err();
         assert!(
             matches!(
                 answer,
@@ -4644,40 +5093,21 @@ mod tests {
             ),
             "{answer:?}"
         );
-        // only the pending ones' nonces are kept
-        let kept = |server: &mut TestServer| server.with_tx(|tx| tx.count_nonces());
-        assert_eq!(kept(&mut server), MAX_PENDING_PER_IP);
-        send(
-            &mut server,
-            &SigningKey::generate(),
-            None,
-            Body::Config { serial: 1 },
-            100,
-        );
-        assert_eq!(kept(&mut server), MAX_PENDING_PER_IP);
+        assert_eq!(count(&mut server), MAX_PENDING_PER_IP);
         // from another address it works, and once they expired, again
         let other = Context {
-            now: 100,
+            now: 220,
             ip: Some("192.0.2.10".parse().unwrap()),
         };
         let key = SigningKey::generate();
-        let request = Request::new(URL, 100, key.public_key(), enroll_body()).sign(&key, None);
+        let request = Request::new(URL, 220, key.public_key(), enroll_body()).sign(&key, None);
         assert!(matches!(
             Answer::decode(&server.handle(&request, &other)).unwrap(),
             Answer::Pending { .. }
         ));
-        let later = 101 + PENDING_LIFETIME;
+        let later = 221 + PENDING_LIFETIME;
         server.maintain(later).unwrap();
-        assert!(matches!(
-            send(
-                &mut server,
-                &SigningKey::generate(),
-                None,
-                enroll_body(),
-                later
-            ),
-            Answer::Pending { .. }
-        ));
+        start(&mut server, later).unwrap();
     }
 
     /// A few clients that fill the table of pending enrollments don't
@@ -4704,16 +5134,16 @@ mod tests {
                 let ip = format!("198.51.100.{}", i / MAX_PENDING_PER_IP);
                 tx.put_pending(
                     format!("their {i}").as_bytes(),
-                    &pending(&ip, 100 + i as u64),
+                    &pending(&ip, 4000 + i as u64 / 4),
                 )?;
             }
             // older than all of theirs
-            tx.put_pending(b"someone's", &pending("203.0.113.1", 50))?;
-            let mut signed_in = pending("198.51.100.0", 10);
+            tx.put_pending(b"someone's", &pending("203.0.113.1", 3900))?;
+            let mut signed_in = pending("198.51.100.0", 3800);
             signed_in.sign_in = Some(SignIn {
                 user: user("alice"),
                 code: "ABCDEF".into(),
-                expires: 1000,
+                expires: 6000,
             });
             tx.put_pending(b"signed in", &signed_in)
         });
@@ -4728,18 +5158,6 @@ mod tests {
         };
         let answer = from(&mut server, "203.0.113.2");
         assert!(matches!(answer, Answer::Pending { .. }), "{answer:?}");
-        // whoever has as many as one client may gets nothing more
-        let answer = from(&mut server, "198.51.100.1");
-        assert!(
-            matches!(
-                answer,
-                Answer::Error {
-                    error: ErrorCode::Busy,
-                    ..
-                }
-            ),
-            "{answer:?}"
-        );
         server.with_tx(|tx| {
             assert_eq!(tx.pending_ids()?.len(), MAX_PENDING);
             assert!(tx.pending(b"someone's")?.is_some());
@@ -4747,6 +5165,31 @@ mod tests {
             // the oldest of the first with the most
             assert!(tx.pending(b"their 0")?.is_none());
             assert!(tx.pending(b"their 1")?.is_some());
+            Ok(())
+        });
+        // whoever has as many as one client may loses its own oldest
+        let oldest = format!("their {MAX_PENDING_PER_IP}");
+        let answer = from(&mut server, "198.51.100.1");
+        assert!(matches!(answer, Answer::Pending { .. }), "{answer:?}");
+        server.with_tx(|tx| {
+            assert_eq!(tx.pending_ids()?.len(), MAX_PENDING);
+            assert!(tx.pending(oldest.as_bytes())?.is_none());
+            assert!(tx.pending(b"their 1")?.is_some());
+            // one that expired, and `maintain` hasn't dropped yet
+            tx.delete_pending(b"their 1")?;
+            tx.put_pending(
+                b"expired",
+                &pending("203.0.113.9", 5000 - PENDING_LIFETIME - 1),
+            )
+        });
+        // goes before anyone's that could still be used
+        let answer = from(&mut server, "203.0.113.3");
+        assert!(matches!(answer, Answer::Pending { .. }), "{answer:?}");
+        server.with_tx(|tx| {
+            assert_eq!(tx.pending_ids()?.len(), MAX_PENDING);
+            assert!(tx.pending(b"expired")?.is_none());
+            assert!(tx.pending(b"their 2")?.is_some());
+            assert!(tx.pending(b"someone's")?.is_some());
             Ok(())
         });
     }
@@ -4790,8 +5233,11 @@ mod tests {
         // the device isn't affected
         let answer = send(&mut server, &device, None, config.clone(), 130);
         assert!(!busy(&answer), "{answer:?}");
-        // and the attacker's own limit ends with its nonces' lifetime
+        // and the attacker's own limit ends with its nonces' lifetime,
+        // whether `maintain` dropped them by then or not
         let later = 131 + NONCE_LIFETIME;
+        let answer = send(&mut server, &attacker, None, config.clone(), later);
+        assert!(!busy(&answer), "{answer:?}");
         server.maintain(later).unwrap();
         let answer = send(&mut server, &attacker, None, config, later);
         assert!(!busy(&answer), "{answer:?}");
@@ -4918,8 +5364,12 @@ mod tests {
         let list = blocked(&mut server, 210);
         assert_eq!(list.len(), keys.len());
         assert!(keys.iter().all(|k| list.contains(&fingerprint(k))));
-        // until their certificates expire (they live 400 s here)
-        assert!(blocked(&mut server, 2000).is_empty());
+        // until their certificates expire (they live 400 s here, the last
+        // one's until 605), and a while longer, for peers whose clocks are
+        // behind
+        let list = blocked(&mut server, 605 + EXPIRY_GRACE);
+        assert_eq!(list, [fingerprint(keys.last().unwrap())]);
+        assert!(blocked(&mut server, 606 + EXPIRY_GRACE).is_empty());
     }
 
     #[test]
@@ -5255,13 +5705,19 @@ mod tests {
         enroll(&mut server, &phone, "alice");
         let config = || Body::Config { serial: 1 };
         let reauth = Answer::Reauth { url: URL.into() };
+        // (the laptop has the bundle with the notice of the phone)
+        assert!(matches!(
+            send(&mut server, &laptop, None, config(), 190),
+            Answer::Ok { .. }
+        ));
+        let config = |serial| Body::Config { serial };
         server.directory.0 = false;
-        assert_eq!(send(&mut server, &laptop, None, config(), 200), reauth);
+        assert_eq!(send(&mut server, &laptop, None, config(2), 200), reauth);
         // alice signs in for something else: the directory admits her
         server.directory.0 = true;
-        assert_eq!(send(&mut server, &laptop, None, config(), 210), reauth);
+        assert_eq!(send(&mut server, &laptop, None, config(2), 210), reauth);
         // the phone didn't ask while she had to, and has to all the same
-        assert_eq!(send(&mut server, &phone, None, config(), 210), reauth);
+        assert_eq!(send(&mut server, &phone, None, config(1), 210), reauth);
         // the laptop signs in again: only the laptop is back
         let Answer::Pending { enrollment, .. } =
             send(&mut server, &laptop, None, Body::Reauth, 220)
@@ -5277,11 +5733,59 @@ mod tests {
             send(&mut server, &laptop, None, collect, 222),
             Answer::Ok { .. }
         ));
-        assert!(!matches!(
-            send(&mut server, &laptop, None, config(), 230),
-            Answer::Reauth { .. }
+        assert_eq!(
+            poll_with_newest(&mut server, &laptop, 230),
+            Answer::Unchanged
+        );
+        assert_eq!(send(&mut server, &phone, None, config(1), 230), reauth);
+    }
+
+    /// A device whose user has to sign in again still gets new bundles,
+    /// with whoever was removed meanwhile on the blocklist: its certificate
+    /// is valid for a while yet. It's told to sign in once it has the
+    /// newest, at every poll, and whenever it tries to renew.
+    #[test]
+    fn devices_that_have_to_sign_in_again_get_bundles() {
+        let (mut server, _) = server();
+        server.settings.certificate_lifetime = 30 * 86400;
+        let (key, other) = (SigningKey::generate(), SigningKey::generate());
+        enroll(&mut server, &key, "alice");
+        let gone = enroll(&mut server, &other, "bob");
+        let reauth = Answer::Reauth { url: URL.into() };
+        let config = |serial| Body::Config { serial };
+        server.directory.0 = false;
+        assert_eq!(send(&mut server, &key, None, config(1), 200), reauth);
+
+        let id = gone.bundle().device.as_slice().try_into().unwrap();
+        server.remove(id, 210).unwrap();
+        let Answer::Ok { bundle } = send(&mut server, &key, None, config(1), 220) else {
+            panic!()
+        };
+        let bundle = SignedBundle::decode(&bundle).unwrap();
+        assert_eq!(bundle.bundle().serial, 2);
+        assert!(blocks(bundle.bundle(), &other));
+        // it still has to sign in, also if the directory admits alice again
+        // (see `reauth_is_per_device`): the bundle didn't change that
+        let (_, device) = server.with_tx(|tx| Ok(tx.user_devices("alice")?.remove(0)));
+        assert!(device.reauth);
+        assert_eq!(send(&mut server, &key, None, config(2), 230), reauth);
+        server.directory.0 = true;
+        assert_eq!(send(&mut server, &key, None, config(2), 240), reauth);
+        // and gets no certificate
+        let new_key = SigningKey::generate();
+        let renew = Body::Renew {
+            new_key: new_key.public_key().clone(),
+        };
+        let later = 20 * 86400;
+        assert_eq!(
+            send(&mut server, &key, Some(&new_key), renew, later),
+            reauth
+        );
+        // an old bundle's serial gets the newest one, not `reauth` forever
+        assert!(matches!(
+            send(&mut server, &key, None, config(1), later + 60),
+            Answer::Ok { .. }
         ));
-        assert_eq!(send(&mut server, &phone, None, config(), 230), reauth);
     }
 
     #[test]
@@ -5492,13 +5996,131 @@ mod tests {
             };
             (bundle, knows)
         };
-        assert_eq!(poll(2, 1, 110), (None, true));
+        assert_eq!(poll(2, 1, 130), (None, true));
         // back to an older version: it gets the CA without, once
-        assert_eq!(poll(1, 1, 120), (Some((2, None)), false));
-        assert_eq!(poll(1, 2, 130), (None, false));
+        assert_eq!(poll(1, 1, 200), (Some((2, None)), false));
+        assert_eq!(poll(1, 2, 210), (None, false));
+        // one that says something else each time doesn't get a bundle
+        // signed each time: only a while after the last one
+        assert_eq!(poll(2, 2, 220), (None, false));
+        assert_eq!(poll(1, 2, 230), (None, false));
+        assert_eq!(poll(2, 2, 199 + CA_VERSION_INTERVAL), (None, false));
         // updated again; one that knows even more gets the newest there is
-        assert_eq!(poll(2, 2, 140), (Some((3, Some(networks))), true));
-        assert_eq!(poll(3, 3, 150), (None, true));
+        assert_eq!(
+            poll(2, 2, 200 + CA_VERSION_INTERVAL),
+            (Some((3, Some(networks))), true)
+        );
+        assert_eq!(poll(3, 3, 400), (None, true));
+    }
+
+    /// An invite names the CA that signs, whichever the settings list
+    /// first: a device takes its first bundle only from that one.
+    #[test]
+    fn invites_name_the_signing_ca() {
+        let (mut server, anchor) = server();
+        let mut settings = server.settings().clone();
+        let other = SigningKey::generate();
+        settings.cas.insert(
+            0,
+            TrustAnchor {
+                public_key: other.public_key().clone(),
+                ..anchor.clone()
+            },
+        );
+        server.set_settings(settings).unwrap().unwrap();
+        let invite = server.invite(None);
+        assert_eq!(invite.ca, Some(anchor.public_key.fingerprint()));
+    }
+
+    /// Whoever has an old key of a device can ask with it as often as they
+    /// like (without a fresh challenge, nothing happens): the audit log
+    /// says so once in a while, not each time.
+    #[test]
+    fn old_keys_dont_fill_the_audit_log() {
+        let (mut server, _) = server();
+        server.settings.certificate_lifetime = 30 * 86400;
+        let key = SigningKey::generate();
+        enroll(&mut server, &key, "alice");
+        let new_key = SigningKey::generate();
+        let renew = Body::Renew {
+            new_key: new_key.public_key().clone(),
+        };
+        let renewed = 16 * 86400;
+        let answer = send(&mut server, &key, Some(&new_key), renew, renewed);
+        assert!(matches!(answer, Answer::Ok { .. }), "{answer:?}");
+        let ask = |server: &mut TestServer, t: u64| {
+            let request = Request::new(URL, t, key.public_key(), Body::Config { serial: 1 });
+            let answer = server.handle(&request.sign(&key, None), &ctx(t));
+            assert_eq!(
+                Answer::decode(&answer).unwrap(),
+                Answer::error(ErrorCode::Challenge)
+            );
+            let audit = server.audit();
+            let noted = audit.iter().filter(|(_, t)| t.contains("an old key"));
+            noted.count()
+        };
+        for i in 0..10 {
+            assert_eq!(ask(&mut server, renewed + 10 + i), 1);
+        }
+        assert_eq!(ask(&mut server, renewed + 9 + OLD_KEY_NOTE_INTERVAL), 1);
+        assert_eq!(ask(&mut server, renewed + 10 + OLD_KEY_NOTE_INTERVAL), 2);
+        assert_eq!(ask(&mut server, renewed + 20 + OLD_KEY_NOTE_INTERVAL), 2);
+        assert!(!server.devices().unwrap()[0].removed);
+    }
+
+    /// A storage whose transactions can be made to fail.
+    struct Failing {
+        storage: MemoryStorage,
+        down: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+
+    impl Storage for Failing {
+        type Tx<'a> = crate::storage::MemoryTx<'a>;
+
+        fn begin(&mut self) -> Result<Self::Tx<'_>> {
+            match self.down.get() {
+                true => Err(StoreError::new("down")),
+                false => self.storage.begin(),
+            }
+        }
+    }
+
+    /// Bytes that are no request of this server's (anyone can send some)
+    /// are answered without the database: no transaction waits for their
+    /// signatures to be checked.
+    #[test]
+    fn requests_are_checked_before_the_database() {
+        let down = std::rc::Rc::new(std::cell::Cell::new(false));
+        let storage = Failing {
+            storage: MemoryStorage::new(),
+            down: down.clone(),
+        };
+        let (mut server, _) = server_on(SigningKey::generate(), storage);
+        down.set(true);
+        let key = SigningKey::generate();
+        let request = |server: &str, t| Request::new(server, t, key.public_key(), enroll_body());
+        let mut answer = |bytes: &[u8]| Answer::decode(&server.handle(bytes, &ctx(100))).unwrap();
+        assert_eq!(answer(b"nothing"), Answer::error(ErrorCode::Malformed));
+        let mut forged = request(URL, 100).sign(&key, None);
+        let last = forged.len() - 1;
+        forged[last] ^= 1;
+        assert_eq!(answer(&forged), Answer::error(ErrorCode::Malformed));
+        let elsewhere = request("https://other.example", 100).sign(&key, None);
+        assert_eq!(answer(&elsewhere), Answer::error(ErrorCode::Malformed));
+        let late = request(URL, 100 + MAX_CLOCK_SKEW + 1).sign(&key, None);
+        assert!(matches!(
+            answer(&late),
+            Answer::Error {
+                error: ErrorCode::Time,
+                time: Some(100),
+                ..
+            }
+        ));
+        // a request of ours gets there
+        let signed = request(URL, 100).sign(&key, None);
+        assert_eq!(answer(&signed), Answer::error(ErrorCode::Internal));
+        down.set(false);
+        assert!(matches!(answer(&signed), Answer::Pending { .. }));
     }
 
     #[test]

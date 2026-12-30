@@ -241,6 +241,16 @@ impl Decisions {
     }
 
     /// Accept (or reject) the route to `prefix` from now on.
+    /// How many decisions there are, of all kinds.
+    pub fn count(&self) -> usize {
+        self.accepted_routes.len()
+            + self.rejected_routes.len()
+            + self.accepted_segments.len()
+            + self.rejected_segments.len()
+            + self.accepted_zones.len()
+            + self.rejected_zones.len()
+    }
+
     pub fn decide_route(&mut self, prefix: Prefix, accept: bool) {
         self.accepted_routes.retain(|p| *p != prefix);
         self.rejected_routes.retain(|p| *p != prefix);

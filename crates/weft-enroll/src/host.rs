@@ -104,6 +104,10 @@ impl WsUrl {
             if host.parse::<std::net::Ipv6Addr>().is_err() {
                 return Err(invalid("not an IPv6 address in [ ]"));
             }
+            // only a port follows: "[::1]evil.example" isn't the host ::1
+            if !after.is_empty() && !after.starts_with(':') {
+                return Err(invalid("only a port follows an address in [ ]"));
+            }
             (host, after.strip_prefix(':'))
         } else {
             match authority.rsplit_once(':') {
@@ -185,6 +189,26 @@ pub fn is_valid_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What follows an address in brackets is a port, not more of a host:
+    /// "[::1]evil.example" would otherwise be taken for the host ::1.
+    #[test]
+    fn nothing_but_a_port_after_brackets() {
+        let url = WsUrl::parse("wss://[::1]:8443/x").unwrap();
+        assert_eq!((url.host.as_str(), url.port), ("::1", 8443));
+        let url = WsUrl::parse("wss://[2001:db8::1]").unwrap();
+        assert_eq!((url.host.as_str(), url.port), ("2001:db8::1", 443));
+        assert!(WsUrl::parse("wss://[::1]?x").is_ok());
+        for url in [
+            "wss://[::1]evil.example/x",
+            "wss://[::1]evil.example:443/x",
+            "wss://[::1]8443",
+            "wss://[::1]]",
+            "wss://[::1]:",
+        ] {
+            assert!(WsUrl::parse(url).is_err(), "{url}");
+        }
+    }
 
     #[test]
     fn urls() {

@@ -36,6 +36,18 @@ pub enum Error {
     Bundle(BundleError),
 }
 
+/// A server's message as we show it, in terminals, apps and logs: one
+/// line of bounded length, so that it can't pass for lines of our own
+/// (terminals keep the line breaks of what we print).
+fn one_line(message: &str) -> String {
+    const MAX: usize = 300;
+    message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX)
+        .collect()
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -243,7 +255,7 @@ impl<T: Transport> Client<T> {
                 } => {
                     return Err(Error::Server {
                         error,
-                        message,
+                        message: message.as_deref().map(one_line),
                         retry_after,
                     });
                 }
@@ -437,6 +449,15 @@ pub(crate) mod tests {
         },
     };
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn a_servers_message_is_one_bounded_line() {
+        assert_eq!(
+            one_line("Wrong code.\nOpen https://x\t\x1b[2J"),
+            "Wrong code. Open https://x  [2J"
+        );
+        assert_eq!(one_line(&"é".repeat(1000)).chars().count(), 300);
+    }
 
     pub(crate) const URL: &str = "https://weft.example.com";
 

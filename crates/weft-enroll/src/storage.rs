@@ -302,9 +302,9 @@ pub trait Transaction {
 
     // revoked keys, by fingerprint
 
-    /// Block `fingerprint` (a key of `device`, whose certificate is valid
-    /// until `not_after`) from `effective` on. If it's revoked already,
-    /// nothing changes.
+    /// Block `fingerprint` (a key of `device`) from `effective` on, until
+    /// `not_after`: a while after its certificate's (see the server's
+    /// `EXPIRY_GRACE`). If it's revoked already, nothing changes.
     fn revoke_key(
         &self,
         fingerprint: &Fingerprint,
@@ -361,6 +361,13 @@ pub trait Transaction {
 
     /// The nonces seen with `fingerprint`'s key.
     fn nonces(&self, fingerprint: &Fingerprint) -> Result<Vec<Vec<u8>>>;
+    /// Those of them seen at `seen` or later: what counts towards the
+    /// server's limit per key. With the default, all of them: then nonces
+    /// that `clean` hasn't dropped yet count too.
+    fn nonces_since(&self, fingerprint: &Fingerprint, seen: u64) -> Result<Vec<Vec<u8>>> {
+        let _ = seen;
+        self.nonces(fingerprint)
+    }
     /// Remember `nonce` with `fingerprint`'s key, seen at `now`; if it's
     /// there already, it keeps its time.
     fn add_nonce(&self, fingerprint: &Fingerprint, nonce: &[u8], now: u64) -> Result<()>;
@@ -707,6 +714,16 @@ impl Transaction for MemoryTx<'_> {
                 .keys()
                 .filter(|(key, _)| key == fingerprint)
                 .map(|(_, nonce)| nonce.clone())
+                .collect()
+        })
+    }
+
+    fn nonces_since(&self, fingerprint: &Fingerprint, seen: u64) -> Result<Vec<Vec<u8>>> {
+        self.with(|c| {
+            c.nonces
+                .iter()
+                .filter(|((key, _), at)| key == fingerprint && **at >= seen)
+                .map(|((_, nonce), _)| nonce.clone())
                 .collect()
         })
     }

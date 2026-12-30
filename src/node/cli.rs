@@ -18,7 +18,7 @@ use crate::{
         cert::{
             Certificate, MAX_ADDRESSES, MAX_CA_NETWORKS, MAX_CERTIFICATE_LEN, MAX_HOSTNAME,
             MAX_HOSTNAMES, MAX_SEGMENT_NAME, MAX_SEGMENTS, NEVER, Tbs, TrustAnchor,
-            valid_addresses, valid_ca_networks, valid_hostnames, valid_segments,
+            valid_addresses, valid_ca_networks, valid_hostnames, valid_labels, valid_segments,
         },
         psk::Psk,
         sign::{self, PublicKey, SigningKey},
@@ -517,6 +517,12 @@ impl CertificateArgs {
                      of at most {MAX_HOSTNAME} lowercase letters, digits and hyphens (not at \
                      the start or end), without dots"
                 ),
+            ));
+        }
+        if !valid_labels(&self.name, &self.groups) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a certificate's name and groups have no control characters (such as newlines)",
             ));
         }
         let public_key = files::decode_public_key(&files::read(&self.public_key)?)?;

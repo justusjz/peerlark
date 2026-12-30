@@ -1606,6 +1606,14 @@ impl Invite {
                 invite.server
             ));
         }
+        // without TLS, nothing but the CA tells the server from whatever
+        // else listens on that port of this device
+        if invite.ca.is_none() && parse_url(&invite.server).is_some_and(|url| !url.https) {
+            return Err(format!(
+                "an invite to an http server ({}) needs the CA's fingerprint (ca)",
+                invite.server
+            ));
+        }
         if let Some(page) = page
             && !origin(page).eq_ignore_ascii_case(origin(&invite.server))
         {
@@ -2652,7 +2660,14 @@ mod tests {
         assert!(text.starts_with("weft://enroll?server=https%3A%2F%2Fweft.example.com%2Fnet"));
         assert_eq!(Invite::parse(&text), Ok(invite));
         assert!(Invite::parse("weft://enroll?server=http%3A%2F%2Fweft.example.com").is_err());
-        assert!(Invite::parse("weft://enroll?server=http%3A%2F%2F127.0.0.1%3A8080").is_ok());
+        // without TLS (a loopback address, for tests) only with the CA:
+        // nothing else tells the server from another local process
+        let local = "weft://enroll?server=http%3A%2F%2F127.0.0.1%3A8080";
+        assert!(Invite::parse(local).unwrap_err().contains("fingerprint"));
+        let pinned = format!("{local}&ca=sha256:{}", "ab".repeat(32));
+        assert_eq!(Invite::parse(&pinned).unwrap().ca, Some([0xab; 32]));
+        let join = "http://127.0.0.1:8080/join#server=http%3A%2F%2F127.0.0.1%3A8080";
+        assert!(Invite::parse(join).is_err());
         assert!(Invite::parse("weft://enroll?ca=sha256:00").is_err());
         // the new name
         let new = text.replace("weft://enroll?", "peerlark://enroll?");

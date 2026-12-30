@@ -813,7 +813,8 @@ impl Agent {
                     self.failed(&Error::Transport(e.to_string()), now);
                     return Ok(true);
                 }
-                self.set_reauth(false);
+                // a server that wants the user to sign in again still
+                // sends bundles: whether it does shows at the next poll
                 self.adopt(bundle, store, now);
             }
             Ok(Update::Reauth) => {

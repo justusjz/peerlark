@@ -77,7 +77,7 @@ weft://enroll?server=https%3A%2F%2Fweft.example.com&ca=sha256:4f0c…e1&code=…
 
 | Parameter | Meaning |
 |-----------|---------|
-| `server`  | Required: the server's URL, percent-encoded. It must be `https`; clients may accept `http` for loopback addresses, for testing. It may contain a path; requests go below it (see Transport) |
+| `server`  | Required: the server's URL, percent-encoded. It must be `https`; clients may accept `http` for loopback addresses, for testing, but only with `ca`: without TLS, nothing else tells the server from another program on the device. It may contain a path; requests go below it (see Transport) |
 | `ca`      | Recommended: `sha256:` and the CA's fingerprint (64 hexadecimal digits, as `peerlark print` shows it), see Algorithms in wire-format.md |
 | `code`    | Optional: a one-time enrollment code, made by an admin or by tooling, which the server already tied to a name, groups and possibly addresses. Without it, the user signs in |
 | `machine` | Optional, only `1`: the device enrolls as a machine, which the server manages (see Machines). Only with a `code` |
@@ -357,7 +357,10 @@ the field ignores it, and would take the CA for one that isn't restricted. So de
 request which form of CAs they know: `ca_version` 2 has `networks`, and without it, or with 1, the
 server leaves them out. It keeps each device's version, so that it can show which devices don't
 hold the CAs to their networks yet, and issues a new bundle when it changes, e.g. with the first
-request after an update. Servers from before `ca_version` ignore it.
+request after an update. It may wait with that for a while after the device's last bundle (the
+reference server: a minute), so that a device can't have it sign a bundle for every request by
+naming another version each time; a later request then says so again. Servers from before
+`ca_version` ignore it.
 
 The device stores the bundle exactly as it received it, so it can check the signature again
 whenever it loads it.
@@ -574,7 +577,9 @@ also uses locally, e.g. its LAN's.
 2. It sends Enroll, signed with the new key.
 3. **With an enrollment code,** the server checks the code (known, unused, not expired) and
    answers `ok` with the first bundle, or `pending` without a URL if the network requires
-   approval. The code is used up either way.
+   approval. The code is used up either way, but not by an Enroll that fails: one answered
+   with an error (`denied`, say, for a device that didn't agree to be a machine, or `internal`)
+   leaves it valid.
 4. **Without a code,** the server answers `pending`, with an enrollment ID and a URL that
    contains no secret. The user signs in (see Signing In); then the device sends Collect with the
    ID and the hand-back code, signed with the same key, and the server answers `ok` with the
@@ -587,10 +592,12 @@ also uses locally, e.g. its LAN's.
 
 A pending enrollment expires after 30 minutes (error `expired` after that). Anyone can start
 one, so a server limits how many it keeps: the reference server keeps 64 per client (an IPv4
-address, or an IPv6 /64) and answers `busy` beyond, and 4096 in all. When those are reached, a new
-one takes the place of one nobody signed in for yet, the oldest of whoever has the most (per IPv4
-address or IPv6 /48): a few clients that fill the table lose their own enrollments, and don't
-keep others from enrolling. From enough addresses, someone still can.
+address, or an IPv6 /64), and 4096 in all. Beyond either, a new one takes the place of one nobody
+signed in for yet: for a client's 65th, that client's oldest (others may share its address, and
+aren't kept out by whoever fills its share); when all 4096 are reached, an expired one, or else
+the oldest of whoever has the most (per IPv4 address or IPv6 /48): a few clients that fill the
+table lose their own enrollments, and don't keep others from enrolling. From enough addresses,
+someone still can. The answer is `busy` only when users signed in for all that could make room.
 
 The key that started an enrollment is the only one that can complete it: a hand-back code is
 worthless without it.
@@ -657,9 +664,9 @@ in wire-format.md).
    in that time.
 2. The server checks that the device isn't removed, that `key` is its current key, that it's
    time (`renew_after` of the current certificate, less the 5 minutes of clock difference
-   allowed; otherwise the answer is `busy`, with `retry_after` until then), and, for devices
-   whose user signed in, that the identity provider still accepts the user (see Users). If it
-   doesn't, the answer is `reauth`.
+   allowed; otherwise the answer is `busy`, with `retry_after` until then; for a renewal the
+   server asked for, see "Changing Groups"), and, for devices whose user signed in, that the
+   identity provider still accepts the user (see Users). If it doesn't, the answer is `reauth`.
 3. The server issues a certificate for the new key (same name and addresses; groups may change,
    e.g. following the identity provider), and answers `ok` with a bundle that contains it. From
    now on, the new key is the device's current key.
@@ -698,7 +705,17 @@ from before the change goes on everyone else's blocklist one `poll_interval` aft
 still has the old groups. So do the device's earlier keys whose certificates haven't expired: a
 certificate is renewed halfway through its lifetime, so the one before it is still valid, and has
 the old groups too. A device that couldn't renew by then can't reach its peers until it
-does. Such keys stay on the blocklist until their certificates expire.
+does. Such keys stay on the blocklist until their certificates expire, and a few minutes longer
+(the reference server: the 5 minutes of clock difference it allows): a peer whose clock is behind
+still accepts the certificate then. A removed device's keys, and its addresses, are kept as long.
+
+Groups are a set: the same ones in another order (an identity provider may list them differently
+each time) are no change. And since every change can leave a key on everyone's blocklist for a
+certificate's lifetime, a server limits how often it lets a device renew for one: the reference
+server accepts such a Renew at once unless the device's 4 newest keys are all from the last 1/32
+of the certificate lifetime (or the last `poll_interval`, if that's longer), and otherwise
+answers `busy`, with `retry_after` until the oldest of them is that old. Until then the device
+keeps its certificate, and is cut off once its key is blocked.
 
 The same goes for a device's hostnames, except that the old key is only blocked if the device
 lost one: a certificate that merely lacks a new name does no harm.
@@ -756,7 +773,9 @@ renew.
 
 ## Signing In Again
 
-1. Renew or Config is answered with `reauth`.
+1. Renew or Config is answered with `reauth`. A Config still gets a new bundle when there is one
+   (see Bundles: the device should learn who was removed while its certificate runs out), and
+   `reauth` when the device has the newest; a Renew gets `reauth` every time.
 2. The device keeps working with its current certificate, and tells the user: a notification in
    the apps, the log elsewhere.
 3. When the user wants to, the device sends Reauth; the answer is `pending`, and the user signs
@@ -766,7 +785,9 @@ renew.
    was signed out.
 
 `reauth` isn't signed, so an interceptor can make one up. A device that got one doesn't renew
-before the server's answers say otherwise: a bundle, or `unchanged` to a Config.
+before the server's answers say otherwise: a bundle, or `unchanged` to a Config. A bundle that
+came while the user still has to sign in doesn't change that for long: the device's next request
+is answered with `reauth` again.
 
 Signing in again is tied to the device's key: only the device itself can do it. The server
 should check that the same user signed in as before.

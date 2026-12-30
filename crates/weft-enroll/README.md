@@ -119,6 +119,11 @@ with a new bundle, plus `begin` and `commit`, and whatever the
 `bundle_inputs` itself, in one query each; their defaults call the finer methods (four and three
 calls).
 
+`nonces_since` has a default too, which returns all of a key's nonces: implement it (the nonces
+seen since a time), or a key at its limit of 64 stays there until `maintain` next drops the
+expired ones, not just until they expire. `unsigned_pending` likewise: with its default (none),
+new enrollments get `busy` at the limits instead of taking the place of old ones.
+
 `storage::MemoryStorage` keeps everything in memory (for tests, and as an example); Weft keeps
 it in SQLite (`src/enroll/store.rs` in the Weft repository, with the feature `rusqlite` for its
 errors). With the feature `testing`, `storage::conformance` checks a storage against the traits'
