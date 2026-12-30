@@ -10,9 +10,13 @@
 
 (* ------------------------------------------------------------- Literals *)
 
-const nat_27, nat_32, nat_49, nat_51, nat_60, nat_97, nat_100, nat_101, nat_102,
-  nat_104, nat_105, nat_107, nat_110, nat_111, nat_112, nat_114, nat_115,
+const nat_27, nat_28, nat_31, nat_32, nat_49, nat_50, nat_51, nat_52, nat_60,
+  nat_64, nat_97, nat_100, nat_101, nat_102, nat_103, nat_104, nat_105,
+  nat_107, nat_108, nat_109, nat_110, nat_111, nat_112, nat_114, nat_115,
   nat_116, nat_118, nat_119: bitstring.
+(* the messages of `expect` and `assert!` *)
+const string_lit__a_x20plain_x20handshake_x27s_x20peer_x20is_x20known,
+  string_lit__hidden_x20handshakes_x20use_x20the_x20v3_x20suites: bitstring.
 
 (* the clock checks are left open: comparisons with `now` aren't decided *)
 fun core__num__Impl_9__saturating_add(bitstring, bitstring): bitstring.
@@ -29,6 +33,24 @@ letfun weft__controlplane__handshake__address(bytes: bitstring) = Some(bytes).
 letfun weft__controlplane__handshake__wire__encode(m: bitstring) = m.
 letfun weft__controlplane__handshake__wire__decode_deterministic(b: bitstring) = b.
 letfun weft__controlplane__handshake__message_version(m: bitstring) = nat_1.
+(* what hidden handshakes sign: the list of the parts, injective too *)
+letfun weft__controlplane__handshake__wire__concat(parts: bitstring) = parts.
+
+(* ---------------------------------------- Encryption of hidden messages *)
+
+(* An AEAD with a fresh nonce, over the key, the associated data and the
+   message: opening with another key or other associated data fails. The
+   padding isn't modelled (lengths aren't, symbolically). *)
+fun aead(bitstring, bitstring, bitstring, bitstring): bitstring.  (* key, ad, nonce, message *)
+reduc forall k: bitstring, ad: bitstring, n: bitstring, m: bitstring;
+  aead_open(k, ad, aead(k, ad, n, m)) = m.
+letfun weft__controlplane__handshake__wire__seal(k: bitstring, ad: bitstring, m: bitstring) =
+  new n: bitstring;
+  aead(k, ad, n, m).
+letfun weft__controlplane__handshake__wire__open(k: bitstring, ad: bitstring, c: bitstring) =
+  let m = aead_open(k, ad, c) in Some(m) else None().
+(* keys that are wiped when dropped are the keys *)
+letfun zeroize__Impl_22__new_kw(x: bitstring) = x.
 
 (* ----------------------------------------------------------- Signatures *)
 
@@ -105,6 +127,15 @@ fun kdf(bitstring, bitstring, bitstring, bitstring): bitstring.
 letfun weft__controlplane__kem__Impl_4__derive(ss: bitstring, psk: bitstring, t: bitstring) =
   weft__controlplane__kem__DataKeys__DataKeys(
     kdf(ss, psk, t, label_i_to_r), kdf(ss, psk, t, label_r_to_i)).
+
+(* a hidden handshake's keys: k3 for message 3 and the data keys, under
+   labels of their own *)
+const label_k3, label_hidden_i_to_r, label_hidden_r_to_i: bitstring.
+letfun weft__controlplane__kem__Impl_5__derive_hidden(ss: bitstring, psk: bitstring, t: bitstring) =
+  weft__controlplane__kem__HiddenKeys__HiddenKeys(
+    kdf(ss, psk, t, label_k3),
+    weft__controlplane__kem__DataKeys__DataKeys(
+      kdf(ss, psk, t, label_hidden_i_to_r), kdf(ss, psk, t, label_hidden_r_to_i))).
 
 letfun weft__controlplane__kem__Impl__id(s: bitstring) = s.
 letfun weft__controlplane__kem__Impl__from_id(s: bitstring) = Some(s).

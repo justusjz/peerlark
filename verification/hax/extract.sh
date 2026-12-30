@@ -8,12 +8,12 @@ cd "$(dirname "$0")/../.."
 out=${1:-$PWD/target/hax/proverif}
 H=weft::controlplane::handshake
 I="-** +!$H::**"
-for item in 'wire::**' 'callbacks::**' respond aead_ids choose_aead address \
+for item in 'wire::**' 'callbacks::**' respond respond_hidden aead_ids choose_aead address \
     message_version reject_reason_text 'tests::**'; do
   I="$I -$H::$item"
 done
 # types of other modules whose fields the core reads
 I="$I +:weft::controlplane::psk::PskConfig +:weft::weft_enroll::cert::Tbs"
-I="$I +:weft::controlplane::kem::DataKeys"
+I="$I +:weft::controlplane::kem::DataKeys +:weft::controlplane::kem::HiddenKeys"
 cargo hax -C --lib \; into -i "$I" --output-dir "$out" proverif \
   --keep-trait-calls "$H::ResponderPolicy::**"

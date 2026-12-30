@@ -337,24 +337,24 @@ mod wire {
     /// message 2 and for message 3, so that they can't be re-encoded on the way;
     /// for message 1 and the body of message 2, so that there's only one
     /// encoding of each.
+    /// `len(a) || a || len(b) || b || ...`, with lengths as 8 bytes little
+    /// endian: what hidden handshakes sign.
+    pub(super) fn concat(parts: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(parts.iter().map(|p| 8 + p.len()).sum());
+        for part in parts {
+            out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+            out.extend_from_slice(part);
+        }
+        out
+    }
+
     pub(super) fn decode_deterministic<T: Wire>(bytes: &[u8]) -> Result<T, HandshakeError> {
         let value = Value::decode_deterministic(bytes).ok_or(HandshakeError::Malformed)?;
         T::from_value(&value).ok_or(HandshakeError::Malformed)
     }
 }
 
-use wire::{decode_deterministic, encode};
-
-/// `len(a) || a || len(b) || b || ...`, with lengths as 8 bytes little
-/// endian: what hidden handshakes sign.
-fn concat(parts: &[&[u8]]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(parts.iter().map(|p| 8 + p.len()).sum());
-    for part in parts {
-        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
-        out.extend_from_slice(part);
-    }
-    out
-}
+use wire::{concat, decode_deterministic, encode};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HandshakeError {
@@ -702,17 +702,25 @@ impl Initiator {
         message_2: &[u8],
         now: u64,
     ) -> Result<CheckedMessage2, HandshakeError> {
-        // a hidden one is encrypted with the key of message 1; from here
+        // a hidden one is encrypted with the key of message 1; from there
         // on, it's its CBOR item, without the padding
-        let decrypted;
-        let message_2 = match &self.hidden {
+        match &self.hidden {
             Some(hidden) => {
-                decrypted = wire::open(&hidden.contact_key, AD_MESSAGE_2, message_2)
+                let decrypted = wire::open(&hidden.contact_key, AD_MESSAGE_2, message_2)
                     .ok_or(HandshakeError::Undecryptable)?;
-                &decrypted[..]
+                self.check_item_2(identity, &decrypted, now)
             }
-            None => message_2,
-        };
+            None => self.check_item_2(identity, message_2, now),
+        }
+    }
+
+    /// `check_message_2`, of message 2's CBOR item.
+    fn check_item_2(
+        &self,
+        identity: &Identity,
+        message_2: &[u8],
+        now: u64,
+    ) -> Result<CheckedMessage2, HandshakeError> {
         // the transcript covers the bytes, the signature only the body:
         // another encoding of the same map would pass the signature check,
         // and fail message 3 at the responder
@@ -999,6 +1007,28 @@ pub fn respond_hidden(
         }
     }
     let (contact_key, message_1) = decrypted.ok_or(HandshakeError::Undecryptable)?;
+    respond_hidden_with(
+        identity,
+        contact_key,
+        message_1,
+        now,
+        &mut Callbacks {
+            // nobody to allow yet: the certificate comes with message 3
+            allow: None::<fn(&Certificate) -> bool>,
+            allocate: Some(allocate),
+        },
+    )
+}
+
+/// `respond_hidden`, with message 1 decrypted with `contact_key`, and the
+/// caller's part as a trait.
+fn respond_hidden_with(
+    identity: &Identity,
+    contact_key: &ContactKey,
+    message_1: Vec<u8>,
+    now: u64,
+    policy: &mut impl ResponderPolicy,
+) -> Result<(Responder, Vec<u8>), HandshakeError> {
     if message_version(&message_1)? != VERSION {
         return Err(HandshakeError::UnknownVersion);
     }
@@ -1025,7 +1055,7 @@ pub fn respond_hidden(
     let (ciphertext, secrets) = suite
         .encapsulate(&m1.ephemeral_key)
         .map_err(HandshakeError::Kem)?;
-    let local_tunnel_id = allocate().ok_or(HandshakeError::NoTunnelId)?;
+    let local_tunnel_id = policy.allocate().ok_or(HandshakeError::NoTunnelId)?;
     let body = encode(&Body2 {
         aead: aead.id(),
         tunnel_id: local_tunnel_id,
@@ -1037,7 +1067,12 @@ pub fn respond_hidden(
     let signature = identity.key.sign(RESPONDER_CONTEXT_V4, &signed);
     let message_2 = encode(&Message2 { body, signature });
     let transcript = suite.transcript(&message_1, &message_2);
-    let keys = secrets.derive_hidden(psk.as_ref().map(Psk::key), &transcript);
+    #[allow(clippy::manual_map)] // see the module docs
+    let key = match &psk {
+        Some(psk) => Some(psk.key()),
+        None => None,
+    };
+    let keys = secrets.derive_hidden(key, &transcript);
     let sent_2 = wire::seal(contact_key, AD_MESSAGE_2, &message_2);
     Ok((
         Responder {
