@@ -35,12 +35,12 @@ MUTANTS = {
         """        if !peer
             .tbs()
             .public_key
-            .verify(responder_context(self.suite), &signed, &outer.signature)
+            .verify(context, &signed, &outer.signature)
         {
             return Err(HandshakeError::BadSignature);
         }
 """,
-        "        let _ = (&signed, &outer.signature);\n",
+        "        let _ = (context, &signed, &outer.signature);\n",
         {"core": "false false true true false true false false false false"},
     ),
     "responder_no_signature_check": (
