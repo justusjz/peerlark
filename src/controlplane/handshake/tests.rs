@@ -28,8 +28,14 @@ impl Initiator {
 }
 
 impl Responder {
+    /// Message 3, read and checked, as a caller that accepts every
+    /// certificate would.
+    fn read_message_3(&self, message_3: &[u8]) -> Result<CheckedMessage3, HandshakeError> {
+        self.check_message_3(self.open_message_3(message_3)?)
+    }
+
     fn handle_message_3(self, message_3: &[u8]) -> Result<Established, HandshakeError> {
-        let checked = self.check_message_3(message_3)?;
+        let checked = self.read_message_3(message_3)?;
         Ok(self.accept(checked))
     }
 }
@@ -768,7 +774,7 @@ fn v2_signatures_dont_count_for_v3() {
             signature: p.a.key.sign(context, &data),
         });
         assert_eq!(
-            responder.check_message_3(&m3).err(),
+            responder.read_message_3(&m3).err(),
             Some(HandshakeError::BadSignature)
         );
     }
@@ -778,7 +784,7 @@ fn v2_signatures_dont_count_for_v3() {
             .key
             .sign(INITIATOR_CONTEXT_V3, &suite.transcript(&m1, &m2)),
     });
-    assert!(responder.check_message_3(&m3).is_ok());
+    assert!(responder.read_message_3(&m3).is_ok());
 }
 
 /// The suite in message 1 decides how the responder signs: an initiator of
@@ -1092,7 +1098,7 @@ fn hidden_handshake(
     // the initiator is only known with message 3
     assert!(responder.peer().is_none());
     let (m3, a) = initiator.handle_message_2(&p.a, &m2, NOW)?;
-    let checked = responder.check_message_3(&m3)?;
+    let checked = responder.read_message_3(&m3)?;
     assert_eq!(checked.peer.tbs().address(), ip("fd00::1"));
     // checking it left the state as it was
     assert!(responder.peer().is_none());
@@ -1194,16 +1200,16 @@ fn hidden_messages_dont_pass_as_others() {
     let mut bad = m3.clone();
     bad[30] ^= 1;
     assert_eq!(
-        responder.check_message_3(&bad).err(),
+        responder.read_message_3(&bad).err(),
         Some(HandshakeError::Undecryptable)
     );
     // message 2 as a message 3
     assert_eq!(
-        responder.check_message_3(&m2).err(),
+        responder.read_message_3(&m2).err(),
         Some(HandshakeError::Undecryptable)
     );
     assert!(responder.peer().is_none());
-    assert!(responder.check_message_3(&m3).is_ok());
+    assert!(responder.read_message_3(&m3).is_ok());
 }
 
 /// The hidden form signs under its own contexts: `(msg1, body)` and
@@ -1215,7 +1221,7 @@ fn hidden_handshakes_sign_under_their_contexts() {
     let (initiator, m1) = Initiator::start_hidden(&p.a, HIDDEN_SUITE, ip("fd00::2"), 1, NOW, &key);
     let (responder, m2) = respond_hidden(&p.b, &[key], &m1, NOW, || Some(2)).unwrap();
     let (m3, _) = initiator.handle_message_2(&p.a, &m2, NOW).unwrap();
-    responder.check_message_3(&m3).unwrap();
+    responder.read_message_3(&m3).unwrap();
     let item1 = wire::open(&key, AD_MESSAGE_1, &m1).unwrap();
     let item2 = wire::open(&key, AD_MESSAGE_2, &m2).unwrap();
     let ResponderKeys::Hidden(keys) = &responder.keys else {
@@ -1266,16 +1272,20 @@ fn hidden_message_3_must_be_signed_by_its_certificate() {
     let bad = seal3(p.b.certificate.as_bytes(), INITIATOR_CONTEXT_V4, &p.a.key);
     let wrong_context = seal3(p.a.certificate.as_bytes(), INITIATOR_CONTEXT_V3, &p.a.key);
     let good = seal3(p.a.certificate.as_bytes(), INITIATOR_CONTEXT_V4, &p.a.key);
+    // reading it checks no signature: the caller verifies the certificate
+    // it gets from that first, and only then is its key used
+    let opened = responder.open_message_3(&bad).ok().unwrap();
+    assert_eq!(opened.peer.tbs().address(), ip("fd00::2"));
     assert_eq!(
-        responder.check_message_3(&bad).err(),
+        responder.check_message_3(opened).err(),
         Some(HandshakeError::BadSignature)
     );
     assert_eq!(
-        responder.check_message_3(&wrong_context).err(),
+        responder.read_message_3(&wrong_context).err(),
         Some(HandshakeError::BadSignature)
     );
     assert!(responder.peer().is_none());
-    assert!(responder.check_message_3(&good).is_ok());
+    assert!(responder.read_message_3(&good).is_ok());
 }
 
 #[test]

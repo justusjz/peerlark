@@ -505,7 +505,9 @@ pub fn handshake(data: &[u8]) {
         let message_1 = MESSAGE_1.get_or_init(|| message_1);
         let (responder, _) =
             respond_to(&ids.responder, message_1, NOW, |_| true, || Some(1)).unwrap();
-        if let Ok(checked) = responder.check_message_3(message) {
+        if let Ok(opened) = responder.open_message_3(message)
+            && let Ok(checked) = responder.check_message_3(opened)
+        {
             responder.accept(checked);
         }
     }
@@ -1291,7 +1293,8 @@ pub fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         .check_message_2(&ids.initiator, &message_2b, NOW)
         .unwrap();
     let (message_3, _) = initiator2.accept(checked).unwrap();
-    assert!(responder2.check_message_3(&message_3).is_ok());
+    let opened = responder2.open_message_3(&message_3).unwrap();
+    assert!(responder2.check_message_3(opened).is_ok());
     let tagged = |tag: u8, m: &[u8]| [&[tag][..], m].concat();
     use crate::node::files as f;
     let ca = TrustAnchor {

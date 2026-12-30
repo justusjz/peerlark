@@ -1,8 +1,9 @@
 (* The roles for the handshake core extracted from
    src/controlplane/handshake.rs, shared by core.pv and psk.pv: processes
    that call the extracted functions (Initiator::start, check_message_2 and
-   accept, respond_with, Responder::check_message_3 and accept) and exchange
-   their messages over the public channel c. See README.md.
+   accept, respond_with, Responder::open_message_3, check_message_3 and
+   accept) and exchange their messages over the public channel c. See
+   README.md.
 
    Honest nodes have a signing key, a certificate from the one CA for their
    address, and trust that CA. The attacker controls the network, makes
@@ -94,7 +95,10 @@ let Responder(addr: bitstring, sk: bitstring, accept_psk: bitstring, require: bi
   event RPsk(addr, peer_addr, m1, body, weft__controlplane__handshake__Body2__Body2__psk(body));
   out(c, m2);
   in(c, m3: bitstring);
-  let checked = weft__controlplane__handshake__Impl_2__check_message_3(st, m3) in
+  (* the caller verifies the certificate in between, which is the one of
+     message 1 here (verified there) *)
+  let opened = weft__controlplane__handshake__Impl_2__open_message_3(st, m3) in
+  let checked = weft__controlplane__handshake__Impl_2__check_message_3(st, opened) in
   let est = weft__controlplane__handshake__Impl_2__accept(st) in
   let used = weft__controlplane__handshake__Established__Established__psk(est) in
   ( (if require = True() && used <> True() then event PskNotUsed(addr))

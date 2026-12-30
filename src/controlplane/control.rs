@@ -2318,15 +2318,17 @@ impl<'n, 'a> Control<'n, 'a> {
         // hidden handshake's certificate only comes now, and through a
         // relay, must be the sender's the relay names
         let hidden = state.is_hidden();
-        let result = state.check_message_3(data).and_then(|checked| {
-            let peer = &checked.peer;
+        // The certificate first, the signature with its key after: a key
+        // that no CA of ours stands for verifies nothing here.
+        let result = state.open_message_3(data).and_then(|opened| {
+            let peer = &opened.peer;
             if hidden && !relay_allows(&endpoint, peer.tbs().address()) {
                 return Err(HandshakeError::PeerNotAllowed);
             }
             peer.verify(&network.identity.anchors, unix)
                 .map_err(HandshakeError::Certificate)?;
             trust_check(network, peer)?;
-            Ok(checked)
+            state.check_message_3(opened)
         });
         match result {
             Ok(checked) => {

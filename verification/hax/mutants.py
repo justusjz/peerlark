@@ -44,15 +44,16 @@ MUTANTS = {
         {"core": "false false true true false true false false false false"},
     ),
     "responder_no_signature_check": (
-        """        if !self.peer.tbs().public_key.verify(
-            initiator_context(self.suite),
-            &transcript,
-            &m3.signature,
-        ) {
+        """        if !opened
+            .peer
+            .tbs()
+            .public_key
+            .verify(opened.context, &opened.signed, &opened.signature)
+        {
             return Err(HandshakeError::BadSignature);
         }
 """,
-        "        let _ = &m3.signature;\n",
+        "        let _ = (&opened.signed, &opened.signature);\n",
         {"core": "true true false false true false true false false false"},
     ),
     "initiator_no_address_check": (

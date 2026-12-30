@@ -12,9 +12,9 @@ so the proofs follow the code, not a description of it.
 
 - `extract.sh` runs hax on the handshake core: `Initiator::start`,
   `Initiator::check_message_2` and `accept`, `respond_with` (what `respond`
-  does), and `Responder::check_message_3` and `accept`, with the types they use. Every Rust function
-  becomes a ProVerif function, every value a `bitstring`. The output goes to
-  `target/hax/proverif`.
+  does), and `Responder::open_message_3`, `check_message_3` and `accept`,
+  with the types they use. Every Rust function becomes a ProVerif function,
+  every value a `bitstring`. The output goes to `target/hax/proverif`.
 - `weft.pvl` models by hand what the extraction leaves out (it replaces the
   extracted `missingdecl.pvl`): signatures, the KEM, the key schedule,
   certificates, the CBOR encoding, PSK lookups and the caller's callbacks.

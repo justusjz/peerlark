@@ -543,10 +543,22 @@ struct InitiatorHidden {
     certificate: Vec<u8>,
 }
 
+/// A message 3 as `Responder::open_message_3` read it: its signature isn't
+/// checked yet.
+pub struct OpenedMessage3 {
+    /// The initiator's certificate: for a hidden handshake from message 3
+    /// itself, and not verified yet.
+    pub peer: Certificate,
+    context: &'static [u8],
+    /// What the initiator signed.
+    signed: Vec<u8>,
+    signature: Vec<u8>,
+}
+
 /// A message 3 that passed `Responder::check_message_3`.
 pub struct CheckedMessage3 {
-    /// The initiator's certificate: for a hidden handshake not verified
-    /// yet (see `Responder::check_message_3`).
+    /// The initiator's certificate, as the caller verified it between
+    /// `Responder::open_message_3` and `check_message_3`.
     pub peer: Certificate,
 }
 
@@ -1059,7 +1071,7 @@ pub fn with_invalid_ephemeral_key(contact_key: &ContactKey, message_1: &[u8]) ->
 
 impl Responder {
     /// The initiator's certificate from message 1 (verified); none for a
-    /// hidden handshake, until `check_message_3` returns it.
+    /// hidden handshake, until `open_message_3` returns it.
     pub fn peer(&self) -> Option<&Certificate> {
         self.peer.as_ref()
     }
@@ -1075,12 +1087,14 @@ impl Responder {
         &self.sent_2
     }
 
-    /// Check message 3. Changes nothing, so a message 3 that fails leaves
-    /// the handshake as it was, and another one may still pass. Returns
-    /// the initiator's certificate: for a hidden handshake, from message 3
-    /// and not verified yet, which the caller must do (and its policy
-    /// checks) before `accept`.
-    pub fn check_message_3(&self, message_3: &[u8]) -> Result<CheckedMessage3, HandshakeError> {
+    /// Read message 3: whose it is and what it signs, with no signature
+    /// checked yet. Changes nothing, so a message 3 that fails leaves the
+    /// handshake as it was, and another one may still pass. For a hidden
+    /// handshake the initiator's certificate comes from message 3, and
+    /// nothing has verified it: the caller does (and its policy checks)
+    /// before `check_message_3`, so that no signature is checked with a
+    /// key no CA stands for.
+    pub fn open_message_3(&self, message_3: &[u8]) -> Result<OpenedMessage3, HandshakeError> {
         if let ResponderKeys::Hidden(keys) = &self.keys {
             let item = wire::open(&keys.message_3, AD_MESSAGE_3, message_3)
                 .ok_or(HandshakeError::Undecryptable)?;
@@ -1088,30 +1102,41 @@ impl Responder {
             let body: Body3 = decode_deterministic(&m3.body)?;
             let peer =
                 Certificate::decode(&body.certificate).map_err(HandshakeError::Certificate)?;
-            let signed = concat(&[&self.message_1, &self.message_2, &m3.body]);
-            if !peer
-                .tbs()
-                .public_key
-                .verify(INITIATOR_CONTEXT_V4, &signed, &m3.signature)
-            {
-                return Err(HandshakeError::BadSignature);
-            }
-            return Ok(CheckedMessage3 { peer });
+            return Ok(OpenedMessage3 {
+                peer,
+                context: INITIATOR_CONTEXT_V4,
+                signed: concat(&[&self.message_1, &self.message_2, &m3.body]),
+                signature: m3.signature,
+            });
         }
         let peer = self
             .peer
             .as_ref()
             .expect("a plain handshake's peer is known");
         let m3: Message3 = decode_deterministic(message_3)?;
-        let transcript = self.suite.transcript(&self.message_1, &self.message_2);
-        if !peer
+        Ok(OpenedMessage3 {
+            peer: peer.clone(),
+            context: initiator_context(self.suite),
+            signed: self.suite.transcript(&self.message_1, &self.message_2),
+            signature: m3.signature,
+        })
+    }
+
+    /// Check the signature of a message 3 that `open_message_3` read, with
+    /// the key of its certificate, which the caller has verified by now.
+    pub fn check_message_3(
+        &self,
+        opened: OpenedMessage3,
+    ) -> Result<CheckedMessage3, HandshakeError> {
+        if !opened
+            .peer
             .tbs()
             .public_key
-            .verify(initiator_context(self.suite), &transcript, &m3.signature)
+            .verify(opened.context, &opened.signed, &opened.signature)
         {
             return Err(HandshakeError::BadSignature);
         }
-        Ok(CheckedMessage3 { peer: peer.clone() })
+        Ok(CheckedMessage3 { peer: opened.peer })
     }
 
     /// The tunnel, with a message 3 of this handshake that passed

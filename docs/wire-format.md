@@ -1271,13 +1271,11 @@ The initiator, on message 2, decrypts it with the key it encrypted message 1 wit
 processes it as in the plain form (see Processing); then it derives the keys and `k3`, signs, and
 sends message 3 encrypted with `k3`.
 
-The responder, on message 3, decrypts it with `k3`, verifies the signature with the key of the
-certificate in it, checks that certificate, including its own policy (for relayed handshakes,
-also that it is for the sender the relay names, see Relayed Handshakes), and creates the tunnel
-only if all of that passed. The order of the checks doesn't show from outside. Peerlark verifies
-the signature first, i.e. with a key no CA has vouched for yet: that costs one signature
-verification for whoever got as far as `k3`, about as much as a certificate that doesn't verify
-would cost the other way round. A message 3 that fails
+The responder, on message 3, decrypts it with `k3`, checks the certificate in it, including its
+own policy (for relayed handshakes, also that it is for the sender the relay names, see Relayed
+Handshakes), then verifies the signature with that certificate's key, and creates the tunnel only
+if all of that passed. In this order: no signature is verified with a key that no CA the
+responder trusts stands for. A message 3 that fails
 any of this ends the handshake like one whose signature doesn't verify, and counts as incomplete
 for the Responder Limits until the time it would have given up. One decapsulation per key holds
 as in the plain form.
