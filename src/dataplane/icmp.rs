@@ -32,16 +32,24 @@ fn is_ipv4(original: &[u8]) -> bool {
 /// Destination Unreachable (administratively prohibited) about `original`,
 /// a validated IPv4 or IPv6 packet.
 pub fn prohibited(original: &[u8]) -> Vec<u8> {
+    prohibited_within(original, usize::MAX)
+}
+
+/// The same, of at most `max` bytes if that leaves room for the headers
+/// (it quotes less): for a path that takes no more, such as through a relay.
+pub fn prohibited_within(original: &[u8], max: usize) -> Vec<u8> {
     if is_ipv4(original) {
+        let quote = max.saturating_sub(IPV4_HEADER_LEN + ICMP_HEADER_LEN);
         error_v4(
-            original,
+            &original[..original.len().min(quote.max(IPV4_HEADER_LEN))],
             ICMPV4_DESTINATION_UNREACHABLE,
             ICMPV4_ADMINISTRATIVELY_PROHIBITED,
             0,
         )
     } else {
+        let quote = max.saturating_sub(IPV6_HEADER_LEN + ICMP_HEADER_LEN);
         error(
-            original,
+            &original[..original.len().min(quote.max(IPV6_HEADER_LEN))],
             DESTINATION_UNREACHABLE,
             ADMINISTRATIVELY_PROHIBITED,
             0,
@@ -135,6 +143,23 @@ mod tests {
     fn checksum_valid(packet: &[u8]) -> bool {
         let pseudo = pseudo_header_sum(packet, 58, packet.len() - 40);
         checksum(&packet[40..], pseudo.into()) == 0
+    }
+
+    #[test]
+    fn rejections_fit_the_path() {
+        let orig = original(1400);
+        for max in [usize::MAX, 1280, 1229, 600, 10] {
+            let e = prohibited_within(&orig, max);
+            // never without the quoted packet's header
+            assert_eq!(e.len(), max.clamp(88, IPV6_MIN_MTU), "max {max}");
+            assert_eq!(usize::from(u16::from_be_bytes([e[4], e[5]])), e.len() - 40);
+            assert!(checksum_valid(&e), "max {max}");
+        }
+        let mut v4 = vec![0u8; 1400];
+        v4[0] = 0x45;
+        assert_eq!(prohibited_within(&v4, 300).len(), 300);
+        assert_eq!(prohibited_within(&v4, 10).len(), 48);
+        assert_eq!(prohibited_within(&v4, usize::MAX), prohibited(&v4));
     }
 
     #[test]

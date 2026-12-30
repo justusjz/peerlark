@@ -36,7 +36,11 @@ use std::{
 use crossbeam_channel::Receiver;
 
 use crate::{
-    dataplane::{addressing::Addressing, resolver::Injector, stream::Doorbell},
+    dataplane::{
+        addressing::{Addressing, Own},
+        resolver::Injector,
+        stream::Doorbell,
+    },
     sys::stream::{PollEntry, entry, wait},
     util::{prefix::PrefixSet, stop::Stop},
 };
@@ -69,8 +73,9 @@ type Open<'a> = &'a dyn Fn(Kind, SocketAddr) -> io::Result<OwnedFd>;
 /// Refuses what isn't a single host in a `served` network (the firewall
 /// let in only packets to those, but a reload may have changed them), and
 /// the machine itself and link-local addresses, whatever networks are
-/// served (see `beyond_reach`).
-fn open(kind: Kind, addr: SocketAddr, served: &PrefixSet) -> io::Result<OwnedFd> {
+/// served (see `beyond_reach`), nor what the system would send into the
+/// overlay, with `ours` as our addresses there.
+fn open(kind: Kind, addr: SocketAddr, served: &PrefixSet, ours: &Own) -> io::Result<OwnedFd> {
     let refused = |why| {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -80,7 +85,7 @@ fn open(kind: Kind, addr: SocketAddr, served: &PrefixSet) -> io::Result<OwnedFd>
     if !served.contains_unicast(addr.ip()) {
         return refused("isn't served");
     }
-    if beyond_reach(addr.ip()) {
+    if beyond_reach(addr.ip(), ours) {
         return refused("is out of the proxy's reach");
     }
     unchecked(kind, addr)
@@ -126,8 +131,9 @@ fn unchecked(kind: Kind, addr: SocketAddr) -> io::Result<OwnedFd> {
 /// reverse proxy, or its firewall), unspecified ones (the machine too),
 /// link-local ones (cloud metadata services, at 169.254.169.254), those of
 /// other cloud metadata services, Weft's own resolver, and IPv4 addresses
-/// within IPv6 ones (a dual-stack socket reaches them).
-fn beyond_reach(ip: IpAddr) -> bool {
+/// within IPv6 ones (a dual-stack socket reaches them). And what the
+/// system would send into the overlay again (see `through_overlay`).
+fn beyond_reach(ip: IpAddr, ours: &Own) -> bool {
     if METADATA.contains(&ip) || [IpAddr::V4(IPV4), IpAddr::V6(IPV6)].contains(&ip) {
         return true;
     }
@@ -140,7 +146,7 @@ fn beyond_reach(ip: IpAddr) -> bool {
                 || v6.segments()[0] & 0xffc0 == 0xfe80
         }
     };
-    special || own(ip)
+    special || own(ip) || through_overlay(ip, ours)
 }
 
 /// Cloud metadata services, which hand out credentials to whoever is on the
@@ -175,6 +181,27 @@ fn own(ip: IpAddr) -> bool {
             || ip.is_ipv4() && path_mtu(&probe).is_none_or(|mtu| mtu >= LOOPBACK_MTU))
 }
 
+/// Whether the system would send to `ip` through the overlay, from one of
+/// our addresses there (`ours`): a route of ours to a network behind
+/// another node, or in another network of ours. The node there would take
+/// the connection for our own, and apply its rules for us rather than for
+/// the peer that asked: so nothing a peer sends gets there through the
+/// proxy (as nothing does without it, where the packets keep the peer's
+/// address). Probed like `own`.
+fn through_overlay(ip: IpAddr, ours: &Own) -> bool {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let addr = SocketAddr::new(ip, 9);
+    let Ok(probe) = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP)) else {
+        // can't tell: better not
+        return true;
+    };
+    probe.connect(&addr.into()).is_ok()
+        && probe.local_addr().is_ok_and(|a| {
+            a.as_socket()
+                .is_some_and(|a| ours.contains(a.ip().to_canonical()))
+        })
+}
+
 /// The loopback interface's MTU as the system tells it: at most the largest
 /// IPv4 packet (65535 bytes).
 const LOOPBACK_MTU: libc::c_int = 65535;
@@ -203,7 +230,7 @@ pub fn run(
     mtu: u16,
     stop: &Stop,
 ) {
-    let open = |kind, addr| open(kind, addr, &addressing.served());
+    let open = |kind, addr| open(kind, addr, &addressing.served(), &addressing.own());
     let mut seed = [0; 8];
     // only for TCP's initial sequence numbers
     let _ = aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut seed);
@@ -350,7 +377,12 @@ pub(super) mod tests {
         let everything = PrefixSet::new(["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()]);
         for ip in ["192.0.2.1", "2001:db8::1"] {
             for kind in [Kind::Tcp, Kind::Udp, Kind::Ping] {
-                let _ = open(kind, SocketAddr::new(ip.parse().unwrap(), 9), &everything);
+                let _ = open(
+                    kind,
+                    SocketAddr::new(ip.parse().unwrap(), 9),
+                    &everything,
+                    &Own::default(),
+                );
             }
         }
     }
@@ -373,15 +405,15 @@ pub(super) mod tests {
             "100.100.100.53",
         ] {
             let addr = SocketAddr::new(ip.parse().unwrap(), 80);
-            let e = open(Kind::Tcp, addr, &everything).unwrap_err();
+            let e = open(Kind::Tcp, addr, &everything, &Own::default()).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{ip}");
         }
         // its own addresses, whichever it has: the one it'd send from
         let probe = UdpSocket::bind("0.0.0.0:0").unwrap();
         if probe.connect("192.0.2.1:9").is_ok() {
             let mine = probe.local_addr().unwrap().ip();
-            assert!(beyond_reach(mine), "{mine}");
-            assert!(!beyond_reach("192.0.2.1".parse().unwrap()));
+            assert!(beyond_reach(mine, &Own::default()), "{mine}");
+            assert!(!beyond_reach("192.0.2.1".parse().unwrap(), &Own::default()));
         }
     }
 
@@ -395,8 +427,21 @@ pub(super) mod tests {
     fn never_reaches_the_machines_other_addresses() {
         for (ip, own) in [(1, true), (2, true), (3, false)] {
             let ip = IpAddr::from([198, 51, 100, ip]);
-            assert_eq!(beyond_reach(ip), own, "{ip}");
+            assert_eq!(beyond_reach(ip, &Own::default()), own, "{ip}");
         }
+    }
+
+    /// What the system sends from one of our overlay addresses goes into
+    /// the overlay: here, to a loopback address, which the system sends to
+    /// from 127.0.0.1.
+    #[test]
+    fn doesnt_reach_what_goes_through_the_overlay() {
+        let ip: IpAddr = "127.0.0.7".parse().unwrap();
+        let ours = Own::new(&["127.0.0.1/32".parse().unwrap()]);
+        assert!(through_overlay(ip, &ours));
+        assert!(!through_overlay(ip, &Own::default()));
+        let elsewhere = Own::new(&["10.99.0.1/24".parse().unwrap()]);
+        assert!(!through_overlay(ip, &elsewhere));
     }
 
     #[test]
@@ -404,7 +449,12 @@ pub(super) mod tests {
         let served = PrefixSet::new(["192.0.2.0/24".parse().unwrap()]);
         // a UDP socket connects without asking the network: only a system
         // without any route there refuses it
-        let result = open(Kind::Udp, "192.0.2.1:9".parse().unwrap(), &served);
+        let result = open(
+            Kind::Udp,
+            "192.0.2.1:9".parse().unwrap(),
+            &served,
+            &Own::default(),
+        );
         assert!(
             !matches!(&result, Err(e) if e.kind() == io::ErrorKind::PermissionDenied),
             "{result:?}"
@@ -421,7 +471,7 @@ pub(super) mod tests {
         ] {
             let addr = SocketAddr::new(ip.parse().unwrap(), 53);
             for kind in [Kind::Tcp, Kind::Udp, Kind::Ping] {
-                let e = open(kind, addr, served).unwrap_err();
+                let e = open(kind, addr, served, &Own::default()).unwrap_err();
                 assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{ip}");
             }
         }
@@ -561,7 +611,13 @@ pub(super) mod tests {
         };
         let mut proxy = tcp::Proxy::new(1400, 1);
         let none = PrefixSet::default();
-        proxy.input(syn, parsed, NODE, &|k, a| open(k, a, &none), Instant::now());
+        proxy.input(
+            syn,
+            parsed,
+            NODE,
+            &|k, a| open(k, a, &none, &Own::default()),
+            Instant::now(),
+        );
         assert_eq!(proxy.connections(), 0);
         let mut output = VecDeque::new();
         proxy.poll(Instant::now(), &mut output);

@@ -67,6 +67,8 @@ pub(super) const MAX_CONNECTIONS: usize = 4096;
 /// Descriptors left for everything else: TUN queues, UDP and DNS sockets,
 /// the local API's clients, our own connections.
 const RESERVED_DESCRIPTORS: u64 = 256;
+/// Connections accepted in one round of the loop at most.
+const ACCEPTS_PER_ROUND: usize = 64;
 /// How long accepting pauses after it failed (e.g. out of descriptors),
 /// instead of the listener waking the thread right away again.
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
@@ -424,9 +426,11 @@ impl<'n, 'a> WebSocketIo<'n, 'a> {
         })
     }
 
-    /// Accept waiting connections.
+    /// Accept waiting connections: some per round, so that a flood of them
+    /// doesn't keep the thread from the connections it has (the listener
+    /// stays readable for the rest).
     fn accept(&mut self, now: Instant) {
-        loop {
+        for _ in 0..ACCEPTS_PER_ROUND {
             let Some(listener) = &self.listener else {
                 return;
             };

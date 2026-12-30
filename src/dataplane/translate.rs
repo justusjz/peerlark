@@ -152,7 +152,10 @@ impl Translations {
         if let Some(key) = Key::of(packet, true)
             && self.map.pin().remove(&key).is_some()
         {
-            self.len.fetch_sub(1, Ordering::Relaxed);
+            // not below zero, should `expire` have counted meanwhile
+            let _ = self
+                .len
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
         }
     }
 
@@ -220,14 +223,15 @@ impl Translations {
             return;
         }
         let now = seconds(tick);
-        let mut removed = 0;
-        self.map.pin().retain(|key, entry| {
+        let map = self.map.pin();
+        map.retain(|key, entry| {
             let idle = now.saturating_sub(entry.seen.load(Ordering::Relaxed));
-            let keep = idle < timeout(key.proto);
-            removed += usize::from(!keep);
-            keep
+            idle < timeout(key.proto)
         });
-        self.len.fetch_sub(removed, Ordering::Relaxed);
+        // counted again rather than by what `retain` removed: it may ask
+        // about an entry twice, when the table grows meanwhile, and a
+        // count too low would wrap around one day
+        self.len.store(map.len(), Ordering::Relaxed);
     }
 }
 

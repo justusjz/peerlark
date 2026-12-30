@@ -14,8 +14,9 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use crate::controlplane::message::{is_alt_path, is_probe_ack, probe_seq, relay_too_big};
+use crate::controlplane::message::{Path, relay_too_big};
 use crate::controlplane::packet::MAX_PACKET_LEN;
+use crate::dataplane::relay::with_hop;
 
 use crate::dataplane::addressing::{Addressing, Ours, Own, Sources};
 use crate::dataplane::firewall::PeerRules;
@@ -370,17 +371,20 @@ pub(crate) fn handle_datagram(
         // An AltPath mustn't move it either: it only shows the path (see
         // "Second Address Family").
         let raw = tunnel.id().raw();
-        let event = match probe_seq(payload) {
-            Some(seq) => Some(ControlEvent::Probe {
+        // decoded once, whatever it is
+        let kind = Path::of(payload);
+        let event = match kind {
+            Path::Probe(seq) => Some(ControlEvent::Probe {
                 tunnel: raw,
                 src,
                 seq,
             }),
-            None => is_alt_path(payload).then_some(ControlEvent::AltPath {
+            Path::Alt => Some(ControlEvent::AltPath {
                 tunnel: raw,
                 src,
                 counter,
             }),
+            Path::ProbeAck | Path::Other => None,
         };
         if let Some(event) = event {
             tunnel.touch_rx(tick, false);
@@ -391,7 +395,7 @@ pub(crate) fn handle_datagram(
         }
         // an empty or all-zero payload is a keepalive (see "Padding"); the
         // answer to a Probe isn't data either
-        tunnel.touch_rx(tick, !is_zero(payload) && !is_probe_ack(payload));
+        tunnel.touch_rx(tick, !is_zero(payload) && kind != Path::ProbeAck);
         // the peer roamed: answer to wherever its authenticated packets
         // come from now, like WireGuard does. Only the newest packet so far
         // moves it (replays fail in `open`, late ones aren't the newest), so
@@ -535,7 +539,8 @@ impl<'p> Drainer<'p> for RxDrainer<'_, '_, 'p> {
             self.ctx.stats.no_space += 1;
             return Some(output);
         };
-        // it fits: a packet takes less room than its fragment records did
+        // it nearly always fits: a packet takes less room than its fragment
+        // records did, unless most of it waited from an earlier batch
         for record in output.all_records() {
             let (device, record) = match record.fragment {
                 true => (None, record.data),
@@ -544,8 +549,10 @@ impl<'p> Drainer<'p> for RxDrainer<'_, '_, 'p> {
             if let Some(device) = device {
                 // as it is; nothing may be merged into it
                 self.gro.end_superpacket();
-                if let Some(copy) = rebuilt.push_to(device, record.len()) {
-                    copy.copy_from_slice(record);
+                match rebuilt.push_to(device, record.len()) {
+                    Some(copy) => copy.copy_from_slice(record),
+                    // packets rebuilt before it took its room
+                    None => self.ctx.stats.no_space += 1,
                 }
                 continue;
             }
@@ -795,6 +802,11 @@ fn check_ip<'a>(
     if !sources.contains(src) {
         return Err(IpError::Spoofed);
     }
+    // a gateway's routed networks may cover everything (a default route):
+    // not the addresses no host sends from
+    if !tunnel.addresses().contains(&src) && never_a_source(src) {
+        return Err(IpError::Spoofed);
+    }
     // a gateway's routed networks may cover overlay addresses: those are
     // only the peers' own (see `Addressing::gateway`)
     if ours.own.in_overlay(src) && !tunnel.addresses().contains(&src) {
@@ -817,10 +829,27 @@ fn check_ip<'a>(
     Err(IpError::WrongDestination)
 }
 
+/// Addresses that no packet comes from, wherever it was sent: loopback,
+/// unspecified and multicast ones, IPv4's broadcast address, and IPv4
+/// addresses within IPv6 ones.
+fn never_a_source(src: IpAddr) -> bool {
+    match src {
+        IpAddr::V4(v4) => {
+            v4.is_loopback() || v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || v6.to_ipv4().is_some()
+        }
+    }
+}
+
 /// Answer a packet the inbound firewall rejected: an ICMP Destination
 /// Unreachable (administratively prohibited) back through its tunnel.
 fn reject(tunnel: &DataTunnel, packet: &[u8], ctx: &mut RxContext) {
-    let answer = icmp::prohibited(packet);
+    // no larger than the path takes: through a relay, that's less than the
+    // tunnel's own packets may be
+    let cap = with_hop(ctx.table, tunnel.endpoint(), |hop| hop.payload_cap(tunnel));
+    let answer = icmp::prohibited_within(packet, cap.unwrap_or(usize::MAX));
     if ctx.forward.is_none() {
         ctx.forward = Output::new(ctx.output_pool);
     }
@@ -924,6 +953,9 @@ fn relay(
         }
         DELIVER | DELIVER_CE
             if ctx.relay.accepts(tunnel.peer_overlay(), peer)
+                // the relay's own datagrams come directly: "through itself"
+                // would be an endpoint that leads nowhere
+                && peer != tunnel.peer_overlay()
                 && !tunnel.sources().is_foreign(peer.to_canonical()) =>
         {
             // `peer` sent it; answers go back through the same relay
@@ -1723,6 +1755,42 @@ mod tests {
             [with_vnet_header(&ok[0]), with_vnet_header(&ok[1])]
         );
         assert_eq!(s.stats.spoofed, 1);
+    }
+
+    /// A gateway's routed network may cover everything (a default route):
+    /// it still can't send from addresses that no host has.
+    #[test]
+    fn routes_never_cover_sources_no_host_has() {
+        let mut s = setup();
+        s.table
+            .with_id(OUR_ID, |t| {
+                t.set_routed(&[routed("0.0.0.0/0", true)], Default::default(), 0)
+            })
+            .unwrap();
+        let from = |src: [u8; 4]| ipv4_packet(Ipv4Addr::from(src), US_V4, b"routed");
+        let ok = from([192, 0, 2, 9]);
+        let d = [
+            seal(&s, &from([127, 0, 0, 1])),
+            seal(&s, &from([0, 0, 0, 0])),
+            seal(&s, &from([224, 0, 0, 1])),
+            seal(&s, &from([255, 255, 255, 255])),
+            seal(&s, &ok),
+        ];
+        run(&mut s, endpoint(), &d, None);
+        assert_eq!(captured(&s), [with_vnet_header(&ok)]);
+        assert_eq!(s.stats.spoofed, 4);
+    }
+
+    /// A relay's own datagrams come directly: one it "delivers from itself"
+    /// would make the relay the way to the relay.
+    #[test]
+    fn relays_dont_deliver_from_themselves() {
+        let mut s = setup();
+        s.relay.ours.store(vec![PEER].into());
+        let d = [seal(&s, &relay_payload(DELIVER, PEER, &[0u8; 40]))];
+        run(&mut s, endpoint(), &d, None);
+        assert!(captured(&s).is_empty());
+        assert_eq!(s.stats.relay_dropped, 1);
     }
 
     #[test]

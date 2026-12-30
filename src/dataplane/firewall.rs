@@ -775,6 +775,10 @@ impl Flow {
                         _ => Flow::IcmpOther,
                     });
                 }
+                // in the fragmentable part of a first fragment, a header
+                // moves the TCP header away from where later fragments are
+                // kept from overlapping it (`overlaps_tcp_header`)
+                NEXT_HOP_BY_HOP | NEXT_ROUTING | NEXT_DEST_OPTS | NEXT_AH if more => return None,
                 NEXT_HOP_BY_HOP | NEXT_ROUTING | NEXT_DEST_OPTS => {
                     let header = rest.get(..2)?;
                     next = header[0];
@@ -790,6 +794,10 @@ impl Flow {
                     let offset = u16::from_be_bytes([header[2], header[3]]) >> 3;
                     if offset != 0 {
                         return (!overlaps_tcp_header(offset)).then_some(Flow::Fragment);
+                    }
+                    // a second fragment header: nothing honest has one
+                    if more {
+                        return None;
                     }
                     more = header[3] & 1 != 0;
                     next = header[0];
@@ -964,6 +972,9 @@ pub struct Conntrack {
     map: papaya::HashMap<ConnKey, Entry>,
     len: AtomicUsize,
     max: usize,
+    /// Of `len`, those that peers opened. Like `len`, increased on insert
+    /// and recounted from the table by `expire`.
+    opened: AtomicUsize,
     /// So that one peer can't fill the table and keep our connections with
     /// everyone else from being tracked, connections opened by peers count
     /// against a limit per peer; ours only against `max`. Increased on
@@ -992,6 +1003,7 @@ impl Conntrack {
             map: papaya::HashMap::new(),
             len: AtomicUsize::new(0),
             max,
+            opened: AtomicUsize::new(0),
             per_peer: papaya::HashMap::new(),
             max_per_peer,
             full: AtomicU64::new(0),
@@ -1100,6 +1112,12 @@ impl Conntrack {
         let key = Self::conn_key(ends, flow, outgoing)?;
         let map = self.map.pin();
         let entry = map.get(&key)?;
+        // only the other side's packets are replies: the opener's own pass
+        // by the rules, or not at all once the rules don't allow them
+        // anymore (after a reload, or with a new certificate)
+        if entry.by_peer != outgoing {
+            return None;
+        }
         entry.note(key.proto, flow.tcp_flags(), false);
         let slot = if entry.generation.load(Ordering::Relaxed) == counters.generation {
             entry.rule.load(Ordering::Relaxed)
@@ -1126,7 +1144,16 @@ impl Conntrack {
         };
         let flags = flow.tcp_flags();
         let now = (tick / TICKS_PER_SECOND) as u32;
+        let by_peer = !outgoing;
         let map = self.map.pin();
+        // an entry the other side opened (under earlier rules) gives way:
+        // its replies would be ours, which the rules allow now
+        if map.get(&key).is_some_and(|entry| entry.by_peer != by_peer) && map.remove(&key).is_some()
+        {
+            let _ = self
+                .len
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+        }
         if let Some(entry) = map.get(&key) {
             // only write when the second changes, so that busy flows
             // don't bounce the cache line between threads
@@ -1156,7 +1183,6 @@ impl Conntrack {
         if key.proto == NEXT_TCP && flags & TCP_RST != 0 {
             return true;
         }
-        let by_peer = !outgoing;
         let per_peer = self.per_peer.pin();
         let peer_full = || {
             per_peer
@@ -1165,7 +1191,12 @@ impl Conntrack {
                 .load(Ordering::Relaxed)
                 >= self.max_per_peer
         };
-        if self.len.load(Ordering::Relaxed) >= self.max || (by_peer && peer_full()) {
+        // peers together leave a quarter of the table to connections of
+        // ours: enough of them at their limits would fill it otherwise
+        let peers_full = || self.opened.load(Ordering::Relaxed) >= self.max - self.max / 4;
+        if self.len.load(Ordering::Relaxed) >= self.max
+            || (by_peer && (peers_full() || peer_full()))
+        {
             self.full.fetch_add(1, Ordering::Relaxed);
             per_peer
                 .get_or_insert_with(ends.peer, PeerEntries::default)
@@ -1184,6 +1215,7 @@ impl Conntrack {
         if map.try_insert(key, entry).is_ok() {
             self.len.fetch_add(1, Ordering::Relaxed);
             if by_peer {
+                self.opened.fetch_add(1, Ordering::Relaxed);
                 per_peer
                     .get_or_insert_with(ends.peer, PeerEntries::default)
                     .opened
@@ -1198,24 +1230,25 @@ impl Conntrack {
     pub fn expire(&self, tick: u64) -> Vec<Dropped> {
         self.translations.expire(tick);
         let now = (tick / TICKS_PER_SECOND) as u32;
-        let mut removed = 0;
         self.map.pin().retain(|key, entry| {
             let idle = now.saturating_sub(entry.seen.load(Ordering::Relaxed));
-            let keep = idle < timeout(key.proto, entry.state.load(Ordering::Relaxed));
-            if !keep {
-                removed += 1;
-            }
-            keep
+            idle < timeout(key.proto, entry.state.load(Ordering::Relaxed))
         });
-        self.len.fetch_sub(removed, Ordering::Relaxed);
-        // recount per peer: exact again after every pass, even if a worker
-        // raced with the removal of a peer's counter
+        // recount, in all and per peer: exact again after every pass, even
+        // if a worker raced with the removal of a peer's counter. (Not
+        // counted in `retain`: it may ask about an entry twice, when the
+        // table grows meanwhile, and a count too low would wrap around
+        // one day, to a table that is full for good.)
+        let mut len = 0;
         let mut counts: HashMap<Ipv6Addr, usize> = HashMap::new();
         for (key, entry) in self.map.pin().iter() {
+            len += 1;
             if entry.by_peer {
                 *counts.entry(key.ends.peer).or_default() += 1;
             }
         }
+        self.len.store(len, Ordering::Relaxed);
+        self.opened.store(counts.values().sum(), Ordering::Relaxed);
         let mut dropped = Vec::new();
         self.per_peer.pin().retain(|peer, entries| {
             let opened = counts.get(peer).copied().unwrap_or(0);
@@ -2022,6 +2055,18 @@ mod tests {
             let later = vec![next, 0, 0, 24, 0, 0, 0, 7, 1, 2, 3];
             assert_eq!(Flow::parse(&packet(44, &later)), Some(Flow::Fragment));
         }
+        // nor does a first fragment have further headers before TCP's: a
+        // later fragment could overlap the TCP header behind them
+        for header in [0, 43, 60, 51, 44] {
+            let mut first = vec![header, 0, 0, 1, 0, 0, 0, 7];
+            first.extend_from_slice(&[6, 0, 0, 0, 0, 0, 0, 0]);
+            first.extend_from_slice(&ports(1000, 22));
+            first.resize(16 + 20, 0);
+            assert_eq!(Flow::parse(&packet(44, &first)), None, "{header}");
+            // (in a packet that isn't fragmented, they're fine)
+            first[3] = 0;
+            assert!(Flow::parse(&packet(44, &first)).is_some(), "{header}");
+        }
         // an extension header pointing past the end
         assert_eq!(Flow::parse(&packet(0, &[6, 9, 0, 0, 0, 0, 0, 0])), None);
         // too many extension headers
@@ -2810,6 +2855,58 @@ mod tests {
         ct.expire(700 * TICKS_PER_SECOND);
         assert!(ct.outgoing(at(PEER), &tcp(22, 50000), &web, 0));
         assert!(!ct.outgoing(at(PEER), &reply, &web, 0));
+    }
+
+    #[test]
+    fn an_entry_only_lets_the_other_sides_replies_through() {
+        let ct = Conntrack::new(100, 100);
+        let web = outbound_rules().for_peer(PEER, &["web".into()]);
+        // the peer connects to our SSH server, tracked for our replies
+        assert!(ct.inbound(at(PEER), &tcp(50000, 22), &web, 0));
+        // a reload takes the rule away (or the peer's new certificate the
+        // group): the connection's own packets don't pass as "replies"
+        let closed = Rules {
+            inbound: Vec::new(),
+            ..outbound_rules()
+        };
+        let closed_web = closed.for_peer(PEER, &["web".into()]);
+        assert!(!ct.inbound(at(PEER), &tcp(50000, 22), &closed_web, 0));
+        // the same for a connection of ours, once we may not open it anymore
+        let db = closed.for_peer(PEER, &["databases".into()]);
+        assert!(ct.outgoing(at(PEER), &tcp(40000, 5432), &db, 0));
+        assert!(ct.inbound(at(PEER), &tcp(5432, 40000), &db, 0));
+        assert!(!ct.outgoing(at(PEER), &tcp(40000, 5432), &closed_web, 0));
+        assert!(ct.inbound(at(PEER), &tcp(5432, 40000), &closed_web, 0));
+        // an entry the peer opened gives way to a connection of ours on
+        // the same ports, whose replies then pass
+        assert!(ct.inbound(at(PEER), &tcp(5432, 22), &web, 0));
+        assert!(ct.outgoing(at(PEER), &tcp(22, 5432), &db, 0));
+        assert!(ct.inbound(at(PEER), &tcp(5432, 22), &db, 0));
+        assert_eq!(ct.len(), 3);
+        ct.expire(0);
+        assert_eq!(ct.len(), 3);
+    }
+
+    #[test]
+    fn peers_together_leave_room_for_our_connections() {
+        let ct = Conntrack::new(8, 8);
+        let web = outbound_rules().for_peer(PEER, &["web".into()]);
+        let other: Ipv6Addr = "fd00::3".parse().unwrap();
+        let db = outbound_rules().for_peer(other, &["databases".into()]);
+        // three quarters of the table for connections that peers opened
+        for port in 1..=6 {
+            assert!(ct.inbound(at(PEER), &tcp(port, 22), &web, 0));
+        }
+        assert!(!ct.inbound(at(PEER), &tcp(7, 22), &web, 0));
+        assert!(!ct.inbound(at(other), &tcp(7, 22), &web, 0));
+        // the rest for ours
+        assert!(ct.outgoing(at(other), &tcp(40000, 5432), &db, 0));
+        assert!(ct.outgoing(at(other), &tcp(40001, 5432), &db, 0));
+        assert_eq!(ct.len(), 8);
+        // counted from the table again, the same
+        ct.expire(0);
+        assert_eq!(ct.len(), 8);
+        assert!(!ct.inbound(at(PEER), &tcp(7, 22), &web, 0));
     }
 
     #[test]

@@ -213,16 +213,17 @@ impl RelayState {
     /// As a relay: forget connections that weren't used for a while.
     pub fn expire(&self, tick: u64) {
         let now = (tick / TICKS_PER_SECOND) as u32;
-        let mut removed = 0;
-        self.connections.pin().retain(|_, connection| {
+        let connections = self.connections.pin();
+        connections.retain(|_, connection| {
             let seen = connection.seen.load(Ordering::Relaxed);
-            let keep = now.saturating_sub(seen) < CONNECTION_TIMEOUT_SECS;
-            if !keep {
-                removed += 1;
-            }
-            keep
+            now.saturating_sub(seen) < CONNECTION_TIMEOUT_SECS
         });
-        self.connection_count.fetch_sub(removed, Ordering::Relaxed);
+        // counted again rather than by what `retain` removed: it may ask
+        // about a connection twice, when the table grows meanwhile, and a
+        // count too low would wrap around one day, to a relay that is
+        // full for good
+        self.connection_count
+            .store(connections.len(), Ordering::Relaxed);
     }
 
     /// As a node: whether to accept a datagram `relay` delivers from `peer`.
