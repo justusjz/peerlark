@@ -39,6 +39,8 @@ const PROFILE: &str = r#"
 ; local daemon's) can be reached
 (allow network-outbound (remote ip "*:*"))
 (allow network-inbound (local ip "*:*"))
+; (no network-bind: it receives on the sockets it has, and listens nowhere
+; new)
 ; the C library and Rust's standard library read a few (e.g. the CPU
 ; count), and randomness may come from a device
 (allow sysctl-read)
@@ -184,6 +186,9 @@ mod tests {
         assert_eq!(peer.recv(&mut buf).unwrap(), 3);
         peer.send_to(b"in", before.local_addr().unwrap()).unwrap();
         assert_eq!(before.recv(&mut buf).unwrap(), 2);
+        // but no port of its own to receive on: only what it was given
+        assert!(UdpSocket::bind("127.0.0.1:0").is_err(), "bound a port");
+        assert!(TcpListener::bind("127.0.0.1:0").is_err(), "listens");
         // randomness, threads, the CPU count
         let mut random = [0u8; 16];
         aws_lc_rs::rand::fill(&mut random).unwrap();
