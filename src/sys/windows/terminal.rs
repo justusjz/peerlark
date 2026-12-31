@@ -8,18 +8,40 @@
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
-    os::windows::io::AsRawHandle,
+    os::{raw::c_void, windows::io::AsRawHandle},
     ptr,
+    sync::atomic::{AtomicPtr, AtomicU32, Ordering},
 };
 
-use windows_sys::Win32::System::Console::{
-    CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
-    ReadConsoleW, SetConsoleMode,
+use windows_sys::{
+    Win32::System::Console::{
+        CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
+        ReadConsoleW, SetConsoleCtrlHandler, SetConsoleMode,
+    },
+    core::BOOL,
 };
 use zeroize::Zeroizing;
 
 /// UTF-16 units read per call.
 const CHUNK: usize = 256;
+
+/// The console whose echo is off, and its mode before: for `restore`.
+static HIDDEN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static ORIGINAL: AtomicU32 = AtomicU32::new(0);
+
+/// Ctrl-C, Ctrl-Break or the window's closing end the program without
+/// dropping anything: turn echoing back on first, or the console the user
+/// goes on with shows nothing they type. Runs on a thread of its own, so
+/// only what is safe at any moment; then whatever would have happened.
+unsafe extern "system" fn restore(_: u32) -> BOOL {
+    let console = HIDDEN.load(Ordering::SeqCst);
+    if !console.is_null() {
+        // SAFETY: the console of a `HiddenInput`, which takes this handler
+        // away before it closes it
+        unsafe { SetConsoleMode(console, ORIGINAL.load(Ordering::SeqCst)) };
+    }
+    0
+}
 
 pub struct HiddenInput {
     input: File,
@@ -48,6 +70,11 @@ impl HiddenInput {
         if unsafe { SetConsoleMode(input.as_raw_handle(), original & !ENABLE_ECHO_INPUT) } == 0 {
             return Err(io::Error::last_os_error());
         }
+        ORIGINAL.store(original, Ordering::SeqCst);
+        HIDDEN.store(input.as_raw_handle(), Ordering::SeqCst);
+        // (without it, only an interrupted prompt leaves echoing off)
+        // SAFETY: a function that lives as long as the program
+        unsafe { SetConsoleCtrlHandler(Some(restore), 1) };
         Ok(HiddenInput {
             input,
             output,
@@ -124,6 +151,10 @@ impl Read for HiddenInput {
 
 impl Drop for HiddenInput {
     fn drop(&mut self) {
+        // SAFETY: the function given in `open`; once this returns, it
+        // isn't called anymore
+        unsafe { SetConsoleCtrlHandler(Some(restore), 0) };
+        HIDDEN.store(ptr::null_mut(), Ordering::SeqCst);
         // SAFETY: a live console handle
         unsafe { SetConsoleMode(self.input.as_raw_handle(), self.original) };
         // the Enter that ended the line didn't show

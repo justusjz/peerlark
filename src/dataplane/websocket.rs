@@ -39,11 +39,30 @@ crate::util::counters::counters! {
     }
 }
 
+#[cfg(not(windows))]
+fn listen(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpListener> {
+    std::net::TcpListener::bind(addr)
+}
+
+/// The port is ours alone: Windows lets another program bind it on one of
+/// the addresses with SO_REUSEADDR otherwise, and take the connections
+/// made to that one.
+#[cfg(windows)]
+fn listen(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_exclusive_address(true)?;
+    socket.bind(&addr.into())?;
+    // as the standard library asks for
+    socket.listen(128)?;
+    Ok(socket.into())
+}
+
 /// Bind the listener for WebSocket connections (`websocket_listen`). On
 /// Linux, those it accepts inherit its mark, so that answers don't go into
 /// the tunnel either.
 pub fn bind(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpListener> {
-    let listener = std::net::TcpListener::bind(addr).map_err(|e| {
+    let listener = listen(addr).map_err(|e| {
         std::io::Error::new(
             e.kind(),
             format!("can't listen for WebSocket connections on {addr}: {e}"),
