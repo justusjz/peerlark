@@ -30,7 +30,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked --lib sys:: service:: dataplane::websocket
+      - run: "cargo test --locked --lib sys:: service:: dataplane::websocket"
 
   macos:
     runs-on: macos-15-intel
@@ -43,5 +43,5 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --locked --lib node::seatbelt
+      - run: "cargo test --locked --lib node::seatbelt"
       - run: sudo -E env "PATH=$PATH" cargo test --locked --lib macos_root -- --ignored
