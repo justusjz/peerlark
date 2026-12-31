@@ -165,10 +165,8 @@ compose exec -T b ping -6 -c 3 -W 2 fd00::2 >/dev/null || fail "dev-b can't ping
 
 # a's network blocks UDP, except DNS: after 5 s, its tunnel to the
 # lighthouse goes through Caddy, and b reaches it through the relay. It
-# stops before that, so that b hears of it: b wouldn't connect to it while
-# it still has a tunnel to it.
-compose exec -T a killall peerlark
-sleep 1
+# restarts after that, so that b doesn't hear of it, and still has the
+# tunnel from before when a asks it to connect.
 APID=$(podman inspect -f '{{.State.Pid}}' ${PROJECT}_a_1)
 podman unshare nsenter -t "$APID" -n nft -f - <<EOF
 table inet fw {
@@ -178,6 +176,8 @@ table inet fw {
   }
 }
 EOF
+compose exec -T a killall peerlark
+sleep 1
 podman exec -d ${PROJECT}_a_1 /peerlark run --config /dev.toml
 status() { compose exec -T a /peerlark status --config /dev.toml peer "$1"; }
 for i in $(seq 1 30); do

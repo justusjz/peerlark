@@ -1881,7 +1881,7 @@ a while (recommended: 10 s), it gives up, as when connecting.
 
 The lighthouse passes `connect` on in the Punch, together with the relays of the requester's last
 Report (`relays`, omitted if there are none), and without addresses (`addrs` is empty). A node
-that gets a Punch with `connect`, and has neither a tunnel nor a handshake to the requester,
+that gets a Punch with `connect`, and has no handshake to the requester running,
 starts a handshake to it as if it had queried the requester and got the Punch's `relays` and
 `contact_key` as the Answer (see Connecting). It ignores `addrs` (lighthouses up to 0.2.2 still send them) and sends no
 PUNCH packets: a requester that can't send UDP can't receive it either, so its addresses are of
@@ -1890,6 +1890,15 @@ requester chose, as an initiator, which nothing limits the way a responder is li
 gives up the case where the requester can't reach the Internet over UDP but could reach the peer
 on a LAN.) It does so at most once per requester in a while (recommended: 10 s), and for at most a
 few requesters at once (recommended: 16); further Punches with `connect` are ignored.
+
+It also does so if it has a tunnel to the requester: a node only asks while it has none, so the
+requester lost it, and couldn't say so (e.g. it restarted, or moved to a network that blocks UDP).
+A node with nothing to send wouldn't notice until the tunnel expires (see Lifecycle), and the
+requester couldn't reach it until then. The old tunnel stays until the new one takes its place, as
+in a rekey, so a lighthouse that sends such a Punch without having been asked costs a handshake, and
+moves the tunnel to a relay until a Probe finds the direct path again (see Path Migration). Only if
+the node has a tunnel to the requester that is newer than a while (recommended: 10 s, as long as a
+requester waits), it ignores the Punch: the request probably crossed with that tunnel's handshake.
 
 The relays forward the peer's handshake because the requester is registered with them, and the
 requester accepts it through its own relays, so neither rule changes (see Relays). The peer

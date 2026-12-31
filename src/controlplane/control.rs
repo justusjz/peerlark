@@ -4626,7 +4626,7 @@ impl<'n, 'a> Control<'n, 'a> {
                     // a requester that asks to be connected to can't take
                     // UDP: its relays only (lighthouses up to 0.2.2 still
                     // send addresses)
-                    None if connect => self.reverse_connect(overlay, relays, now),
+                    _ if connect => self.reverse_connect(overlay, relays, now),
                     None => self.punch(addrs, now),
                     Some(Path::Indirect) => {
                         // our own rounds come later: the requester's Query
@@ -5322,6 +5322,12 @@ impl<'n, 'a> Control<'n, 'a> {
     /// us, at `addrs` and through `relays` (its relays): as if we had asked
     /// for it and got them as the answer. Once per requester in
     /// `REVERSE_CONNECT_WAIT`, for at most `MAX_REVERSE_CONNECTS` at once.
+    ///
+    /// Also with a tunnel to it: it only asks without one, so ours is one
+    /// it lost without telling us (e.g. it restarted, or its network blocks
+    /// UDP now), which we'd only notice once we send something. It stays
+    /// until the new one takes over. Not if it's as new as the request may
+    /// be old, though: then they crossed.
     fn reverse_connect(&mut self, requester: Ipv6Addr, relays: Vec<Ipv6Addr>, now: Instant) {
         if relays.is_empty() {
             return;
@@ -5329,11 +5335,12 @@ impl<'n, 'a> Control<'n, 'a> {
         if self.is_ours(requester) || self.connecting(requester) {
             return;
         }
-        if self
-            .peers
-            .get(&requester)
-            .is_some_and(|p| !p.initiating.is_empty())
-        {
+        if self.peers.get(&requester).is_some_and(|p| {
+            !p.initiating.is_empty()
+                || p.tunnels
+                    .iter()
+                    .any(|t| now < t.established + REVERSE_CONNECT_WAIT)
+        }) {
             return;
         }
         // those that ended (handshakes included) don't count anymore

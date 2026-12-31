@@ -6402,6 +6402,55 @@ fn reverse_connect_through_the_relay() {
     assert_eq!(sim.payloads(1), [b"reply".to_vec()]);
 }
 
+/// A loses its tunnel to B, and UDP, without B hearing of it. B, which has
+/// nothing to send, still has the tunnel, but connects when A asks.
+#[test]
+fn reverse_connect_replaces_a_lost_tunnel() {
+    let mut sim = websocket_net(|_, _| {});
+    sim.udp_off.clear();
+    sim.advance(Duration::from_secs(2));
+    sim.send(1, 2, b"over UDP");
+    sim.advance(Duration::from_secs(60));
+    assert_eq!(sim.payloads(2), [b"over UDP".to_vec()]);
+    assert!(matches!(path(&sim, 2, 1), Some(Endpoint::Udp(_))));
+
+    sim.udp_off.push(1);
+    sim.restart(1);
+    sim.advance(Duration::from_secs(7));
+    assert!(sim.nodes[1].control.reverse_connects(sim.nodes[0].overlay));
+    assert_eq!((sim.tunnels(1, 2), sim.tunnels(2, 1)), (0, 1));
+    sim.send(1, 2, b"through the relay");
+    sim.advance(Duration::from_secs(2));
+    assert_eq!(
+        sim.payloads(2),
+        [b"over UDP".to_vec(), b"through the relay".to_vec()]
+    );
+    assert!(path(&sim, 2, 1).is_some_and(|e| e.is_relayed()));
+    sim.send(2, 1, b"reply");
+    sim.advance(Duration::from_secs(1));
+    assert_eq!(sim.payloads(1), [b"reply".to_vec()]);
+}
+
+/// A request that crossed with the tunnel's handshake starts no other one.
+#[test]
+fn reverse_connects_leave_new_tunnels_alone() {
+    let mut sim = websocket_net(|_, _| {});
+    sim.advance(Duration::from_secs(6));
+    sim.send(2, 1, b"hello");
+    sim.advance(Duration::from_secs(1));
+    assert_eq!(sim.tunnels(2, 1), 1);
+    let ask = |sim: &mut Sim| {
+        let (a, now) = (sim.nodes[1].overlay, sim.now);
+        let b = &mut sim.nodes[2].control;
+        let started = b.handshake_counters.started;
+        b.reverse_connect(a, vec!["fd00::1".parse().unwrap()], now);
+        b.handshake_counters.started - started
+    };
+    assert_eq!(ask(&mut sim), 0);
+    sim.advance(REVERSE_CONNECT_WAIT);
+    assert_eq!(ask(&mut sim), 1);
+}
+
 #[test]
 fn reverse_connects_give_up() {
     let mut sim = websocket_net(|_, _| {});
