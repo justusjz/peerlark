@@ -1,0 +1,107 @@
+# The ProVerif model extracted from the handshake code (see
+# verification/hax/README.md): hax translates
+# src/controlplane/handshake.rs, ProVerif checks the result, and the
+# mutants show that the model notices checks that are gone. A change to
+# the handshake that hax can't translate, or that the roles don't follow,
+# fails here; without this, nobody would notice that the proofs are no
+# longer about the code.
+#
+# Installing OCaml, hax and ProVerif takes about half an hour, so it only
+# runs when the handshake, what it uses, or the model changes, weekly (the
+# runners change without a commit), or by hand. The one slow query
+# (hidden_agreement.pv, about 40 minutes) only runs weekly and by hand.
+# Actions are pinned like in ci.yml; hax, which has no releases the
+# backend could be pinned to, by its commit.
+name: verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/controlplane/handshake.rs"
+      - "src/controlplane/kem.rs"
+      - "src/controlplane/psk.rs"
+      - "crates/weft-enroll/src/cert.rs"
+      - "crates/weft-enroll/src/sign.rs"
+      - "src/lib.rs"
+      - "verification/hax/**"
+      - ".github/workflows/verification.yml"
+  pull_request:
+    paths:
+      - "src/controlplane/handshake.rs"
+      - "src/controlplane/kem.rs"
+      - "src/controlplane/psk.rs"
+      - "crates/weft-enroll/src/cert.rs"
+      - "crates/weft-enroll/src/sign.rs"
+      - "src/lib.rs"
+      - "verification/hax/**"
+      - ".github/workflows/verification.yml"
+  schedule:
+    # on the default branch only; an odd minute, as in advisories.yml
+    - cron: "41 3 * * 2"
+  workflow_dispatch:
+
+# A newer push to a pull request stops the runs of older ones. Not on main, where
+# each run is in a group of its own: a group would also drop waiting runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  proverif:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      # the one verification/hax/README.md names
+      HAX_COMMIT: 279a402fe945ff9d01c49f18fd55477b9a340d7d
+      OPAMYES: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # libgtk2.0-dev: ProVerif's package builds its (unused) interface too
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y opam jq nodejs m4 pkg-config libgmp-dev libgtk2.0-dev
+      - run: |
+          set -eu
+          opam init --bare --no-setup --disable-sandboxing
+          opam switch create hax 5.4.1
+      # hax builds itself with the toolchain its rust-toolchain.toml names,
+      # which rustup installs, and uses it for the extraction too
+      - run: |
+          set -eu
+          git init -q "$RUNNER_TEMP/hax"
+          cd "$RUNNER_TEMP/hax"
+          git fetch -q --depth 1 https://github.com/cryspen/hax "$HAX_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$HAX_COMMIT"
+          eval "$(opam env --switch=hax --set-switch)"
+          ./setup.sh -j "$(nproc)"
+          echo "HAX_DIR=$RUNNER_TEMP/hax" >> "$GITHUB_ENV"
+      - run: |
+          set -eu
+          eval "$(opam env --switch=hax --set-switch)"
+          opam install proverif.2.05
+      - run: |
+          set -eu
+          eval "$(opam env --switch=hax --set-switch)"
+          verification/hax/extract.sh
+          verification/hax/check.sh
+      # one at a time: an extraction and a ProVerif run each take a few
+      # gigabytes
+      - run: |
+          set -eu
+          eval "$(opam env --switch=hax --set-switch)"
+          verification/hax/mutants.py
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          ANALYSES: hidden_agreement
+          TIMEOUT: "5400"
+        run: |
+          set -eu
+          eval "$(opam env --switch=hax --set-switch)"
+          verification/hax/check.sh

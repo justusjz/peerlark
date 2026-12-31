@@ -162,7 +162,9 @@ PSKs, or leaked ephemeral keys. What it adds is the link to the code.
 Install hax (with its OCaml engine; see hax's README: `opam`, OCaml 5.4.1,
 `./setup.sh`, with `~/.cargo/bin` on `PATH` while the engine builds) and
 ProVerif (2.05 was used). hax's ProVerif backend changes what it prints from
-one version to the next: commit 279a402 was used last. Then, from anywhere:
+one version to the next: commit 279a402 was used last, and is the one
+`.github/workflows/verification.yml` installs, which runs all of this when
+the handshake or the model changes, and weekly. Then, from anywhere:
 
 ```
 eval $(opam env --switch=hax)
