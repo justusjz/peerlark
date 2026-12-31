@@ -144,7 +144,7 @@ BitLocker or device encryption on such a computer. The sandbox
 works as on Linux, with two processes: the node runs in a Less Privileged AppContainer, from
 which it can open practically nothing (no files, no registry beyond what Winsock needs to read,
 no other processes; it may ask Windows to check the enrollment server's certificate), and in a job object that ends it with the parent and lets it start no
-processes; Windows has no log mode for that, so `sandbox` is `true` or `false`. The AppContainer
+processes and use nothing of the desktop (the clipboard, other programs' windows, the system's settings); Windows has no log mode for that, so `sandbox` is `true` or `false`. The AppContainer
 needs read and execute access to `peerlark.exe`, which it has in `Program Files`; elsewhere, grant it
 with `icacls peerlark.exe /grant *S-1-15-2-2:RX`. Peerlark needs Administrator rights there, for its TUN
 adapter: a Wintun adapter (named after `tun_name`, `weft` by default; a further network's is named after the network, too, e.g. `weft work`), whose driver comes with
@@ -176,8 +176,8 @@ messages to applications, so path MTU discovery relies on probing alone.
 On macOS (experimental, tested only in CI so far), the same holds for `lock_memory`: it must be
 `false` (macOS encrypts its swap, so keys swapped out aren't readable from the disk). The sandbox
 works with two processes as on Linux: the node stops being root (it becomes `nobody`) and enters a
-Seatbelt profile (the mechanism behind macOS's app sandbox) that allows only sockets: no files, no
-programs; there is no log mode, so `sandbox` is `true` or `false`. macOS deprecated the call
+Seatbelt profile (the mechanism behind macOS's app sandbox) that allows only sockets, and no ports
+of its own choosing on them: no files, no programs; there is no log mode, so `sandbox` is `true` or `false`. macOS deprecated the call
 behind it (`sandbox_init`) long ago, though it still works and browsers still rely on it; should a
 future macOS drop it, the node refuses to start rather than run without its sandbox.
 Peerlark needs root for its TUN device, a `utun` device, named by the system unless `tun_name` says
