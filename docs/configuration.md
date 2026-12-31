@@ -878,6 +878,10 @@ DNS. While there are zones, it looks every 5 seconds whether they changed, e.g. 
 to another network, and whether something else changed the system's settings, and then sets them up
 again.
 
+The system's tools for this (`resolvectl`, `nmcli`, `resolvconf`) are found in `PATH`, but only in
+directories that nobody but root, or the user Peerlark runs as, can write to (the directories above
+them too): whoever starts Peerlark with another `PATH` can't have it run a program of their own.
+
 **`/etc/resolv.conf`:** Peerlark keeps the file as it was in `/etc/resolv.conf.before-weft` (a symbolic
 link stays one), and takes the `search` and `options` lines over. NetworkManager and DHCP clients
 may go on writing it: Peerlark takes the servers they write, and puts its own back.

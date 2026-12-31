@@ -23,6 +23,8 @@ pub mod pipe_event;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod process;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub mod program;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub mod resolv_conf;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub mod resolvconf;

@@ -18,7 +18,10 @@ use std::{
 
 use crate::{
     node::dns::parse_resolv_conf,
-    sys::unix::resolv_conf::{Owner, header, owner},
+    sys::unix::{
+        program,
+        resolv_conf::{Owner, header, owner},
+    },
 };
 
 /// There while it runs its dnsmasq.
@@ -31,12 +34,11 @@ const FILE: &str = "/etc/NetworkManager/dnsmasq.d/weft.conf";
 /// without us; and we can set it up.
 pub fn is_asked(resolv_conf: &str) -> bool {
     let servers = parse_resolv_conf(resolv_conf, |_| None);
-    let path = std::env::var_os("PATH").unwrap_or_default();
     !servers.is_empty()
         && servers.iter().all(|s| s.ip().is_loopback())
         && Path::new(RUNNING).exists()
         && Path::new(DIRECTORY).is_dir()
-        && std::env::split_paths(&path).any(|dir| dir.join("nmcli").is_file())
+        && program::find("nmcli").is_some()
 }
 
 /// Have it ask `servers`, through `interface`, for the names in `zones`.
@@ -93,7 +95,9 @@ fn contents(interface: &str, process: u32, servers: &[IpAddr], zones: &[String])
 
 /// Restart the dnsmasq: it reads the files only then.
 fn reload() -> io::Result<()> {
-    let output = Command::new("nmcli")
+    let nmcli = program::find("nmcli")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "nmcli isn't installed"))?;
+    let output = Command::new(nmcli)
         .args(["general", "reload", "dns-full"])
         .env("LC_ALL", "C")
         .stdin(Stdio::null())

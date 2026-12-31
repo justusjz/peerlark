@@ -19,6 +19,7 @@ use std::{
 };
 
 use super::{netlink, network_manager};
+use crate::sys::unix::program;
 use crate::{
     node::dns::parse_resolv_conf,
     sys::{
@@ -96,8 +97,7 @@ fn check_resolved() -> Result<(), String> {
     if !Path::new(SERVERS).exists() {
         return Err("systemd-resolved isn't running".into());
     }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    if !std::env::split_paths(&path).any(|dir| dir.join("resolvectl").is_file()) {
+    if program::find("resolvectl").is_none() {
         return Err("resolvectl, which sets up systemd-resolved, isn't installed".into());
     }
     Ok(())
@@ -246,7 +246,9 @@ pub fn clear(name: &str) -> io::Result<()> {
 }
 
 fn resolvectl(args: &[String]) -> io::Result<()> {
-    let output = Command::new("resolvectl")
+    let resolvectl = program::find("resolvectl")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "resolvectl isn't installed"))?;
+    let output = Command::new(resolvectl)
         .args(args)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())

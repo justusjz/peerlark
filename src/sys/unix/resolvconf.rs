@@ -21,7 +21,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-use super::resolv_conf::{Owner, ResolvConf, header, owner};
+use super::{
+    program,
+    resolv_conf::{Owner, ResolvConf, header, owner},
+};
 use crate::node::dns::parse_resolv_conf;
 
 /// How openresolv starts each file it writes.
@@ -48,6 +51,12 @@ pub enum Resolvconf {
 
 use Resolvconf::{Debian, Openresolv};
 
+/// `resolvconf`, where `program::find` has it. If it's gone since
+/// `installed` found it, running it fails, as for any other reason.
+fn command() -> Command {
+    Command::new(program::find("resolvconf").unwrap_or_else(|| "/nonexistent/resolvconf".into()))
+}
+
 impl Resolvconf {
     /// The one that wrote `/etc/resolv.conf`, if any. Not if programs ask
     /// a DNS server on this machine: that one gets its servers from
@@ -71,10 +80,7 @@ impl Resolvconf {
     /// The one that's installed. systemd-resolved has a command with that
     /// name, too, which isn't either.
     fn installed() -> Option<Resolvconf> {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let command = std::env::split_paths(&path)
-            .map(|dir| dir.join("resolvconf"))
-            .find(|c| c.is_file())?;
+        let command = program::find("resolvconf")?;
         if fs::canonicalize(command).ok()?.ends_with("resolvectl") {
             None
         } else if Path::new(DEBIAN_LIST).exists() {
@@ -122,7 +128,7 @@ impl Resolvconf {
             String::from_utf8_lossy(&output.map(|o| o.stdout).unwrap_or_default()).into_owned()
         };
         match self {
-            Openresolv => sections(&output(Command::new("resolvconf").arg("-l"))),
+            Openresolv => sections(&output(command().arg("-l"))),
             Debian => {
                 let records = Path::new(DEBIAN_RECORDS);
                 if !records.is_dir() {
@@ -178,7 +184,7 @@ impl Resolvconf {
         {
             return Ok(false);
         }
-        let mut command = Command::new("resolvconf");
+        let mut command = command();
         if self == Openresolv {
             command.arg("-x");
         }
@@ -213,7 +219,7 @@ impl Resolvconf {
     }
 
     fn delete(self, record: &str) -> io::Result<()> {
-        let mut command = Command::new("resolvconf");
+        let mut command = command();
         if self == Openresolv {
             // already gone is fine, as it is for Debian's
             command.arg("-f");

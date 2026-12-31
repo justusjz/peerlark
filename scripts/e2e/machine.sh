@@ -18,7 +18,11 @@ BIN=$(realpath "$1")
 SERVER_BIN=$(realpath "${SERVER_BIN:-$(dirname "$BIN")/peerlark-server}")
 WORK=$(mktemp -d)
 # never the host's systemd-resolved
-export PATH="$(dirname "$(realpath "$0")")/fake:$PATH"
+# a copy that only we can write to, whatever the checkout's modes are:
+# Peerlark runs no tools from anywhere else (src/sys/unix/program.rs)
+mkdir -m 755 "$WORK/fake"
+install -m 755 "$(dirname "$(realpath "$0")")/fake/resolvectl" "$WORK/fake/"
+export PATH="$WORK/fake:$PATH"
 cd "$WORK"
 PIDS=
 # also when something fails: the namespaces' processes hold our output open

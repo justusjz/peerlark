@@ -60,7 +60,11 @@ SCENARIO=${SCENARIO:-basic}
 WORK=$(mktemp -d)
 cd "$WORK"
 # never the host's systemd-resolved
-export PATH="$DIR/fake:$PATH" RESOLVECTL_LOG="$WORK/resolvectl.log"
+# a copy that only we can write to, whatever the checkout's modes are:
+# Peerlark runs no tools from anywhere else (src/sys/unix/program.rs)
+mkdir -m 755 "$WORK/fake"
+install -m 755 "$DIR/fake/resolvectl" "$WORK/fake/"
+export PATH="$WORK/fake:$PATH" RESOLVECTL_LOG="$WORK/resolvectl.log"
 # whether zones can be used here: as Weft sees it, from the host's files
 RESOLVED=
 [ "$(grep '^nameserver' /etc/resolv.conf)" = "nameserver 127.0.0.53" ] &&
