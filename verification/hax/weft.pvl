@@ -38,15 +38,15 @@ letfun weft__controlplane__handshake__wire__concat(parts: bitstring) = parts.
 
 (* ---------------------------------------- Encryption of hidden messages *)
 
-(* An AEAD with a fresh nonce, over the key, the associated data and the
-   message: opening with another key or other associated data fails. The
-   padding isn't modelled (lengths aren't, symbolically). *)
-fun aead(bitstring, bitstring, bitstring, bitstring): bitstring.  (* key, ad, nonce, message *)
-reduc forall k: bitstring, ad: bitstring, n: bitstring, m: bitstring;
-  aead_open(k, ad, aead(k, ad, n, m)) = m.
+(* An AEAD over the key, the associated data and the message: opening
+   with another key or other associated data fails. Neither the nonce nor
+   the padding is modelled: no query looks at whether two ciphertexts are
+   the same message, or at lengths. *)
+fun aead(bitstring, bitstring, bitstring): bitstring.  (* key, ad, message *)
+reduc forall k: bitstring, ad: bitstring, m: bitstring;
+  aead_open(k, ad, aead(k, ad, m)) = m.
 letfun weft__controlplane__handshake__wire__seal(k: bitstring, ad: bitstring, m: bitstring) =
-  new n: bitstring;
-  aead(k, ad, n, m).
+  aead(k, ad, m).
 letfun weft__controlplane__handshake__wire__open(k: bitstring, ad: bitstring, c: bitstring) =
   let m = aead_open(k, ad, c) in Some(m) else None().
 (* keys that are wiped when dropped are the keys *)

@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs ProVerif on the extracted model (target/hax/proverif, or the
 # directory given as the first argument) with weft.pvl and roles.pvl, for
-# each analysis (core.pv, psk.pv; or those named in ANALYSES), and compares
-# the verdicts with the expected ones (see README.md).
+# each analysis (core.pv, psk.pv, hidden.pv; or those named in ANALYSES), and
+# compares the verdicts with the expected ones (see README.md).
 set -eu
 cd "$(dirname "$0")"
 : "${HAX_DIR:?set HAX_DIR to the hax checkout}"
@@ -19,10 +19,14 @@ expected_core=${EXPECTED_core:-"true true true true true true true false false f
 # true), PSK downgrade without signatures (false), both roles complete with
 # the PSK (reachability: false)
 expected_psk=${EXPECTED_psk:-"true true true true true true true false false false"}
+# hidden.pv's: secrecy (initiator: both keys, responder: both keys), the
+# responder's injective agreement, no AEAD downgrade, both roles complete
+# (reachability: false)
+expected_hidden=${EXPECTED_hidden:-"true true true true true true false false"}
 
 ./split.py "$ex/lib.pvl" "$ex"
 status=0
-for analysis in ${ANALYSES:-core psk}; do
+for analysis in ${ANALYSES:-core psk hidden}; do
   echo "== $analysis.pv"
   out=$(timeout 600 proverif -lib "$lib/primitives" -lib "$lib/result" \
     -lib "$lib/cryptolib" -lib "$ex/types" -lib weft -lib "$ex/functions" \

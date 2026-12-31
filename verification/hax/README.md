@@ -10,14 +10,16 @@ so the proofs follow the code, not a description of it.
 
 ## How it works
 
-- `extract.sh` runs hax on the handshake core: `Initiator::start`,
-  `Initiator::check_message_2` and `accept`, `respond_with` (what `respond`
-  does), and `Responder::open_message_3`, `check_message_3` and `accept`,
-  with the types they use. Every Rust function becomes a ProVerif function,
+- `extract.sh` runs hax on the handshake core: `Initiator::start` and
+  `start_hidden`, `Initiator::check_message_2` and `accept`, `respond_with`
+  and `respond_hidden_with` (what `respond` and `respond_hidden` do), and
+  `Responder::open_message_3`, `check_message_3` and `accept`, with the
+  types they use. Every Rust function becomes a ProVerif function,
   every value a `bitstring`. The output goes to `target/hax/proverif`.
 - `weft.pvl` models by hand what the extraction leaves out (it replaces the
   extracted `missingdecl.pvl`): signatures, the KEM, the key schedule,
-  certificates, the CBOR encoding, PSK lookups and the caller's callbacks.
+  certificates, the CBOR encoding, the encryption of hidden messages, PSK
+  lookups and the caller's callbacks.
 - `roles.pvl` has the roles: processes that call the extracted functions
   and exchange their messages over the public channel. Whether a node
   sends, accepts or requires the PSK are parameters of its roles.
@@ -25,6 +27,9 @@ so the proofs follow the code, not a description of it.
   properties, with nodes that run every combination of sending, accepting
   and requiring the PSK. They are separate since following the PSK
   branches of the code makes every query slower.
+- `hidden.pv` has the hidden handshake: its own roles (the certificate of
+  message 3 is verified between `open_message_3` and `check_message_3`, as
+  the caller does) and the core properties for them.
 - `check.sh` runs ProVerif on both and compares the verdicts with the
   expected ones.
   `split.py` puts the extracted type declarations first, since `weft.pvl`
@@ -75,6 +80,19 @@ With the PSK (`psk.pv`, and one PSK the attacker can reveal):
   Tamarin model's `psk_downgrade_without_signatures`).
 - Both roles can complete with the PSK.
 
+For the hidden handshake (`hidden.pv`, without a PSK, and with the open
+key as every node's contact key, which the attacker has):
+
+- **Secrecy with forward secrecy** and **injective agreement** for the
+  responder, as above: the initiator is the one in the certificate of
+  message 3. **No AEAD downgrade**, and both roles can complete.
+- Not checked: that the responder signed what the initiator accepted
+  (agreement on message 1 and the body of message 2). ProVerif doesn't
+  finish on that query here, within three quarters of an hour; the
+  initiator's secrecy, which depends on the same signature, is proved.
+- Not modelled: what the encryption is for, hiding who talks to whom (an
+  equivalence), and contact keys the attacker doesn't have.
+
 These are the properties of the Tamarin model's PSK lemmas; the core
 properties above (secrecy under the signatures, agreement on what was
 signed) are checked without the PSK.
@@ -121,6 +139,9 @@ PSKs, or leaked ephemeral keys. What it adds is the link to the code.
   function's result wrongly may leak something, which ProVerif then reports
   as an attack (functions with a `&mut` argument return it along with their
   result, as `respond_with` does with its policy).
+- For the same reason a boolean of a decoded message can be any value, for
+  which a `match` on it has no arm: the initiator's role only goes on with
+  a message 2 whose `psk` is true or false, as decoding guarantees.
 - Inherent impls are named by their position in the file (`Impl_1` is
   `Initiator`, `Impl_2` is `Responder`); moving code around can change the
   names `roles.pvl` uses.
@@ -139,7 +160,8 @@ PSKs, or leaked ephemeral keys. What it adds is the link to the code.
 
 Install hax (with its OCaml engine; see hax's README: `opam`, OCaml 5.4.1,
 `./setup.sh`, with `~/.cargo/bin` on `PATH` while the engine builds) and
-ProVerif (2.05 was used). Then, from anywhere:
+ProVerif (2.05 was used). hax's ProVerif backend changes what it prints from
+one version to the next: commit 279a402 was used last. Then, from anywhere:
 
 ```
 eval $(opam env --switch=hax)
@@ -149,6 +171,6 @@ HAX_DIR=/path/to/hax verification/hax/mutants.py
 ```
 
 The extraction takes about a minute (it builds the crate with hax's
-toolchain), ProVerif about a minute and a half for both analyses
+toolchain), ProVerif about a minute and a half for the three analyses
 (`ANALYSES=core` runs one); the mutants take about seven minutes, as each
 one is extracted again in a temporary worktree.
