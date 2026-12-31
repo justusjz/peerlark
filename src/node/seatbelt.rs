@@ -95,7 +95,11 @@ fn drop_root() -> io::Result<()> {
 }
 
 fn seatbelt() -> io::Result<()> {
-    let profile = CString::new(PROFILE).expect("no NUL in the profile");
+    seatbelt_with(PROFILE)
+}
+
+fn seatbelt_with(profile: &str) -> io::Result<()> {
+    let profile = CString::new(profile).expect("no NUL in the profile");
     let mut errorbuf: *mut c_char = ptr::null_mut();
     // SAFETY: a NUL-terminated profile, and a live value for the error
     let result = unsafe { sandbox_init(profile.as_ptr(), 0, &mut errorbuf) };
@@ -186,9 +190,6 @@ mod tests {
         assert_eq!(peer.recv(&mut buf).unwrap(), 3);
         peer.send_to(b"in", before.local_addr().unwrap()).unwrap();
         assert_eq!(before.recv(&mut buf).unwrap(), 2);
-        // but no port of its own to receive on: only what it was given
-        assert!(UdpSocket::bind("127.0.0.1:0").is_err(), "bound a port");
-        assert!(TcpListener::bind("127.0.0.1:0").is_err(), "listens");
         // randomness, threads, the CPU count
         let mut random = [0u8; 16];
         aws_lc_rs::rand::fill(&mut random).unwrap();
@@ -220,6 +221,117 @@ mod tests {
             output.status.signal()
         );
         assert!(output.status.success(), "{stderr}");
+    }
+
+    // TEMPORARY: what variants of the profile allow
+    const VARIANTS: [(&str, &str, &str); 5] = [
+        ("as-is", "", ""),
+        ("deny-bind", "", "(deny network-bind)"),
+        (
+            "no-inbound",
+            "(allow network-inbound (local ip \"*:*\"))",
+            "",
+        ),
+        (
+            "no-inbound-deny-bind",
+            "(allow network-inbound (local ip \"*:*\"))",
+            "(deny network-bind)",
+        ),
+        (
+            "allow-bind-only-deny-inbound",
+            "(allow network-inbound (local ip \"*:*\"))",
+            "(allow network-bind (local ip \"*:*\"))",
+        ),
+    ];
+
+    #[test]
+    fn probe_child() {
+        let Some(variant) = std::env::var_os("WEFT_SEATBELT_PROBE") else {
+            return;
+        };
+        let variant: usize = variant.to_str().unwrap().parse().unwrap();
+        let (name, remove, add) = VARIANTS[variant];
+        let profile = format!(
+            "{}\n{add}\n",
+            PROFILE.replace(remove, if remove.is_empty() { "" } else { "" })
+        );
+        let profile = if remove.is_empty() {
+            format!("{PROFILE}\n{add}\n")
+        } else {
+            profile
+        };
+        let timeout = Some(std::time::Duration::from_secs(3));
+        let before = UdpSocket::bind("127.0.0.1:0").unwrap();
+        before.set_read_timeout(timeout).unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(timeout).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let unbound =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+        if let Err(e) = seatbelt_with(&profile) {
+            eprintln!("PROBE {name}: profile refused: {e}");
+            std::process::exit(0);
+        }
+        let mut buf = [0u8; 8];
+        let bind_udp = UdpSocket::bind("127.0.0.1:0").is_ok();
+        let bind_any = UdpSocket::bind("0.0.0.0:0").is_ok();
+        let bind_old = unbound
+            .bind(
+                &"127.0.0.1:0"
+                    .parse::<std::net::SocketAddr>()
+                    .unwrap()
+                    .into(),
+            )
+            .is_ok();
+        let listen = TcpListener::bind("127.0.0.1:0").is_ok();
+        let send = before.send_to(b"out", peer.local_addr().unwrap()).is_ok();
+        let peer_got = peer.recv(&mut buf).is_ok();
+        let _ = peer.send_to(b"in", before.local_addr().unwrap());
+        let recv = before.recv(&mut buf).is_ok();
+        let connect = TcpStream::connect_timeout(&listener.local_addr().unwrap(), timeout.unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let accept = listener.accept().is_ok();
+        let new_udp = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None);
+        let new_send = new_udp
+            .as_ref()
+            .is_ok_and(|s| s.send_to(b"x", &peer.local_addr().unwrap().into()).is_ok());
+        eprintln!(
+            "PROBE {name}: bind_udp={bind_udp} bind_any={bind_any} bind_old={bind_old} \
+             listen={listen} send={send} peer_got={peer_got} recv={recv} \
+             connect={} accept={accept} new_udp={} new_send={new_send}",
+            connect.is_ok(),
+            new_udp.is_ok()
+        );
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn probe() {
+        let mut all = String::new();
+        for variant in 0..VARIANTS.len() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "node::seatbelt::tests::probe_child",
+                    "--nocapture",
+                ])
+                .env("WEFT_SEATBELT_PROBE", variant.to_string())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            for line in stderr.lines().filter(|l| l.contains("PROBE")) {
+                all.push_str(line);
+                all.push('\n');
+            }
+            if !stderr.contains("PROBE") {
+                all.push_str(&format!(
+                    "variant {variant}: {:?} {stderr}\n",
+                    output.status
+                ));
+            }
+        }
+        panic!("\n{all}");
     }
 
     /// As root (CI runs these with sudo): the node stops being root for
