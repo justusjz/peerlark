@@ -165,7 +165,7 @@ impl Loaded {
         let mut config = Config::parse(&text).map_err(context)?;
         before_files(&config)?;
         config.set_system_dns(super::resolver::check().err());
-        config.no_default_route = crate::sys::default_route::check().err();
+        config.check_default_route();
         // before the parent drops it
         #[cfg(target_os = "linux")]
         if let Some(missing) = super::sandbox::missing_capability() {

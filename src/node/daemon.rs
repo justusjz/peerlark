@@ -159,7 +159,7 @@ fn run_node(config_path: &Path) -> io::Result<()> {
     // everything from the file system the node needs, now
     privsep::parent::secure_enrollment(&config)?;
     config.set_system_dns(super::resolver::check().err());
-    config.no_default_route = sys::default_route::check().err();
+    config.check_default_route();
     config.finish_renewal();
     config.warn_exposed_secrets();
     config.read_files(files::read_secret)?;
@@ -463,7 +463,7 @@ fn reload(path: &Path) -> io::Result<Config> {
     warn_if_readable(path, &config);
     privsep::parent::secure_enrollment(&config)?;
     config.set_system_dns(super::resolver::check().err());
-    config.no_default_route = sys::default_route::check().err();
+    config.check_default_route();
     config.finish_renewal();
     config.warn_exposed_secrets();
     config.read_files(files::read_secret)?;

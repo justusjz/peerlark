@@ -29,3 +29,5 @@ jobs:
         if: always()
       - run: sudo python3 -I scripts/e2e/dns_system.py target/release/peerlark
         if: always()
+      - run: sudo python3 -I scripts/e2e/full_tunnel_system.py target/release/peerlark
+        if: always()

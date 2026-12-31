@@ -1400,6 +1400,8 @@ one in the configuration is an error.
 - **Peerlark's own packets** (to its peers, WebSocket URLs, the enrollment server, and the DNS
   servers it asks itself, `dns_servers` or the system's) stay in the underlying network. If the
   computer moves to another one, they do as well, within a few seconds.
+  On macOS, this needs `listen` with an IPv6 address (as it is by default; `[::]` takes IPv4 too):
+  with an IPv4 address there, Peerlark takes no default route, and says so.
 - **The local network** stays in reach directly, since its route is more specific; so do the
   networks of other VPNs. Any route that is more specific than the default one wins the same way,
   whoever set it: the local network hands out routes itself (with DHCP, or IPv6 router

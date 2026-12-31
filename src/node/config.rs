@@ -1552,6 +1552,24 @@ impl Config {
         self.read_with(false, read)
     }
 
+    /// Find out whether the system can have a default route through this
+    /// node's networks (`no_default_route`).
+    pub fn check_default_route(&mut self) {
+        self.no_default_route = crate::sys::default_route::check().err();
+        // a socket bound to an IPv4 address can't be bound to an interface
+        // there anymore (see `sys::underlay`), so it would follow the
+        // default route itself, into the tunnel
+        if cfg!(target_os = "macos") && self.listen.is_ipv4() {
+            self.no_default_route.get_or_insert_with(|| {
+                format!(
+                    "on macOS, a node that listens on an IPv4 address can't keep its own \
+                     packets out of such a route (listen = \"[::]:{}\" works)",
+                    self.listen.port()
+                )
+            });
+        }
+    }
+
     fn read_with(
         &mut self,
         secrets: bool,

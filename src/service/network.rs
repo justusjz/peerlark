@@ -78,7 +78,7 @@ pub(crate) fn fill_from(
     let rules = std::mem::take(&mut config.inbound);
     network.inbound = rules.into_iter().map(Rule::from).collect();
     config.set_system_dns(no_resolver);
-    config.no_default_route = crate::sys::default_route::check().err();
+    config.check_default_route();
     // not the keys: any user asks for this, every few seconds, and
     // showing a network takes none. Nor `Config::finish_renewal`: moving
     // the new key is the node's to do, which fails to take a renewal's
