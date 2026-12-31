@@ -13,7 +13,7 @@ name: CI
 
 on:
   push:
-    branches: [main, claude/gracious-maxwell-sw30gn]
+    branches: [main]
     paths-ignore:
       - "docs/**"
       - "**/*.md"
