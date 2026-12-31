@@ -47,3 +47,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: "cargo test --locked --lib node::seatbelt"
       - run: sudo -E env "PATH=$PATH" cargo test --locked --lib macos_root -- --ignored
+      # once, for the profile's change: real nodes in the sandbox
+      - run: cargo build --release --locked
+      - run: sudo scripts/e2e/macos.sh target/release/peerlark
+      - run: sudo python3 -I scripts/e2e/dns_system.py target/release/peerlark
+      - run: sudo python3 -I scripts/e2e/full_tunnel_system.py target/release/peerlark
