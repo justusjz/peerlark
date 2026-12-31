@@ -32,3 +32,9 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: "cargo test --locked --lib -- sys:: service:: dataplane::websocket"
 
+      # once: real sandboxed nodes, for the job object's restrictions
+      - run: cargo build --release --locked
+      - run: python -I scripts/e2e/dns_system.py target/release/peerlark.exe
+        shell: bash
+      - run: python -I scripts/e2e/full_tunnel_system.py target/release/peerlark.exe
+        shell: bash
