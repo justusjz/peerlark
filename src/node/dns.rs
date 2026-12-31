@@ -697,24 +697,6 @@ impl Lookups for Client {
 /// thread of its own). Never blocks on the control thread: if it's behind,
 /// datagrams are dropped, like lost ones (the query is tried again).
 pub fn receive(sockets: &[Arc<UdpSocket>], replies: &Sender<DnsReply>, stop: &Stop) {
-    receive_with(sockets, replies, stop, |_, from, msg| DnsReply {
-        from,
-        msg: msg.to_vec(),
-    });
-}
-
-/// How many sockets one thread can wait for at once (`sys::wait`).
-pub const WAIT_SOCKETS: usize = 7;
-
-/// Like `receive`, for whoever has to know which of `sockets` (at most
-/// `WAIT_SOCKETS`) a datagram came to: `reply` makes what is passed on from
-/// the socket's place among them, the sender and the datagram.
-pub fn receive_with<T>(
-    sockets: &[Arc<UdpSocket>],
-    replies: &Sender<T>,
-    stop: &Stop,
-    reply: impl Fn(usize, SocketAddr, &[u8]) -> T,
-) {
     let mut buf = vec![0; usize::from(UDP_SIZE)];
     let readiness = match sockets
         .iter()
@@ -732,9 +714,12 @@ pub fn receive_with<T>(
         if wait(&waiting, stop.event(), None).is_err() {
             continue;
         }
-        for (i, socket) in sockets.iter().enumerate() {
+        for socket in sockets {
             while let Ok((len, from)) = socket.recv_from(&mut buf) {
-                let reply = reply(i, from, &buf[..len]);
+                let reply = DnsReply {
+                    from,
+                    msg: buf[..len].to_vec(),
+                };
                 if let Err(TrySendError::Disconnected(_)) = replies.try_send(reply) {
                     return;
                 }

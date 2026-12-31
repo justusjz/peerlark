@@ -242,8 +242,8 @@ pub struct Prepared {
     zones: (Sender<resolver::Zones>, Receiver<resolver::Zones>),
     /// Requests for the resolver's status (see `Node::status`).
     dns_status: (Sender<Sender<DnsStatus>>, Receiver<Sender<DnsStatus>>),
-    /// For the zones' servers (`[[dns.forward]]`), made here, where the
-    /// sandbox would still allow it.
+    /// For the zones' servers (`[[dns.forward]]`): what of it has to be
+    /// made here, where the sandbox still allows it.
     zone_sockets: resolver::ZoneSockets,
     /// With `[dns] resolver`: its zones, and the ports it asks those of
     /// their servers from that are in the overlay.
@@ -942,15 +942,12 @@ impl Prepared {
                     // the zones' servers' replies, from a thread of their own
                     let (zone_tx, zone_rx) = bounded(resolver::MAX_WAITING);
                     let zone_sockets = &zone_sockets;
-                    // as many as wait for all the sockets
-                    for group in zone_sockets.groups() {
-                        let (zone_tx, stop) = (zone_tx.clone(), &stop);
-                        thread::Builder::new()
-                            .name("resolver-zones".into())
-                            .spawn_scoped(scope, move || {
-                                resolver::receive(&group, &zone_tx, stop)
-                            })?;
-                    }
+                    let stop = &stop;
+                    thread::Builder::new()
+                        .name("resolver-zones".into())
+                        .spawn_scoped(scope, move || {
+                            resolver::receive(zone_sockets, &zone_tx, stop)
+                        })?;
                     let quit = quit_rx.clone();
                     let (resolver, device, mtu) = (&resolver, &resolver_device, config.mtu);
                     let overlay = resolver_pipeline

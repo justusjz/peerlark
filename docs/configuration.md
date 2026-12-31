@@ -967,14 +967,21 @@ servers don't know still resolve (for at most 10 seconds per answer, "no such na
 since the zone's servers may know the name soon); without it, the application gets the last server's reply, or
 SERVFAIL if none replied. Servers outside the overlay get queries over UDP with the name in random
 upper and lower case, as in Peerlark's own lookups (see `dns_servers`): a reply that spells it otherwise
-may be forged, so the server is asked again over TCP. Each of these queries also leaves from one of
-14 UDP ports per address family, chosen at random for every query, and only a reply to that port,
-from the server's address, with the query's random 16-bit ID and question counts. The ports are random,
-but stay the same while Peerlark runs: the sandboxed node can't bind new sockets, and the sandbox
-isn't widened for it. So whoever forges a reply off the path has to guess the ID, the spelling (a
-bit per letter of the name) and, even knowing all the ports, which of the 14 it is: fewer bits than the
-port of a resolver that binds a new one per query, which is the price of the sandbox. Servers that
-matter should be in the overlay, where replies only come through the tunnels. Answers aren't checked beyond that, and DNSSEC records pass through.
+may be forged, so the server is asked again over TCP. Each of these queries also
+leaves from a UDP socket of its own, connected to the server and closed once the answer came or
+the server's time is over: the system gives it a new port, and only passes on what comes from the
+server's address and port. Only a reply on that socket, with the query's random 16-bit ID and
+its question, counts. So whoever forges a reply off the path has to guess the port (one of the
+system's ephemeral ports: about 28,000 on Linux and 16,000 on macOS and Windows by default, 14 to
+15 bits), the ID (16 bits) and the spelling (a bit per letter of the name), within the time the
+server has. At most 64 such queries wait at once; more move on as if their server were silent.
+The sandboxed node may open these sockets, as it may open TCP connections, but not bind one to a
+port. Where a socket can't be opened (the system refuses it, or the process is out of
+descriptors), the query leaves from one socket per address family that all such queries share,
+made at startup, whose random port stays the same while Peerlark runs, so that only the ID and the
+spelling are left to guess; Peerlark logs a warning the first time. Anyone on the path can read
+and forge plain DNS to servers outside the overlay, as with any resolver; servers in the overlay
+are reached through the tunnels. Answers aren't checked beyond that, and DNSSEC records pass through.
 
 **What `fallback` means for a zone's names:** with it, a zone's names aren't only what its servers
 say. Whenever they don't answer (they're out of reach, refuse, fail, or stay silent for their

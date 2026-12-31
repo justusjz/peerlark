@@ -188,6 +188,19 @@ mod tests {
         assert_eq!(peer.recv(&mut buf).unwrap(), 3);
         peer.send_to(b"in", before.local_addr().unwrap()).unwrap();
         assert_eq!(before.recv(&mut buf).unwrap(), 2);
+        // and on a new socket, connected to where it sends (the resolver's,
+        // one per query): the system chooses its port, and replies come back
+        let query = UdpSocket::from(
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap(),
+        );
+        query.connect(peer.local_addr().unwrap()).unwrap();
+        query.set_read_timeout(Some(timeout)).unwrap();
+        query.send(b"query").unwrap();
+        let (len, from) = peer.recv_from(&mut buf).unwrap();
+        assert_eq!((len, from.ip()), (5, peer.local_addr().unwrap().ip()));
+        assert_ne!(from.port(), 0);
+        peer.send_to(b"reply", from).unwrap();
+        assert_eq!(query.recv(&mut buf).unwrap(), 5);
         // but no port of its own choosing, and no new listener
         assert!(UdpSocket::bind("127.0.0.1:0").is_err(), "bound a port");
         assert!(TcpListener::bind("127.0.0.1:0").is_err(), "listens");
