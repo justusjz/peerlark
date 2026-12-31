@@ -407,7 +407,7 @@ impl Prepared {
         };
         // with the resolver, ready for zones that come with a reload
         let zone_sockets = match resolver.is_empty() {
-            true => resolver::ZoneSockets { v4: None, v6: None },
+            true => resolver::ZoneSockets::none(),
             false => resolver::ZoneSockets::new(),
         };
         let (resolver_zones, overlay_ports) = match resolver.is_empty() {
@@ -942,10 +942,15 @@ impl Prepared {
                     // the zones' servers' replies, from a thread of their own
                     let (zone_tx, zone_rx) = bounded(resolver::MAX_WAITING);
                     let zone_sockets = &zone_sockets;
-                    let (sockets, stop) = (zone_sockets.all(), &stop);
-                    thread::Builder::new()
-                        .name("resolver-zones".into())
-                        .spawn_scoped(scope, move || dns::receive(&sockets, &zone_tx, stop))?;
+                    // as many as wait for all the sockets
+                    for group in zone_sockets.groups() {
+                        let (zone_tx, stop) = (zone_tx.clone(), &stop);
+                        thread::Builder::new()
+                            .name("resolver-zones".into())
+                            .spawn_scoped(scope, move || {
+                                resolver::receive(&group, &zone_tx, stop)
+                            })?;
+                    }
                     let quit = quit_rx.clone();
                     let (resolver, device, mtu) = (&resolver, &resolver_device, config.mtu);
                     let overlay = resolver_pipeline

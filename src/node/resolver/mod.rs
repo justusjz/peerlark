@@ -18,9 +18,8 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use crossbeam_channel::{Receiver, Sender, after, bounded, never, select};
 
 use crate::{
-    controlplane::hosts::DnsReply,
     dataplane::{resolver::Injector, tun::TunDevice},
-    util::prefix::Prefix,
+    util::{prefix::Prefix, stop::Stop},
 };
 
 mod compose;
@@ -423,6 +422,9 @@ struct ZoneId {
 struct Out {
     /// The waiting query's.
     key: u64,
+    /// Which of the node's own sockets it goes out from (see
+    /// `ZoneSockets`), if it does and there's one.
+    socket: Option<ZoneSocket>,
     server: SocketAddr,
     id: u16,
     msg: Vec<u8>,
@@ -474,17 +476,54 @@ impl<'n, 'a> Overlay<'n, 'a> {
     }
 }
 
-/// The zones' servers (see `zones`): what to send them, and the sockets
-/// for those outside the overlay.
+/// How many sockets each address family has for the zones' servers outside
+/// the overlay. A forged reply has to come to the port its query left
+/// from, so each doubling costs whoever forges one more bit to guess, and
+/// us as many descriptors again and threads to wait for them
+/// (`dns::WAIT_SOCKETS` each): two threads per family.
+pub const ZONE_SOCKETS: usize = 2 * dns::WAIT_SOCKETS;
+
+/// One of the node's own sockets for the zones' servers: the `index`th of
+/// its family's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ZoneSocket {
+    v6: bool,
+    index: usize,
+}
+
+/// A datagram that came to one of the node's own sockets for the zones'
+/// servers.
+#[derive(Debug)]
+pub struct ZoneReply {
+    pub socket: ZoneSocket,
+    pub from: SocketAddr,
+    pub msg: Vec<u8>,
+}
+
+/// How a zone's server's datagram came: only the way its query went counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Via {
+    /// Through the overlay: anyone in the local network could send one from
+    /// the server's address, past the tunnel (and the other way round).
+    Overlay,
+    /// To one of the node's own sockets.
+    Socket(ZoneSocket),
+}
+
+/// The sockets for the zones' servers (see `zones`) outside the overlay:
+/// `ZONE_SOCKETS` per address family, each on a random port of its own. The
+/// sandboxed node can't bind new ones, so they're all made at startup, and
+/// each query leaves from one chosen at random, where alone its reply
+/// counts: a port that is known (they don't change) is still one of many.
 pub struct ZoneSockets {
-    pub v4: Option<Arc<UdpSocket>>,
-    pub v6: Option<Arc<UdpSocket>>,
+    v4: Vec<Arc<UdpSocket>>,
+    v6: Vec<Arc<UdpSocket>>,
 }
 
 impl ZoneSockets {
-    /// Sockets for both families, on random ports (either may fail, e.g.
-    /// without IPv6); non-blocking, for `dns::receive`, which drains them
-    /// and then waits for them or the stop.
+    /// Sockets for both families, on random ports (any may fail, e.g.
+    /// without IPv6); non-blocking, for `receive`, which drains them and
+    /// then waits for them or the stop.
     pub fn new() -> ZoneSockets {
         let bind = |addr: &str| {
             let socket = UdpSocket::bind(addr).ok()?;
@@ -493,26 +532,65 @@ impl ZoneSockets {
             crate::sys::underlay::follow(&socket);
             Some(socket)
         };
+        let pool = |addr: &str| (0..ZONE_SOCKETS).filter_map(|_| bind(addr)).collect();
         ZoneSockets {
-            v4: bind("0.0.0.0:0"),
-            v6: bind("[::]:0"),
+            v4: pool("0.0.0.0:0"),
+            v6: pool("[::]:0"),
         }
     }
 
-    pub fn all(&self) -> Vec<Arc<UdpSocket>> {
-        self.v4.iter().chain(&self.v6).cloned().collect()
+    /// No sockets: for a node without the resolver.
+    pub fn none() -> ZoneSockets {
+        ZoneSockets {
+            v4: Vec::new(),
+            v6: Vec::new(),
+        }
     }
 
-    /// Send a query to a zone's server; `false` if it can't go.
-    fn send(&self, server: SocketAddr, msg: &[u8]) -> bool {
-        let socket = match server {
-            SocketAddr::V4(_) => &self.v4,
-            SocketAddr::V6(_) => &self.v6,
+    /// The sockets, as many together as one thread can wait for (see
+    /// `receive`); at least one group, even if empty, so that the replies'
+    /// channel stays open.
+    pub fn groups(&self) -> Vec<Vec<(ZoneSocket, Arc<UdpSocket>)>> {
+        let family = |sockets: &[Arc<UdpSocket>], v6: bool| {
+            let sockets = sockets.iter().cloned().enumerate();
+            sockets
+                .map(|(index, socket)| (ZoneSocket { v6, index }, socket))
+                .collect::<Vec<_>>()
         };
-        socket
-            .as_ref()
-            .is_some_and(|s| s.send_to(msg, server).is_ok())
+        let all = [family(&self.v4, false), family(&self.v6, true)].concat();
+        match all.is_empty() {
+            true => vec![Vec::new()],
+            false => all.chunks(dns::WAIT_SOCKETS).map(<[_]>::to_vec).collect(),
+        }
     }
+
+    /// How many sockets there are for IPv4 and for IPv6.
+    fn counts(&self) -> [usize; 2] {
+        [self.v4.len(), self.v6.len()]
+    }
+
+    /// Send a query to a zone's server from `socket`; `false` if it can't
+    /// go.
+    fn send(&self, socket: Option<ZoneSocket>, server: SocketAddr, msg: &[u8]) -> bool {
+        // a socket of the server's family (see `Resolver::choose_socket`)
+        let socket = socket.and_then(|s| match s.v6 {
+            false => self.v4.get(s.index),
+            true => self.v6.get(s.index),
+        });
+        socket.is_some_and(|s| s.send_to(msg, server).is_ok())
+    }
+}
+
+/// Pass the datagrams arriving on a group of the zones' sockets
+/// (`ZoneSockets::groups`) on to the resolver, with the socket each came
+/// to, until stopped (in a thread of its own, see `dns::receive`).
+pub fn receive(group: &[(ZoneSocket, Arc<UdpSocket>)], replies: &Sender<ZoneReply>, stop: &Stop) {
+    let sockets: Vec<_> = group.iter().map(|(_, socket)| socket.clone()).collect();
+    dns::receive_with(&sockets, replies, stop, |i, from, msg| ZoneReply {
+        socket: group[i].0,
+        from,
+        msg: msg.to_vec(),
+    });
 }
 
 /// The resolver's thread: takes its packets from the send path (see
@@ -532,7 +610,7 @@ pub fn run(
     zones: Zones,
     new_zones: Receiver<Zones>,
     zone_sockets: &ZoneSockets,
-    zone_replies: Receiver<DnsReply>,
+    zone_replies: Receiver<ZoneReply>,
     mut own: Own,
     mut overlay: Option<Overlay>,
     status: Receiver<Sender<DnsStatus>>,
@@ -547,6 +625,7 @@ pub fn run(
     }
     let mut resolver = Resolver::new(upstream, zones);
     resolver.usual = own.servers.take();
+    resolver.sockets = zone_sockets.counts();
     let mut tcp = tcp::Pool::new();
     let overlay_replies = overlay.as_ref().map_or_else(never, |o| o.replies.clone());
     loop {
@@ -562,7 +641,8 @@ pub fn run(
             resolver.answer(&mut stack, answer);
         }
         while let Ok(reply) = zone_replies.try_recv() {
-            resolver.zone_reply(&mut stack, false, reply.from, &reply.msg, now);
+            let via = Via::Socket(reply.socket);
+            resolver.zone_reply(&mut stack, via, reply.from, &reply.msg, now);
         }
         while let Ok(done) = tcp.done.try_recv() {
             resolver.tcp_reply(&mut stack, done, now);
@@ -584,7 +664,7 @@ pub fn run(
                     (Some(o), true, false) => o.client.send_udp(out.server, &out.msg),
                     (None, true, _) => false,
                     (_, false, true) => tcp.send(job(out)),
-                    (_, false, false) => zone_sockets.send(out.server, &out.msg),
+                    (_, false, false) => zone_sockets.send(out.socket, out.server, &out.msg),
                 };
                 if !sent {
                     resolver.silent(&mut stack, key, now);
@@ -643,7 +723,8 @@ pub fn run(
             }
             recv(zone_replies) -> reply => {
                 if let Ok(reply) = reply {
-                    resolver.zone_reply(&mut stack, false, reply.from, &reply.msg, Instant::now());
+                    let via = Via::Socket(reply.socket);
+                    resolver.zone_reply(&mut stack, via, reply.from, &reply.msg, Instant::now());
                 }
             }
             recv(overlay_replies) -> packet => {
@@ -703,8 +784,12 @@ struct Resolver {
     routes: Routes,
     waiting: HashMap<u64, Waiting>,
     next_id: u64,
-    /// Queries waiting for zones' servers over UDP.
-    zone_ids: HashMap<ZoneId, u64>,
+    /// Queries waiting for zones' servers over UDP, and the socket of our
+    /// own that each left from (see `ZoneSockets`).
+    zone_ids: HashMap<ZoneId, (u64, Option<ZoneSocket>)>,
+    /// How many sockets of our own there are to choose from, for IPv4 and
+    /// for IPv6.
+    sockets: [usize; 2],
     /// The servers outside the overlay that changed the case of names (see
     /// `spell`).
     case: HashMap<SocketAddr, ServerCase>,
@@ -725,6 +810,7 @@ impl Resolver {
             waiting: HashMap::new(),
             next_id: 0,
             zone_ids: HashMap::new(),
+            sockets: [0; 2],
             case: HashMap::new(),
             zone_out: Vec::new(),
             counters: DnsCounters::default(),
@@ -900,6 +986,10 @@ impl Resolver {
             self.answer(stack, (key, None));
             return;
         };
+        let socket = match overlay {
+            true => None,
+            false => self.choose_socket(address),
+        };
         let Some(waiting) = self.waiting.get_mut(&key) else {
             return;
         };
@@ -932,10 +1022,12 @@ impl Resolver {
             tcp,
         };
         if !tcp {
-            self.zone_ids.insert(zone_id(overlay, address, id), key);
+            self.zone_ids
+                .insert(zone_id(overlay, address, id), (key, socket));
         }
         self.zone_out.push(Out {
             key,
+            socket,
             server: address,
             id,
             msg,
@@ -971,6 +1063,7 @@ impl Resolver {
         self.forget(key, forward, server, id);
         self.zone_out.push(Out {
             key,
+            socket: None,
             server: address,
             id,
             msg,
@@ -992,7 +1085,7 @@ impl Resolver {
         let address = self.server_address(forward, server);
         let id = zone_id(self.in_overlay(forward, address), address, id);
         // over TCP, another query may have the ID
-        if self.zone_ids.get(&id) == Some(&key) {
+        if self.zone_ids.get(&id).is_some_and(|&(k, _)| k == key) {
             self.zone_ids.remove(&id);
         }
     }
@@ -1028,6 +1121,29 @@ impl Resolver {
             }
         }
         None
+    }
+
+    /// One of our own sockets of the family of `server`, for one query:
+    /// any of them as likely as the others, so that whoever forges a reply
+    /// can't tell which port it has to come to. None without such sockets.
+    fn choose_socket(&self, server: SocketAddr) -> Option<ZoneSocket> {
+        let v6 = server.is_ipv6();
+        let count = self.sockets[usize::from(v6)].min(usize::from(u8::MAX));
+        if count == 0 {
+            return None;
+        }
+        // the largest multiple of `count` a byte can be below: the others
+        // would make the first sockets likelier
+        let even = 256 - 256 % count;
+        loop {
+            let mut byte = [0];
+            self.random.fill(&mut byte).ok()?;
+            let index = usize::from(byte[0]);
+            if index < even {
+                let index = index % count;
+                return Some(ZoneSocket { v6, index });
+            }
+        }
     }
 
     /// A zone's server stayed silent (or can't be asked): later queries
@@ -1085,12 +1201,12 @@ impl Resolver {
         }
     }
 
-    /// A datagram from a zone's server, which came through the `overlay` or
-    /// to our own sockets.
+    /// A datagram from a zone's server, which came through the overlay or
+    /// to one of our own sockets (`via`).
     fn zone_reply(
         &mut self,
         stack: &mut Stack,
-        overlay: bool,
+        via: Via,
         from: SocketAddr,
         msg: &[u8],
         now: Instant,
@@ -1100,9 +1216,15 @@ impl Resolver {
         };
         let id = u16::from_be_bytes([high, low]);
         let from = SocketAddr::new(from.ip().to_canonical(), from.port());
-        let Some(&key) = self.zone_ids.get(&zone_id(overlay, from, id)) else {
+        let overlay = via == Via::Overlay;
+        let Some(&(key, socket)) = self.zone_ids.get(&zone_id(overlay, from, id)) else {
             return;
         };
+        // on another socket than the query left from: forged (its sender
+        // doesn't know the port), and the server still has its time
+        if matches!(via, Via::Socket(came) if socket != Some(came)) {
+            return;
+        }
         let Some(waiting) = self.waiting.get_mut(&key) else {
             return;
         };
@@ -1127,7 +1249,9 @@ impl Resolver {
     fn overlay_events(&mut self, stack: &mut Stack, events: Vec<overlay::Event>, now: Instant) {
         for event in events {
             match event {
-                overlay::Event::Udp { from, msg } => self.zone_reply(stack, true, from, &msg, now),
+                overlay::Event::Udp { from, msg } => {
+                    self.zone_reply(stack, Via::Overlay, from, &msg, now)
+                }
                 overlay::Event::Tcp(done) => self.tcp_reply(stack, done, now),
             }
         }
@@ -1295,7 +1419,7 @@ fn zone_id(overlay: bool, server: SocketAddr, id: u16) -> ZoneId {
 
 /// Choose the case of the letters in `question` (as in a message) at
 /// random, like `dns::randomize_case`: an attacker who forges a reply must
-/// guess them besides the ID, since all queries come from the same port.
+/// guess them besides the ID and the port (one of `ZONE_SOCKETS`).
 /// The lengths in it are smaller than any letter, and the type and class
 /// stay as they are.
 fn spell(question: &mut [u8], random: &SystemRandom) {
@@ -1332,8 +1456,25 @@ mod tests {
             forwards: forwards.to_vec(),
             ..Zones::default()
         };
-        let resolver = Resolver::new(asking, zones);
+        let mut resolver = Resolver::new(asking, zones);
+        // one socket per family: every query leaves from it
+        resolver.sockets = [1; 2];
         (Stack::new(&[IPV6.into()], 1280, 1), resolver, upstream)
+    }
+
+    /// As a datagram from `server` comes to the only socket of its family.
+    fn own(server: SocketAddr) -> Via {
+        Via::Socket(ZoneSocket {
+            v6: server.is_ipv6(),
+            index: 0,
+        })
+    }
+
+    fn via(overlay: bool, server: SocketAddr) -> Via {
+        match overlay {
+            true => Via::Overlay,
+            false => own(server),
+        }
     }
 
     /// Run `packets` through the stack and the resolver, with `answers`
@@ -1531,14 +1672,14 @@ mod tests {
         let answer = zone_answer(up, 0, false);
         r.zone_reply(
             &mut stack,
-            false,
+            own(OTHER_SERVER.parse().unwrap()),
             OTHER_SERVER.parse().unwrap(),
             &answer,
             now,
         );
-        r.zone_reply(&mut stack, false, *server, &answer[..20], now);
+        r.zone_reply(&mut stack, own(*server), *server, &answer[..20], now);
         assert!(replies(&mut stack).is_empty());
-        r.zone_reply(&mut stack, false, *server, &answer, now);
+        r.zone_reply(&mut stack, own(*server), *server, &answer, now);
         // the client's ID and spelling
         assert_eq!(replies(&mut stack), vec![zone_answer(&q, 0, false)]);
         assert!(r.waiting.is_empty() && r.zone_ids.is_empty());
@@ -1567,7 +1708,7 @@ mod tests {
             let mut lower = q.clone();
             lower[..2].copy_from_slice(&up[..2]);
             let answer = zone_answer(&lower, 0, false);
-            r.zone_reply(&mut stack, false, server, &answer, now);
+            r.zone_reply(&mut stack, own(server), server, &answer, now);
             assert!(replies(&mut stack).is_empty() && r.zone_ids.is_empty());
             let out = r.zone_out.remove(0);
             assert!(out.tcp && out.server == server && r.zone_out.is_empty());
@@ -1584,7 +1725,13 @@ mod tests {
         exchange(&mut stack, &mut r, vec![packet(17, 4000, 53, &q)], vec![]);
         let (server, up) = sent(&mut r).remove(0);
         assert_eq!(up[2..], q[2..]);
-        r.zone_reply(&mut stack, false, server, &zone_answer(&up, 0, false), now);
+        r.zone_reply(
+            &mut stack,
+            own(server),
+            server,
+            &zone_answer(&up, 0, false),
+            now,
+        );
         assert_eq!(replies(&mut stack), vec![zone_answer(&q, 0, false)]);
         assert!(r.waiting.is_empty());
     }
@@ -1604,9 +1751,9 @@ mod tests {
             let (server, up) = sent(&mut r).remove(0);
             let answer = zone_answer(&up, 0, false);
             let now = Instant::now();
-            r.zone_reply(&mut stack, !overlay, server, &answer, now);
+            r.zone_reply(&mut stack, via(!overlay, server), server, &answer, now);
             assert!(replies(&mut stack).is_empty());
-            r.zone_reply(&mut stack, overlay, server, &answer, now);
+            r.zone_reply(&mut stack, via(overlay, server), server, &answer, now);
             assert_eq!(replies(&mut stack), vec![zone_answer(&q, 0, false)]);
             assert!(r.zone_ids.is_empty());
         }
@@ -1625,7 +1772,13 @@ mod tests {
         let now = Instant::now();
         // the first sends us to the public servers, the second is silent
         let (server, up) = sent(&mut r).remove(0);
-        r.zone_reply(&mut stack, false, server, &zone_answer(&up, 0, true), now);
+        r.zone_reply(
+            &mut stack,
+            own(server),
+            server,
+            &zone_answer(&up, 0, true),
+            now,
+        );
         let (second, _) = sent(&mut r).remove(0);
         assert_eq!(second, OTHER_SERVER.parse().unwrap());
         assert_eq!(r.next_deadline(now), Some(ZONE_TRY));
@@ -1654,10 +1807,22 @@ mod tests {
         let now = Instant::now();
         let (server, up) = sent(&mut r).remove(0);
         assert_eq!(server, first);
-        r.zone_reply(&mut stack, false, server, &zone_answer(&up, 5, false), now);
+        r.zone_reply(
+            &mut stack,
+            own(server),
+            server,
+            &zone_answer(&up, 5, false),
+            now,
+        );
         let (server, up) = sent(&mut r).remove(0);
         assert_eq!(server, second);
-        r.zone_reply(&mut stack, false, server, &zone_answer(&up, 0, false), now);
+        r.zone_reply(
+            &mut stack,
+            own(server),
+            server,
+            &zone_answer(&up, 0, false),
+            now,
+        );
         // silent, for two queries at once: both go on to the second
         ask(&mut stack, &mut r, 4001);
         ask(&mut stack, &mut r, 4002);
@@ -1666,14 +1831,26 @@ mod tests {
         r.expire(&mut stack, Instant::now() + ZONE_TRY);
         for (server, up) in sent(&mut r) {
             assert_eq!(server, second);
-            r.zone_reply(&mut stack, false, server, &zone_answer(&up, 0, false), now);
+            r.zone_reply(
+                &mut stack,
+                own(server),
+                server,
+                &zone_answer(&up, 0, false),
+                now,
+            );
         }
         assert!(r.waiting.is_empty());
         // later ones start there, and still ask the first one after it
         ask(&mut stack, &mut r, 4003);
         let (server, up) = sent(&mut r).remove(0);
         assert_eq!(server, second);
-        r.zone_reply(&mut stack, false, server, &zone_answer(&up, 5, false), now);
+        r.zone_reply(
+            &mut stack,
+            own(server),
+            server,
+            &zone_answer(&up, 5, false),
+            now,
+        );
         assert_eq!(sent(&mut r).remove(0).0, first);
         assert!(upstream.queries.try_recv().is_err());
         r.expire(&mut stack, Instant::now() + ZONE_TRY);
@@ -1752,29 +1929,145 @@ mod tests {
         );
     }
 
+    /// Start the threads that receive on `sockets`; they must end within
+    /// `finish` (not scoped: a thread that doesn't stop fails the test,
+    /// rather than keeping it from ending).
+    fn receiving(sockets: &ZoneSockets) -> (Receiver<ZoneReply>, impl FnOnce() + use<>) {
+        let stop = Arc::new(Stop::new().unwrap());
+        let (tx, rx) = bounded(4);
+        let threads: Vec<_> = sockets
+            .groups()
+            .into_iter()
+            .map(|group| {
+                assert!(group.len() <= dns::WAIT_SOCKETS);
+                let (tx, stop) = (tx.clone(), stop.clone());
+                std::thread::spawn(move || receive(&group, &tx, &stop))
+            })
+            .collect();
+        let finish = move || {
+            stop.stop();
+            let until = Instant::now() + Duration::from_secs(5);
+            while !threads.iter().all(|t| t.is_finished()) {
+                assert!(Instant::now() < until, "still receiving");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        (rx, finish)
+    }
+
     #[test]
     fn zone_sockets_stop_after_replies() {
         let sockets = ZoneSockets::new();
-        let ours = sockets.v4.as_ref().unwrap().local_addr().unwrap();
-        let stop = Arc::new(crate::util::stop::Stop::new().unwrap());
-        let (tx, rx) = bounded(4);
-        // not scoped: a thread that doesn't stop fails the test, rather than
-        // keeping it from ending
-        let (all, stopping) = (sockets.all(), stop.clone());
-        let receiving = std::thread::spawn(move || crate::node::dns::receive(&all, &tx, &stopping));
+        assert_eq!(sockets.v4.len(), ZONE_SOCKETS);
+        let (rx, finish) = receiving(&sockets);
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        // each socket's datagrams come with the socket they came to
+        for (index, socket) in sockets.v4.iter().enumerate() {
+            let port = socket.local_addr().unwrap().port();
+            server.send_to(b"reply", ("127.0.0.1", port)).unwrap();
+            let reply = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(reply.msg, b"reply");
+            assert_eq!(reply.from, server.local_addr().unwrap());
+            assert_eq!(reply.socket, ZoneSocket { v6: false, index });
+        }
+        // the threads wait for more, or the stop
+        finish();
+        // without sockets, one still waits for the stop
+        let (rx, finish) = receiving(&ZoneSockets::none());
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        finish();
+    }
+
+    /// Queries leave from many ports, and a reply only counts on the socket
+    /// its query left from, whatever else it gets right.
+    #[test]
+    fn queries_leave_from_many_ports() {
+        let sockets = ZoneSockets::new();
+        let ports: Vec<u16> = sockets
+            .v4
+            .iter()
+            .map(|s| s.local_addr().unwrap().port())
+            .collect();
+        let mut distinct = ports.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), ZONE_SOCKETS);
+        let (rx, finish) = receiving(&sockets);
+        // a server here, under the address of the zone's
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         server
-            .send_to(b"reply", ("127.0.0.1", ours.port()))
+            .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        let reply = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(reply.msg, b"reply");
-        // the thread waits for more, or the stop
-        stop.stop();
-        let until = Instant::now() + Duration::from_secs(5);
-        while !receiving.is_finished() {
-            assert!(Instant::now() < until, "still receiving");
-            std::thread::sleep(Duration::from_millis(10));
+        let here = server.local_addr().unwrap();
+        let forwards = [forward(&["internal"], &["192.0.2.53"], false)];
+        let (mut stack, mut r, _upstream) = with_forwards(&forwards);
+        r.sockets = sockets.counts();
+        let zone: SocketAddr = ZONE_SERVER.parse().unwrap();
+        let now = Instant::now();
+        let mut used = std::collections::HashSet::new();
+        let mut buf = [0; 512];
+        for i in 0..64 {
+            let q = query(i, "host.internal", None);
+            exchange(&mut stack, &mut r, vec![packet(17, 4000, 53, &q)], vec![]);
+            let out = r.zone_out.remove(0);
+            let socket = out.socket.unwrap();
+            assert!(!socket.v6 && socket.index < ZONE_SOCKETS);
+            assert!(sockets.send(out.socket, here, &out.msg));
+            let (len, from) = server.recv_from(&mut buf).unwrap();
+            assert_eq!(&buf[..len], out.msg);
+            assert_eq!(from.port(), ports[socket.index]);
+            used.insert(from.port());
+            // the right answer, to another of our ports: as the receiving
+            // thread hands it on, it isn't taken
+            let answer = zone_answer(&out.msg, 0, false);
+            let other = (socket.index + 1) % ZONE_SOCKETS;
+            server
+                .send_to(&answer, ("127.0.0.1", ports[other]))
+                .unwrap();
+            let reply = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(reply.socket.index, other);
+            r.zone_reply(&mut stack, Via::Socket(reply.socket), zone, &reply.msg, now);
+            assert!(replies(&mut stack).is_empty());
+            assert_eq!(r.waiting.len(), 1);
+            // nor on the other family's socket with the same place
+            let v6 = ZoneSocket { v6: true, ..socket };
+            r.zone_reply(&mut stack, Via::Socket(v6), zone, &answer, now);
+            assert_eq!(r.waiting.len(), 1);
+            // to the port the query left from, it is
+            server.send_to(&answer, from).unwrap();
+            let reply = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(reply.socket, socket);
+            r.zone_reply(&mut stack, Via::Socket(reply.socket), zone, &reply.msg, now);
+            assert_eq!(replies(&mut stack).len(), 1);
+            assert!(r.waiting.is_empty() && r.zone_ids.is_empty());
         }
+        // 64 queries from the same one of the ports: never
+        assert!(used.len() > 1, "{used:?}");
+        finish();
+    }
+
+    /// Every socket is as likely as the others, and a family without
+    /// sockets has none to send from.
+    #[test]
+    fn sockets_are_chosen_evenly() {
+        let (_stack, mut r, _upstream) = resolver();
+        r.sockets = [ZONE_SOCKETS, 3];
+        let v4: SocketAddr = ZONE_SERVER.parse().unwrap();
+        let v6: SocketAddr = "[2001:db8::53]:53".parse().unwrap();
+        let mut counts = [0u32; ZONE_SOCKETS];
+        for _ in 0..ZONE_SOCKETS * 1000 {
+            let socket = r.choose_socket(v4).unwrap();
+            assert!(!socket.v6);
+            counts[socket.index] += 1;
+        }
+        // 1000 each, give or take (a standard deviation is about 30)
+        assert!(counts.iter().all(|c| (700..1300).contains(c)), "{counts:?}");
+        for _ in 0..100 {
+            let socket = r.choose_socket(v6).unwrap();
+            assert!(socket.v6 && socket.index < 3);
+        }
+        r.sockets = [0, 3];
+        assert_eq!(r.choose_socket(v4), None);
     }
 
     #[test]
@@ -1931,10 +2224,22 @@ mod tests {
         // "no such name" is the answer
         ask(&mut stack, &mut r, 4000, "x.corp");
         let (server, up) = sent(&mut r).remove(0);
-        r.zone_reply(&mut stack, false, server, &zone_answer(&up, 5, false), now);
+        r.zone_reply(
+            &mut stack,
+            own(server),
+            server,
+            &zone_answer(&up, 5, false),
+            now,
+        );
         let (usual, up) = sent(&mut r).remove(0);
         assert_eq!(usual, "192.0.2.1:53".parse().unwrap());
-        r.zone_reply(&mut stack, false, usual, &zone_answer(&up, 3, false), now);
+        r.zone_reply(
+            &mut stack,
+            own(usual),
+            usual,
+            &zone_answer(&up, 3, false),
+            now,
+        );
         assert!(r.waiting.is_empty() && r.zone_ids.is_empty());
         assert_eq!((r.counters.fallbacks, r.counters.passed_on), (1, 1));
         assert_eq!(
@@ -1950,7 +2255,7 @@ mod tests {
         assert_eq!(second, scoped.into());
         r.zone_reply(
             &mut stack,
-            false,
+            own(sender(second)),
             sender(second),
             &zone_answer(&up, 0, false),
             now,
@@ -2017,12 +2322,18 @@ mod tests {
         assert!(moved.overlay);
         assert_eq!(moved.server, "[fd42::53]:53".parse().unwrap());
         // the old server's late reply doesn't count
-        r.zone_reply(&mut stack, false, server, &zone_answer(&up, 0, false), now);
+        r.zone_reply(
+            &mut stack,
+            own(server),
+            server,
+            &zone_answer(&up, 0, false),
+            now,
+        );
         assert_eq!(r.waiting.len(), 2);
         // the new one's does
         r.zone_reply(
             &mut stack,
-            true,
+            Via::Overlay,
             moved.server,
             &zone_answer(&moved.msg, 0, false),
             now,
@@ -2048,7 +2359,13 @@ mod tests {
         let q = query(1, "x.corp", None);
         exchange(&mut stack, &mut r, vec![packet(17, 4000, 53, &q)], vec![]);
         let (server, up) = sent(&mut r).remove(0);
-        r.zone_reply(&mut stack, false, server, &zone_answer(&up, 5, false), now);
+        r.zone_reply(
+            &mut stack,
+            own(server),
+            server,
+            &zone_answer(&up, 5, false),
+            now,
+        );
         let ask = upstream.queries.try_recv().unwrap();
         // which the client may only keep for a short time
         let with_soa = |ttl: u32| {
@@ -2071,7 +2388,13 @@ mod tests {
         // the zone's server answers
         exchange(&mut stack, &mut r, vec![packet(17, 4002, 53, &q)], vec![]);
         let (server, up) = sent(&mut r).remove(0);
-        r.zone_reply(&mut stack, false, server, &zone_answer(&up, 0, false), now);
+        r.zone_reply(
+            &mut stack,
+            own(server),
+            server,
+            &zone_answer(&up, 0, false),
+            now,
+        );
         let status = r.status();
         assert_eq!(
             status.counters,
@@ -2099,7 +2422,7 @@ mod tests {
         let now = Instant::now();
         let (server, up) = sent(&mut r).remove(0);
         let refused = zone_answer(&up, 5, false);
-        r.zone_reply(&mut stack, false, server, &refused, now);
+        r.zone_reply(&mut stack, own(server), server, &refused, now);
         // the second is silent: the first's REFUSED
         sent(&mut r);
         r.expire(&mut stack, now + ZONE_TRY);

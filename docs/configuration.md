@@ -967,7 +967,14 @@ servers don't know still resolve (for at most 10 seconds per answer, "no such na
 since the zone's servers may know the name soon); without it, the application gets the last server's reply, or
 SERVFAIL if none replied. Servers outside the overlay get queries over UDP with the name in random
 upper and lower case, as in Peerlark's own lookups (see `dns_servers`): a reply that spells it otherwise
-may be forged, so the server is asked again over TCP. Answers aren't checked beyond that, and DNSSEC records pass through.
+may be forged, so the server is asked again over TCP. Each of these queries also leaves from one of
+14 UDP ports per address family, chosen at random for every query, and only a reply to that port,
+from the server's address, with the query's random 16-bit ID and question counts. The ports are random,
+but stay the same while Peerlark runs: the sandboxed node can't bind new sockets, and the sandbox
+isn't widened for it. So whoever forges a reply off the path has to guess the ID, the spelling (a
+bit per letter of the name) and, even knowing all the ports, which of the 14 it is: fewer bits than the
+port of a resolver that binds a new one per query, which is the price of the sandbox. Servers that
+matter should be in the overlay, where replies only come through the tunnels. Answers aren't checked beyond that, and DNSSEC records pass through.
 
 **What `fallback` means for a zone's names:** with it, a zone's names aren't only what its servers
 say. Whenever they don't answer (they're out of reach, refuse, fail, or stay silent for their
@@ -1046,7 +1053,10 @@ servers = ["fd00::1"]
 
 `[dns.serve]` allows DNS from every peer, as `[[inbound]]` rules for port 53 after the configured
 ones (like `allow_icmp`). Over TCP, it takes up to 64 connections at once, 8 from any one address
-(more get a reset), with the same limits per connection as the resolver's (see "DNS Resolver"). Peerlark takes these packets out before they reach the TUN device: it opens
+and 16 from any one peer, whatever addresses it sends from
+(more get a reset), with the same limits per connection as the resolver's (see "DNS Resolver"). Of
+the packets waiting for the server, at most 32 (16 KiB) are any one peer's, and its further ones are
+dropped: a peer that sends queries faster than they are answered leaves room for the others'. Peerlark takes these packets out before they reach the TUN device: it opens
 no socket for them, and a DNS server of the system on the lighthouse's overlay addresses gets no
 queries from peers any more. Programs on the lighthouse itself can't ask it.
 
@@ -1342,6 +1352,11 @@ What it carries:
   in `net.ipv4.ping_group_range` (for IPv6 too). Docker allows all groups in its containers;
   elsewhere the default (`1 0`) allows none: set `net.ipv4.ping_group_range = 0 2147483647` in
   `/etc/sysctl.d/`. Peerlark logs a warning if pings can't be sent.
+
+Up to 1024 packets wait for the proxy; more are dropped, as on any congested link. From a full
+queue, the proxy takes at most 256 packets of any one peer and drops that peer's further ones (with
+a warning), so that a peer that sends more than the proxy can take doesn't cost the others most of
+their packets.
 
 Nothing else (other protocols, IP fragments, ICMP errors from the hosts) is carried. The proxy
 connects only to the served networks (as they are after the last reload). Even if a served network covers them (e.g.
