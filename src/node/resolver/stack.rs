@@ -7,7 +7,7 @@
 //! Android sends, fails right away.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 
@@ -58,6 +58,16 @@ pub const STALLED: Duration = Duration::from_secs(30);
 /// `Stack::for_peers`): more get a reset, so that one peer can't have them
 /// all.
 pub const MAX_PER_SOURCE: usize = 8;
+/// And from one peer, whatever addresses it sends from (a gateway's routed
+/// networks have many).
+pub const MAX_PER_PEER: usize = 16;
+/// Of the packets waiting for a stack for peers, one peer's at most, and
+/// their bytes: half the datagrams the UDP receive buffer holds, and a
+/// quarter of their bytes, so that a peer that sends faster than we answer
+/// leaves room for the others' queries. (They're taken in with every
+/// `poll`, see `node::serve`: no peer asks that much at once.)
+pub const PEER_INPUT: usize = UDP_PACKETS / 2;
+pub const PEER_INPUT_BYTES: usize = UDP_BYTES / 4;
 
 /// The smallest MTU IPv6 allows.
 const MIN_MTU: u16 = 1280;
@@ -102,6 +112,8 @@ struct Connection {
     connected: bool,
     /// The client's address, once it has connected.
     source: Option<IpAddress>,
+    /// The peer it came from, in a stack for peers.
+    peer: Option<Ipv6Addr>,
 }
 
 impl Connection {
@@ -129,6 +141,11 @@ pub struct Stack {
     device: Packets,
     /// TCP connections from one address at most, if there's a limit.
     per_source: Option<usize>,
+    /// The packets waiting from each peer, and their bytes (see
+    /// `PEER_INPUT`), and the peer each of their sources belongs to: until
+    /// `poll` has taken them.
+    shares: HashMap<Ipv6Addr, (usize, usize)>,
+    origins: HashMap<IpAddr, Ipv6Addr>,
 }
 
 impl Stack {
@@ -190,6 +207,8 @@ impl Stack {
             next_id: 0,
             device,
             per_source: None,
+            shares: HashMap::new(),
+            origins: HashMap::new(),
         }
     }
 
@@ -200,6 +219,29 @@ impl Stack {
         }
         self.device.input.push_back(packet);
         true
+    }
+
+    /// Whether `input` takes no more for now.
+    pub fn is_full(&self) -> bool {
+        self.device.input.len() >= MAX_INPUT
+    }
+
+    /// `input`, for a packet that came from `peer`: `false` as well if
+    /// that peer's share of the waiting packets is used up.
+    pub fn input_from(&mut self, packet: Vec<u8>, peer: Ipv6Addr) -> bool {
+        if self.is_full() {
+            return false;
+        }
+        let (packets, bytes) = self.shares.entry(peer).or_default();
+        if *packets >= PEER_INPUT || *bytes + packet.len() > PEER_INPUT_BYTES {
+            return false;
+        }
+        *packets += 1;
+        *bytes += packet.len();
+        if let Some(source) = source(&packet) {
+            self.origins.insert(source, peer);
+        }
+        self.input(packet)
     }
 
     /// Process the packets that came in, and send what's ready to go out
@@ -227,6 +269,9 @@ impl Stack {
             });
         }
         self.tcp_queries(now, &mut queries);
+        // all taken: every peer's share is free again
+        self.shares.clear();
+        self.origins.clear();
         self.flush(now);
         queries
     }
@@ -276,6 +321,7 @@ impl Stack {
             drained: now,
             connected: false,
             source: None,
+            peer: None,
         });
         self.next_id += 1;
     }
@@ -289,16 +335,19 @@ impl Stack {
             }
             if !self.tcp[i].connected {
                 let source = socket.remote_endpoint().map(|e| e.addr);
-                let others = self
-                    .tcp
-                    .iter()
-                    .filter(|c| c.connected && c.source == source);
-                if self.per_source.is_some_and(|max| others.count() >= max) {
+                // its SYN came with this poll's packets
+                let peer = source.and_then(|s| self.origins.get(&IpAddr::from(s)).copied());
+                let others = self.tcp.iter().filter(|c| c.connected);
+                let same_source = others.clone().filter(|c| c.source == source).count();
+                let same_peer = others.filter(|c| c.peer == peer).count();
+                if self.per_source.is_some_and(|max| same_source >= max)
+                    || peer.is_some() && same_peer >= MAX_PER_PEER
+                {
                     socket.abort();
                 }
                 let c = &mut self.tcp[i];
                 // idle from now on, not since it started listening
-                (c.connected, c.source) = (true, source);
+                (c.connected, c.source, c.peer) = (true, source, peer);
                 (c.active, c.drained) = (now, now);
             }
             let c = &mut self.tcp[i];
@@ -430,6 +479,15 @@ impl Stack {
     }
 }
 
+/// An IP packet's source address.
+fn source(packet: &[u8]) -> Option<IpAddr> {
+    match packet.first()? >> 4 {
+        4 => Some(Ipv4Addr::from(*packet.get(12..16)?.first_chunk::<4>()?).into()),
+        6 => Some(Ipv6Addr::from(*packet.get(8..24)?.first_chunk::<16>()?).into()),
+        _ => None,
+    }
+}
+
 /// Port 53 on any of the resolver's addresses.
 fn listen_endpoint() -> IpListenEndpoint {
     IpListenEndpoint {
@@ -518,7 +576,7 @@ impl Device for Packets {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::dataplane::segment::{checksum, pseudo_header_sum};
     use std::net::Ipv6Addr;
@@ -861,5 +919,84 @@ pub(super) mod tests {
             assert!(s.input(packet(17, 4000, 53, b"q")));
         }
         assert!(!s.input(packet(17, 4000, 53, b"q")));
+    }
+
+    /// `packet`, from the `n`th address in a network.
+    fn from_address(mut packet: Vec<u8>, n: u16) -> Vec<u8> {
+        packet[22..24].copy_from_slice(&n.to_be_bytes());
+        packet
+    }
+
+    fn peer(n: u16) -> Ipv6Addr {
+        Ipv6Addr::new(0xfd42, 0, 0, 0, 0, 0, 1, n)
+    }
+
+    #[test]
+    fn a_peer_leaves_room_for_the_others_queries() {
+        let mut s = Stack::for_peers(1);
+        // from ever new addresses and ports, as a gateway may
+        let taken = (0..MAX_INPUT as u16)
+            .filter(|&n| s.input_from(from_address(packet(17, 4000 + n, 53, b"flood"), n), peer(1)))
+            .count();
+        assert_eq!(taken, PEER_INPUT);
+        assert!(s.input_from(from_address(packet(17, 4000, 53, b"query"), 500), peer(2)));
+        let queries = s.poll(Instant::now());
+        assert_eq!(queries.len(), PEER_INPUT + 1);
+        assert_eq!(queries.last().unwrap().msg, b"query");
+        // with the next packets, its share is free again
+        assert!(s.input_from(packet(17, 4000, 53, b"flood"), peer(1)));
+        assert_eq!(s.poll(Instant::now()).len(), 1);
+        // large packets: fewer of them, and the buffer has room for others
+        let large = vec![0; PEER_INPUT_BYTES / 4];
+        let taken = (0..8)
+            .filter(|_| s.input_from(packet(17, 4000, 53, &large), peer(1)))
+            .count();
+        assert_eq!(taken, 3);
+        for n in 0..PEER_INPUT as u16 {
+            assert!(s.input_from(packet(17, 5000 + n, 53, b"query"), peer(2)));
+        }
+        assert_eq!(s.poll(Instant::now()).len(), 3 + PEER_INPUT);
+    }
+
+    #[test]
+    fn peers_together_keep_the_limits() {
+        let mut s = Stack::for_peers(1);
+        let mut taken = 0;
+        for p in 0..64 {
+            for n in 0..PEER_INPUT as u16 {
+                taken += usize::from(s.input_from(packet(17, 4000 + n, 53, b"q"), peer(p)));
+            }
+        }
+        assert_eq!(taken, MAX_INPUT);
+        assert!(s.is_full());
+        assert_eq!(s.poll(Instant::now()).len(), UDP_PACKETS);
+    }
+
+    #[test]
+    fn a_peer_with_many_addresses_leaves_connections_for_others() {
+        let mut s = Stack::for_peers(1);
+        let resets = |s: &mut Stack| {
+            let out = s.output();
+            out.iter().filter(|p| parse_segment(p).0 & RST != 0).count()
+        };
+        let syn = |n: u16| from_address(segment(6000, SYN, 1000, 0, b""), n);
+        for n in 0..MAX_PER_PEER as u16 {
+            assert!(s.input_from(syn(n), peer(1)));
+            s.poll(Instant::now());
+        }
+        assert_eq!(resets(&mut s), 0);
+        // one more, from yet another address
+        assert!(s.input_from(syn(100), peer(1)));
+        s.poll(Instant::now());
+        assert_eq!(resets(&mut s), 1);
+        // other peers' still connect, up to the limit for all
+        for n in 0..(MAX_CONNECTIONS - MAX_PER_PEER) as u16 {
+            assert!(s.input_from(syn(200 + n), peer(2 + n)));
+            s.poll(Instant::now());
+        }
+        assert_eq!(resets(&mut s), 0);
+        assert!(s.input_from(syn(300), peer(300)));
+        s.poll(Instant::now());
+        assert_eq!(resets(&mut s), 1);
     }
 }

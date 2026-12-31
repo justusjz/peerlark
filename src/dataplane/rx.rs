@@ -690,7 +690,7 @@ fn deliver_checked(
     // to our own DNS server
     if let Some(tap) = ctx.serve_tap
         && multicast.is_none()
-        && let Some(taken) = tap.take(packet)
+        && let Some(taken) = tap.take(packet, tunnel.peer_overlay())
     {
         match taken {
             true => ctx.stats.dns_served += 1,
@@ -1285,7 +1285,7 @@ mod tests {
         let (query, other) = (packet(17, 53), packet(17, 54));
         let d = [seal(&s, &query), seal(&s, &other), seal(&s, &query)];
         run(&mut s, endpoint(), &d, None);
-        assert_eq!(rx.try_recv().unwrap(), query);
+        assert_eq!(rx.try_recv().unwrap(), (PEER, query));
         // the other port to TUN; the second query found the queue full
         assert_eq!(captured(&s).len(), 1);
         let stats = (s.stats.dns_served, s.stats.dns_served_dropped);

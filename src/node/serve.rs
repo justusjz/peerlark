@@ -11,14 +11,17 @@
 //! peers ask their usual resolvers then (see `resolver::query::Fallback`),
 //! so that a zone like `internal` can have names elsewhere, too.
 
-use std::{net::IpAddr, time::Duration};
+use std::{
+    net::{IpAddr, Ipv6Addr},
+    time::Duration,
+};
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use crossbeam_channel::{Receiver, after, never, select};
 
 use crate::{
     controlplane::control::hostnames::{Hostnames, Published},
-    dataplane::resolver::Injector,
+    dataplane::resolver::{Injector, QUEUE},
 };
 
 use super::resolver::{
@@ -35,10 +38,11 @@ const CLASS_IN: u16 = 1;
 const TYPE_A: u16 = 1;
 const TYPE_AAAA: u16 = 28;
 
-/// Answer the queries in `packets` until `quit` closes.
+/// Answer the queries in `packets`, each with the peer it came from, until
+/// `quit` closes.
 pub fn run(
     names: &Published,
-    packets: Receiver<Vec<u8>>,
+    packets: Receiver<(Ipv6Addr, Vec<u8>)>,
     mut injector: Injector,
     quit: Receiver<()>,
 ) {
@@ -80,18 +84,29 @@ pub fn run(
         let timer = delay.map_or_else(never, after);
         select! {
             recv(packets) -> packet => {
-                let Ok(packet) = packet else { return };
-                stack.input(packet);
-                // and whatever else is there
-                while let Ok(packet) = packets.try_recv() {
-                    if !stack.input(packet) {
-                        break;
-                    }
-                }
+                let Ok((peer, packet)) = packet else { return };
+                stack.input_from(packet, peer);
+                take(&packets, &mut stack);
             }
             recv(timer) -> _ => {}
             recv(quit) -> _ => return,
         }
+    }
+}
+
+/// Whatever else is in `packets`, into the stack: as much as the queue
+/// holds, then it's the answers' turn. What a peer sends beyond its share
+/// (see `stack::PEER_INPUT`) is dropped here rather than left in the queue,
+/// where it would keep the others' queries out.
+fn take(packets: &Receiver<(Ipv6Addr, Vec<u8>)>, stack: &mut Stack) {
+    for _ in 0..QUEUE {
+        if stack.is_full() {
+            break;
+        }
+        let Ok((peer, packet)) = packets.try_recv() else {
+            break;
+        };
+        stack.input_from(packet, peer);
     }
 }
 
@@ -150,7 +165,11 @@ fn shuffle(addresses: &mut Vec<IpAddr>, order: &[u8; 4 * MAX_ANSWERS]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::node::resolver::query::{Header, tests::query};
+    use crate::node::resolver::{
+        query::{Header, tests::query},
+        stack::{PEER_INPUT, tests::packet},
+    };
+    use crossbeam_channel::bounded;
 
     const ORDER: [u8; 4 * MAX_ANSWERS] = [0; 4 * MAX_ANSWERS];
 
@@ -264,6 +283,33 @@ mod tests {
         assert_eq!(ask_at("fd0b::1", &both, &db), (0, vec![other]));
         assert_eq!(ask_at("fd00::1", &both, &db), (5, vec![]));
         assert_eq!(ask_at("fd0c::1", &both, &six), (5, vec![]));
+    }
+
+    /// A peer that fills the queue gets its share of the answers, and the
+    /// queue is free for the others again.
+    #[test]
+    fn a_peers_flood_leaves_the_queue() {
+        let peer = |n: u16| Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, n);
+        let (tx, rx) = bounded(QUEUE);
+        for port in 1..QUEUE as u16 {
+            tx.try_send((peer(2), packet(17, port, 53, b"flood")))
+                .unwrap();
+        }
+        tx.try_send((peer(3), packet(17, 4000, 53, b"query")))
+            .unwrap();
+        let mut stack = Stack::for_peers(1);
+        take(&rx, &mut stack);
+        assert!(rx.is_empty());
+        let queries = stack.poll(smoltcp::time::Instant::now());
+        assert_eq!(queries.len(), PEER_INPUT + 1);
+        assert_eq!(queries.last().unwrap().msg, b"query");
+        // no more than the queue holds in one go, whoever keeps sending
+        let (tx, rx) = bounded(2 * QUEUE);
+        for n in 0..2 * QUEUE as u16 {
+            tx.try_send((peer(n), packet(17, n, 53, b"q"))).unwrap();
+        }
+        take(&rx, &mut stack);
+        assert_eq!(rx.len(), QUEUE);
     }
 
     #[test]

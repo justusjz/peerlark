@@ -26,7 +26,7 @@ mod tcp;
 mod udp;
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::fd::OwnedFd,
@@ -38,6 +38,7 @@ use crossbeam_channel::Receiver;
 use crate::{
     dataplane::{
         addressing::{Addressing, Own},
+        gateway::QUEUE,
         resolver::Injector,
         stream::Doorbell,
     },
@@ -218,6 +219,41 @@ const TICK: Duration = Duration::from_secs(1);
 /// Packets per batch into the send path at most (one work item).
 const BATCH: usize = 32;
 
+/// Of the packets taken from a full queue in one go, one peer's at most:
+/// the receive path dropped packets then, everyone's alike, so a peer that
+/// sends faster than the proxy takes them would have most of the queue,
+/// and the others' packets would mostly be lost. Its further ones are
+/// dropped unread instead, which is quick, so that the queue has room
+/// again while the proxy works. A queue that isn't full is taken as it is.
+const PER_PEER: usize = QUEUE / 4;
+
+/// The packets waiting in `packets`, each with its peer: as many as the
+/// queue holds (then it's the sockets' turn), and within `PER_PEER` if it
+/// was full, counted in `taken`.
+fn waiting<'a>(
+    packets: &'a Receiver<(Ipv6Addr, Vec<u8>)>,
+    taken: &'a mut HashMap<Ipv6Addr, usize>,
+) -> impl Iterator<Item = (Ipv6Addr, Vec<u8>)> + 'a {
+    let full = packets.is_full();
+    taken.clear();
+    packets.try_iter().take(QUEUE).filter(move |(peer, _)| {
+        if !full {
+            return true;
+        }
+        let count = taken.entry(*peer).or_default();
+        *count += 1;
+        if *count == PER_PEER + 1 {
+            crate::limited!(
+                log::Level::Warn,
+                peer:% = peer,
+                limit = PER_PEER;
+                "the gateway proxy drops packets of a peer that sends more than it can take"
+            );
+        }
+        *count <= PER_PEER
+    })
+}
+
 /// Run the proxy until `stop`: packets come in on `packets`, each with the
 /// peer it came from (the receive
 /// path rings `doorbell`), and what goes back to the peers into `injector`,
@@ -237,10 +273,11 @@ pub fn run(
     let mut tcp = tcp::Proxy::new(mtu, u64::from_ne_bytes(seed));
     let mut udp = udp::Proxy::new(mtu);
     let mut output: VecDeque<Vec<u8>> = VecDeque::new();
+    let mut taken = HashMap::new();
     loop {
         let now = Instant::now();
         // what came in
-        for (peer, packet) in packets.try_iter() {
+        for (peer, packet) in waiting(&packets, &mut taken) {
             match packet::parse(&packet) {
                 Some(Parsed::Tcp(syn)) => {
                     // Our TCP stack doesn't learn the path's MTU (the
@@ -695,6 +732,39 @@ pub(super) mod tests {
                 payload: b"answer"
             }))
         );
+    }
+
+    /// A peer that fills the queue has its share of it, and the others'
+    /// packets all go on; a queue with room is taken as it is.
+    #[test]
+    fn a_full_queue_is_shared() {
+        let other = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 9);
+        let (tx, rx) = crossbeam_channel::bounded(QUEUE);
+        let mut taken = HashMap::new();
+        let fill = |others: usize| {
+            for i in 0..QUEUE {
+                let peer = if i >= QUEUE - others { other } else { NODE };
+                tx.try_send((peer, vec![0])).unwrap();
+            }
+        };
+        fill(3);
+        let peers: Vec<Ipv6Addr> = waiting(&rx, &mut taken).map(|(peer, _)| peer).collect();
+        assert_eq!(peers.iter().filter(|&&p| p == NODE).count(), PER_PEER);
+        assert_eq!(peers.iter().filter(|&&p| p == other).count(), 3);
+        assert!(rx.is_empty());
+        // not full: all of it, whoever sent it
+        fill(0);
+        rx.try_recv().unwrap();
+        assert_eq!(waiting(&rx, &mut taken).count(), QUEUE - 1);
+        // never more in one go than the queue holds
+        fill(0);
+        let mut more = waiting(&rx, &mut taken);
+        for _ in 0..PER_PEER {
+            assert!(more.next().is_some());
+            tx.try_send((other, vec![0])).unwrap();
+        }
+        assert_eq!(more.count(), 0);
+        assert_eq!(rx.len(), PER_PEER);
     }
 
     #[test]

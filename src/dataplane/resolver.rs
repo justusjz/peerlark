@@ -149,15 +149,17 @@ impl ZoneTap {
 /// port 53 on any of our own addresses.
 pub struct ServeTap {
     /// Plain IP packets, as they came (checksums possibly partial: they
-    /// were authenticated).
-    packets: Sender<Vec<u8>>,
+    /// were authenticated), each with the peer whose tunnel it came
+    /// through: the server's limits are per peer, whatever addresses it
+    /// sends from.
+    packets: Sender<(Ipv6Addr, Vec<u8>)>,
     /// Our addresses in the networks whose names it knows: which one a query
     /// is for tells it the network, whose peers alone get there.
     own: ArcSwap<PrefixSet>,
 }
 
 impl ServeTap {
-    pub fn new(packets: Sender<Vec<u8>>, own: PrefixSet) -> ServeTap {
+    pub fn new(packets: Sender<(Ipv6Addr, Vec<u8>)>, own: PrefixSet) -> ServeTap {
         ServeTap {
             packets,
             own: ArcSwap::from_pointee(own),
@@ -169,11 +171,11 @@ impl ServeTap {
         self.own.store(own.into());
     }
 
-    /// If `packet` (a plain IP packet the firewall let in) is for the DNS
-    /// server: hand it over, and whether it went (`false`: the queue is
+    /// If `packet` (a plain IP packet the firewall let in, from `peer`) is
+    /// for the DNS server: hand it over, and whether it went (`false`: the queue is
     /// full, it's dropped). `None` if it's not. Fragments aren't, as for
     /// `ZoneTap`: queries are far smaller.
-    pub fn take(&self, packet: &[u8]) -> Option<bool> {
+    pub fn take(&self, packet: &[u8], peer: Ipv6Addr) -> Option<bool> {
         let (dst, protocol, transport) = transport(packet)?;
         let port = u16::from_be_bytes([*transport.get(2)?, *transport.get(3)?]);
         if port != DNS_PORT
@@ -182,7 +184,7 @@ impl ServeTap {
         {
             return None;
         }
-        Some(self.packets.try_send(packet.to_vec()).is_ok())
+        Some(self.packets.try_send((peer, packet.to_vec())).is_ok())
     }
 }
 
