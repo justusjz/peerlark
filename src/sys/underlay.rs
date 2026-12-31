@@ -135,9 +135,10 @@ impl Kind {
 
 fn apply(socket: &SockRef, kind: Kind, underlay: Underlay) {
     if let Err(e) = super::imp::underlay::apply(socket, kind, underlay) {
+        let local = socket.local_addr().ok().and_then(|a| a.as_socket());
         crate::limited!(
             log::Level::Warn,
-            error:% = e;
+            error:% = e, socket:? = local, family:? = kind, interfaces:? = underlay;
             "can't keep a socket of Peerlark's own out of the tunnel"
         );
     }
