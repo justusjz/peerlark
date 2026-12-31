@@ -49,12 +49,14 @@ gpg --batch --armor --export-secret-subkeys "$key" > PACKAGES_RSA_KEY
 
 sq --batch key generate --own-key --name "$name" --without-password \
     --profile rfc9580 --cipher-suite mldsa87-ed448 --expiration never \
-    --can-sign --cannot-authenticate --cannot-encrypt --rev-cert offline/pqc-revocation.asc 2>"$HOME/log" \
+    --can-sign --cannot-authenticate --cannot-encrypt 2>"$HOME/log" \
     || { cat "$HOME/log" >&2; exit 1; }
 key=$(sq --batch key list 2>/dev/null | grep -oE '[0-9A-F]{64}' | head -1 || true)
 sq --batch cert export --cert "$key" > public/peerlark-pqc.asc
 subkey=$(sq --batch inspect public/peerlark-pqc.asc 2>/dev/null | awk '$1 == "Subkey:" { print $2 }')
 sq --batch key export --cert "$key" > offline/pqc.asc
+# (--rev-cert only counts with --output, not for a key in the key store)
+cp "$SEQUOIA_HOME/data/revocation-certificates/$key-revocation.pgp" offline/pqc-revocation.asc
 sq --batch key subkey export --cert "$key" --key "$subkey" > PACKAGES_PQC_KEY
 chmod 755 public
 chmod 644 public/*
