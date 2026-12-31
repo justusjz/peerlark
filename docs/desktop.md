@@ -16,9 +16,17 @@ The networks are the ones of the command line: `peerlark enroll` and the app see
 
 ## Installing It
 
-**Linux (beta):** each [release](https://github.com/justusjz/peerlark/releases) has the package
-`peerlark-desktop` for x86-64, which needs `peerlark` of the same version or a newer one. It runs on
-Ubuntu 22.04, Debian 12, and newer ones, and on Fedora:
+**Linux (beta):** the package `peerlark-desktop`, for x86-64, is in Peerlark's repositories for apt and
+dnf. It runs on Ubuntu 22.04, Debian 12, and newer ones, and on Fedora. Add the repository (see
+"Installing" in the [README](https://github.com/justusjz/peerlark#installing)), then:
+
+```sh
+sudo apt install peerlark-desktop
+sudo dnf install peerlark-desktop
+```
+
+That installs `peerlark` too, which it needs in the same version or a newer one. Or download both from a
+[release](https://github.com/justusjz/peerlark/releases):
 
 ```sh
 sudo apt install ./peerlark_1.2.3-1_amd64.deb ./peerlark-desktop_1.2.3-1_amd64.deb

@@ -11,6 +11,13 @@
 #      v1.3.0-rc1) and builds the files into it
 #   4. check the files and SHA512SUMS, write the notes, publish
 #
+# A release that turns out bad is made a pre-release (that, its title and its
+# notes can still change), rather than deleted, and a new version fixes it:
+# then the apt and dnf repositories go back to the index of the release before
+# it (see pages.yml), and the next one leaves it out; its files stay for who
+# has an older index. If another release came after it, that one's index has
+# it until the next.
+#
 # Until it's published, a failed job can be re-run (it replaces its files),
 # or the draft and the tag deleted and the tag pushed again. After that, a
 # fix is a new version.
@@ -19,10 +26,18 @@
 # (Settings, General, Releases), and a tag ruleset for refs/tags/v* that
 # only the maintainer may bypass, restricting creations, updates and
 # deletions, so that nobody can move a tag before its release is locked.
+# For the apt and dnf repositories and the signatures: the environment
+# "packages", with a deployment rule for v* tags only and the secrets
+# PACKAGES_RSA_KEY and PACKAGES_PQC_KEY, whose public keys are docs/keys
+# (.github/scripts/new-signing-keys.sh makes them, and says how to replace
+# them), and what pages.yml says about Pages.
 #
 # The release's files, and how to check them:
 #
 #   SHA512SUMS                              the SHA-512 of every other file
+#   SHA512SUMS.asc, SHA512SUMS.pqc.asc      its signatures: RSA's, and the
+#                                           post-quantum hybrid's (see the
+#                                           signatures job)
 #   peerlark-1.2.3-x86_64-linux-musl.tar.gz the static binary from the image
 #   peerlark_1.2.3-1_amd64.deb             the same binary, with the systemd
 #   peerlark-1.2.3-1.x86_64.rpm            unit, as packages (see
@@ -44,18 +59,25 @@
 #   peerlark-1.2.3-*.spdx.json             each one's SBOM (SPDX): the
 #                                           crates in it, as cargo-auditable
 #                                           embedded them in the binaries
+#   peerlark-1.2.3-package-metadata.tar.gz  what the apt and dnf
+#                                           repositories need to know about
+#                                           this release's packages
+#   peerlark-1.2.3-repository.tar.gz       the repositories' signed indexes,
+#                                           of this release and all before
+#                                           (not for pre-releases)
 #   peerlark-1.2.3-image.txt               the Docker image, by digest
 #   peerlark-server-1.2.3-image.txt        the enrollment server's image (only
 #                                           an image: Linux, amd64 and arm64)
 #
 #   by="--repo <owner>/peerlark --signer-workflow <owner>/peerlark/.github/workflows/release.yml --source-ref refs/tags/v<version>"
+#   sq verify --signer-file docs/keys/peerlark-pqc.asc --signature-file SHA512SUMS.pqc.asc SHA512SUMS
 #   gh attestation verify SHA512SUMS $by
 #   sha512sum -c --ignore-missing SHA512SUMS
 #   gh attestation verify peerlark-<version>-x86_64-linux-musl.tar.gz $by
 #   gh attestation verify oci://ghcr.io/<owner>/peerlark:<version> $by
 #   gh attestation verify oci://ghcr.io/<owner>/peerlark-server:<version> $by
 #
-# Every file (SHA512SUMS too) and the image get a build provenance (SLSA),
+# Every file (SHA512SUMS too, but not its signatures) and the image get a build provenance (SLSA),
 # and the SBOMs an attestation of their own, signed through Sigstore with
 # this workflow's identity: that they were built here, and from which
 # commit. (Sigstore signs with ECDSA P-256 so far.) With --repo,
@@ -95,8 +117,11 @@ permissions:
 # windows, desktop-macos, desktop-windows, desktop-msi, freebsd,
 # android-build) only read, and hand their files over as artifacts. The
 # upload job (android-sign for the APK) attests and uploads them, and runs
-# nothing else. The image job is the exception: BuildKit pushes what it
-# builds, so that job can write packages, though not releases.
+# nothing else. There are two exceptions. The image job: BuildKit pushes
+# what it builds, so that job can write packages, though not releases. And
+# the repository job signs the .rpms and makes the repositories' indexes, in
+# a container without a network or the job's token, and then attests and
+# uploads them. It builds nothing.
 
 jobs:
   # on both architectures the Linux binary and image are built for (the
@@ -958,6 +983,116 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" --clobber assets/*
 
+  # The apt and dnf repositories' indexes, which GitHub Pages serves once the
+  # release is published (see pages.yml). They list this release's packages,
+  # and those of every published release that has its package metadata (0.3.5
+  # and newer): only that is downloaded of them, not the packages. Made anew
+  # from all of them each time, not from the last index, so that nothing in
+  # that stays forever. Pre-releases aren't in the indexes, and don't have
+  # any.
+  #
+  # The .rpms are signed here too, and replace the ones the jobs above built
+  # (.debs have no signatures: apt checks the index's). Not in those jobs, so
+  # that nothing that's compiled runs where the keys are.
+  #
+  # The keys (see signing-keys.sh and sign-packages.sh, for what each signs)
+  # live in the "packages" environment, whose secrets only this job and the
+  # signatures job see (and, with a deployment rule for v* tags, only tag
+  # runs):
+  #
+  #   PACKAGES_RSA_KEY   RSA-4096
+  #   PACKAGES_PQC_KEY   ML-DSA-87 + Ed448
+  #
+  # Both, and the public keys in docs/keys, are made with:
+  #
+  #   .github/scripts/signing-tools.sh .github/scripts/new-signing-keys.sh "$PWD/new-keys"
+  repository:
+    needs: upload
+    runs-on: ubuntu-latest
+    environment: packages
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # as in the checksums job: this run's tag and commit built them
+      - id: packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mkdir assets metadata
+          gh release download "$TAG" --dir packages --pattern '*.deb' --pattern '*.rpm'
+          gh release download "$TAG" --dir sboms --pattern '*linux*.spdx.json'
+          for file in packages/* sboms/*; do
+            gh attestation verify "$file" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$TAG" --source-digest "$GITHUB_SHA"
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - env:
+          PACKAGES_RSA_KEY: ${{ secrets.PACKAGES_RSA_KEY }}
+          PACKAGES_PQC_KEY: ${{ secrets.PACKAGES_PQC_KEY }}
+        run: .github/scripts/signing-tools.sh .github/scripts/sign-packages.sh packages/*.rpm
+      - env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          .github/scripts/signing-tools.sh .github/scripts/package-metadata.sh \
+            "$TAG" packages "assets/peerlark-${TAG#v}-package-metadata.tar.gz"
+          cp packages/*.rpm assets/
+      - if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tags=$(.github/scripts/releases-with.sh peerlark-@-package-metadata.tar.gz)
+          for tag in $tags; do
+            [ "$tag" != "$TAG" ] || continue
+            .github/scripts/fetch-release-file.sh "$tag" "peerlark-${tag#v}-package-metadata.tar.gz" metadata
+          done
+      - if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          TAG: ${{ github.ref_name }}
+          PACKAGES_RSA_KEY: ${{ secrets.PACKAGES_RSA_KEY }}
+          PACKAGES_PQC_KEY: ${{ secrets.PACKAGES_PQC_KEY }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          cp "assets/peerlark-$version-package-metadata.tar.gz" metadata/
+          .github/scripts/signing-tools.sh .github/scripts/package-index.sh \
+            "assets/peerlark-$version-repository.tar.gz" metadata/*.tar.gz
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/*
+      # the .rpms' SBOMs, as they're other files than the ones attested before
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/peerlark-${{ steps.packages.outputs.version }}-1.x86_64.rpm
+          sbom-path: sboms/peerlark-${{ steps.packages.outputs.version }}-x86_64-linux-musl.spdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/peerlark-${{ steps.packages.outputs.version }}-1.aarch64.rpm
+          sbom-path: sboms/peerlark-${{ steps.packages.outputs.version }}-aarch64-linux-musl.spdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/peerlark-desktop-${{ steps.packages.outputs.version }}-1.x86_64.rpm
+          sbom-path: sboms/peerlark-desktop-${{ steps.packages.outputs.version }}-x86_64-linux.spdx.json
+      # --clobber: the signed .rpms replace the others
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" --clobber assets/*
+
   # The images' digests (peerlark-1.2.3-image.txt, peerlark-server-1.2.3-image.txt),
   # and SHA512SUMS, over all the draft's files, once they're all there. Any
   # job above that uploads could have changed the draft's files, so each
@@ -966,7 +1101,7 @@ jobs:
   # provenance of its own, so that checking it and the sums checks them
   # all. Nothing is built here, and nothing of the repository runs.
   checksums:
-    needs: [image-index, upload, android-sign]
+    needs: [image-index, upload, repository, android-sign]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -988,7 +1123,7 @@ jobs:
           mkdir assets
           gh release download "$TAG" --dir assets
           # written below (again, in a re-run)
-          rm -f assets/SHA512SUMS "assets/peerlark-$version-image.txt" "assets/peerlark-server-$version-image.txt"
+          rm -f assets/SHA512SUMS* "assets/peerlark-$version-image.txt" "assets/peerlark-server-$version-image.txt"
           for file in assets/*; do
             gh attestation verify "$file" --repo "$GH_REPO" \
               --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
@@ -1018,3 +1153,37 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" --clobber SHA512SUMS
+
+  # SHA512SUMS signed with both keys (see the repository job): with RSA for
+  # gpg, and with the post-quantum hybrid. The provenance is signed with ECDSA
+  # P-256 only, so these are what later releases trust its files by (see
+  # fetch-release-file.sh), and everyone who downloads something can.
+  signatures:
+    needs: checksums
+    runs-on: ubuntu-latest
+    environment: packages
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --pattern SHA512SUMS
+          gh attestation verify SHA512SUMS --repo "$GH_REPO" \
+            --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$TAG" --source-digest "$GITHUB_SHA"
+      - env:
+          PACKAGES_RSA_KEY: ${{ secrets.PACKAGES_RSA_KEY }}
+          PACKAGES_PQC_KEY: ${{ secrets.PACKAGES_PQC_KEY }}
+        run: .github/scripts/signing-tools.sh .github/scripts/sign-checksums.sh SHA512SUMS
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" --clobber SHA512SUMS.asc SHA512SUMS.pqc.asc

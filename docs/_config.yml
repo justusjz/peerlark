@@ -1,5 +1,5 @@
-# GitHub Pages builds this directory with Jekyll (Settings > Pages: deploy from the branch main,
-# folder /docs). The Markdown files stay plain GitHub Markdown: no front matter needed, titles come
+# .github/workflows/pages.yml builds this directory with Jekyll for GitHub Pages, and adds the apt and
+# dnf repositories (/apt and /rpm). The Markdown files stay plain GitHub Markdown: no front matter needed, titles come
 # from their first heading, and links between .md files are rewritten to the generated pages.
 title: Peerlark
 description: A post-quantum overlay network

@@ -47,6 +47,12 @@ shows more than what's written here.
   `lock_memory` in the [settings](configuration.md#identity-and-network).
 - **An attacker who controls the local network's DHCP can route traffic around a full tunnel**
   (TunnelVision). There is no kill switch yet: see [Full Tunnel](configuration.md#full-tunnel).
+- **The apt and dnf repositories aren't protected by post-quantum signatures.** Their indexes are
+  signed with RSA-4096, since apt and dnf don't take post-quantum signatures for them yet. The
+  `.rpm` packages have a hybrid signature as well, but dnf accepts a package with any one of the
+  keys, so it could be removed. `SHA512SUMS` of a release has a hybrid signature that can be
+  checked by hand (see "Installing" in the
+  [README](https://github.com/justusjz/peerlark#installing)).
 
 ## Supported versions
 
