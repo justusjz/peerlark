@@ -208,7 +208,7 @@ mod local;
 mod moved;
 mod networks;
 mod segments;
-use contact::{ContactKeys, Vouched};
+use contact::{ContactKeys, Proven, Vouched};
 use gateways::Gateways;
 pub use local::LocalAddresses;
 pub use local::is_private;
@@ -782,6 +782,8 @@ struct Peer {
     /// with the peer's contact key, until then (see
     /// `Control::rekey_after_query`).
     pending_rekey: Option<(Endpoint, Instant)>,
+    /// Lighthouse: where the peer showed that it receives.
+    proven: Proven,
 }
 
 impl Peer {
@@ -3373,6 +3375,11 @@ impl<'n, 'a> Control<'n, 'a> {
         p.connecting_since = None;
         p.websocket_next = None;
         p.up_since.get_or_insert(now);
+        // message 3 only counts with the token we sent to where it came
+        // from; an initiator has nothing like it for the responder
+        if let (false, Endpoint::Udp(udp)) = (initiator, endpoint) {
+            p.proven.shown(udp.remote, now);
+        }
         p.tunnels.push(TunnelInfo {
             tunnel,
             timestamp: established.timestamp,
@@ -4465,6 +4472,9 @@ impl<'n, 'a> Control<'n, 'a> {
                     alt_addr: self.alt_addr(from),
                 };
                 self.send_message(from, &ack, now);
+                // before the node's Queries, so that the Punches for them
+                // vouch for its endpoint
+                self.ask_for_proof(from, now);
             }
             Message::SegmentQuery { segment } if am_lighthouse => {
                 self.answer_segment_query(from, segment, now);
@@ -4525,16 +4535,10 @@ impl<'n, 'a> Control<'n, 'a> {
                     } else {
                         (self.locate(from), Vec::new())
                     };
-                    // the endpoint of the requester's tunnel to us, which
-                    // we vouch for (not if relayed, or a WebSocket path)
-                    let addr = self
-                        .shared
-                        .table
-                        .with_overlay(&from, |t| match t.endpoint() {
-                            Endpoint::Udp(udp) => Some(udp.remote),
-                            _ => None,
-                        })
-                        .flatten();
+                    // the endpoint of the requester's tunnel to us, if it
+                    // showed that it receives there: what we vouch for
+                    self.ask_for_proof(from, now);
+                    let addr = self.vouched_endpoint(from, now);
                     let punch = Message::Punch {
                         overlay: from,
                         addrs,
@@ -4588,7 +4592,9 @@ impl<'n, 'a> Control<'n, 'a> {
             }
             Message::Close => self.handle_close(from, tunnel, now),
             Message::ProbeAck { seq } => {
-                self.probe_acked(from, seq, now);
+                if !self.proof_answered(from, seq, now) {
+                    self.probe_acked(from, seq, now);
+                }
                 self.gateway_changed(from);
             }
             Message::RelayTooBig { overlay, size } => {

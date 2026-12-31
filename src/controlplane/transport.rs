@@ -602,9 +602,11 @@ impl HandshakeTransport {
 
     /// Responder: a lighthouse vouched for `endpoint` (see "Tokens" in
     /// docs/wire-format.md), so one copy of message 2 goes there beyond
-    /// the amplification limit, and no more: the lighthouse only knows
-    /// that authenticated packets arrived from there, which whoever has a
-    /// tunnel with it can send from any address it can spoof. Everything
+    /// the amplification limit, and no more: the initiator showed the
+    /// lighthouse that it receives there, but not for this handshake, and
+    /// an older lighthouse only knows that authenticated packets arrived
+    /// from there, which whoever has a tunnel with it can send from any
+    /// address it can spoof. Everything
     /// else (retransmissions too) still waits for the limit or the token,
     /// and only a token locks the handshake to the endpoint.
     pub fn vouch(&mut self, endpoint: &Endpoint) {

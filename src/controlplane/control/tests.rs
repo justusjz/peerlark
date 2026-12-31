@@ -2695,6 +2695,89 @@ fn a_vouched_endpoint_gets_one_handshake() {
     assert!(!vouched(&sim, 100, &port(0)));
 }
 
+/// Where the lighthouse (node 0) sees node `i`'s tunnel, and whether it
+/// would vouch for that in a Punch.
+fn seen_and_vouched(sim: &Sim, i: usize) -> (Option<SocketAddr>, Option<SocketAddr>) {
+    let overlay = sim.nodes[i].overlay;
+    let lighthouse = &sim.nodes[0];
+    let endpoint = lighthouse
+        .shared
+        .table
+        .with_overlay(&overlay, |t| t.endpoint());
+    let vouched = lighthouse.control.vouched_endpoint(overlay, sim.now);
+    (endpoint.and_then(|e| e.remote()), vouched)
+}
+
+/// A lighthouse only vouches for an endpoint the requester receives at.
+/// The endpoint of the requester's tunnel follows its packets, also to an
+/// address it only sends from: a Query from there gets a Punch for the
+/// target as ever, but none that makes the target send message 2 there
+/// ahead of the token.
+#[test]
+fn a_lighthouse_vouches_for_no_spoofed_endpoint() {
+    let mut sim = lighthouse_net(|_, s| hiding(s));
+    sim.advance(Duration::from_secs(1));
+    // behind its NAT, A echoed the lighthouse's token in the handshake
+    let a_public = addr("198.51.100.2:30002");
+    assert_eq!(seen_and_vouched(&sim, 1), (Some(a_public), Some(a_public)));
+
+    // A's Query comes from someone else's address: nothing sent there
+    // reaches A
+    let victim = addr("203.0.113.66:4242");
+    sim.nodes[1].public = Some(victim);
+    sim.send(1, 2, b"spoofed");
+    sim.nodes[1].public = Some(a_public);
+    sim.advance(sim.latency * 2 + Duration::from_millis(5));
+    assert_eq!(seen_and_vouched(&sim, 1), (Some(victim), None));
+    // B got the Punch (its PUNCH packets, a byte each, went where the
+    // lighthouse saw A), without the lighthouse's word for that address
+    assert!(sim.nodes[2].opened.contains(&victim));
+    let b = &sim.nodes[2].control;
+    assert!(!b.vouched.contains(&Endpoint::from(victim), sim.now));
+    assert!(!b.vouched.contains(&Endpoint::from(a_public), sim.now));
+    // nor later: the lighthouse's Probe went to the victim, and A can't
+    // answer what it didn't get
+    sim.nodes[1].public = Some(victim);
+    let (lighthouse, a) = (sim.nodes[0].overlay, sim.nodes[1].overlay);
+    let now = sim.now;
+    let ack = Message::ProbeAck { seq: 0 };
+    sim.nodes[1].control.send_message(lighthouse, &ack, now);
+    sim.pump(1);
+    sim.nodes[1].public = Some(a_public);
+    sim.advance(sim.latency + Duration::from_millis(5));
+    assert_eq!(seen_and_vouched(&sim, 1), (Some(victim), None));
+    assert!(!sim.nodes[0].control.peers[&a].proven.holds(victim, sim.now));
+
+    // from its own address again, A gets the lighthouse's word as before
+    sim.advance(Duration::from_secs(3));
+    assert_eq!(seen_and_vouched(&sim, 1), (Some(a_public), Some(a_public)));
+    assert_eq!(sim.payloads(2), [b"spoofed".to_vec()]);
+}
+
+/// A node whose address changed (e.g. its NAT's mapping) has the
+/// lighthouse's word again once it answered the lighthouse's Probe to the
+/// new one: by its next Report, before it asks for anyone.
+#[test]
+fn a_lighthouse_vouches_for_a_moved_node_after_asking() {
+    let mut sim = lighthouse_net(|_, s| hiding(s));
+    sim.advance(Duration::from_secs(1));
+    let moved = addr("198.51.100.2:30012");
+    sim.nodes[1].public = Some(moved);
+    sim.advance(DEFAULT_REPORT_INTERVAL + Duration::from_secs(1));
+    assert_eq!(seen_and_vouched(&sim, 1), (Some(moved), Some(moved)));
+    // so the first handshake from there needs no round trip for the token
+    // (see `peers_found_through_the_lighthouse_hide`)
+    sim.send(1, 2, b"moved");
+    sim.advance(sim.latency * 5 + Duration::from_millis(5));
+    assert_eq!(hidden_tunnels(&sim, 2, 1), [true]);
+    assert!(
+        !sim.nodes[2]
+            .control
+            .vouched
+            .contains(&Endpoint::from(moved), sim.now)
+    );
+}
+
 /// A node that doesn't accept the v3 version of each suite it accepts
 /// reports no contact key, so that peers still reach it, with plain
 /// handshakes. A reload that changes this counts right away.

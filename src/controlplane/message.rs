@@ -115,7 +115,8 @@ pub enum Message {
     /// `connect`, it can't: connect to it yourself, at `addrs` and through
     /// `relays` (its relays), with `contact_key`. `addr`: the endpoint of
     /// its tunnel to the lighthouse, which the lighthouse vouches for (see
-    /// "Tokens" in docs/wire-format.md).
+    /// "Tokens" in docs/wire-format.md): only if the node showed the
+    /// lighthouse that it receives there (see "Hole Punching").
     Punch {
         overlay: Ipv6Addr,
         addrs: Vec<SocketAddr>,

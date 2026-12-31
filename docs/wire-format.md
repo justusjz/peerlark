@@ -326,13 +326,15 @@ endpoint's token. The responder ignores acknowledgements for message 2 without t
 so that an attacker spoofing the initiator's address can't trigger retransmissions.
 
 **Endpoints vouched for by a lighthouse.** A lighthouse can vouch for an endpoint: a Punch's
-`addr` is the endpoint of the requester's tunnel to the lighthouse (see Hole Punching), and the
-requester is about to send message 1 from there. That arrives without a round trip: the Punch goes
-out right after the Answer, while the requester's message 1 is still on its way. But it proves
-less than an echoed token. The lighthouse only knows that an authenticated packet arrived from
-there, and a tunnel's endpoint follows such packets (see Roaming): a node with a certificate that
-can spoof source addresses can have the lighthouse name any address, by sending its Query from
-it. So the responder takes a lighthouse's word for little, and only once:
+`addr` is the endpoint of the requester's tunnel to the lighthouse, where the requester showed the
+lighthouse that it receives (see Hole Punching), and the requester is about to send message 1
+from there. That arrives without a round trip: the Punch goes out right after the Answer, while
+the requester's message 1 is still on its way. But it proves less than an echoed token: the
+requester received there a while ago, not for this handshake, and an older lighthouse names the
+endpoint of the requester's tunnel whether the requester receives there or not (the endpoint
+follows the requester's packets, see Roaming, so a node with a certificate that can spoof source
+addresses could have such a lighthouse name any address, by sending its Query from it). So the
+responder takes a lighthouse's word for little, and only once:
 
 - One handshake from the endpoint, if it arrives soon (recommended: within 10 s of the Punch),
   or the newest one in progress when the Punch arrives, gets one copy of message 2 sent there
@@ -345,13 +347,15 @@ it. So the responder takes a lighthouse's word for little, and only once:
   whether the responder is under load or not.
 
 Nothing ties the Punch to a particular handshake: a hidden message 1 doesn't say who sent it, so
-the responder only matches the endpoint. So whoever spoofs that endpoint, or had the lighthouse
-name it, gets one message 2 (up to about 40 kB with the largest algorithms) sent there per Punch,
+the responder only matches the endpoint. So whoever spoofs that endpoint (the requester's own, where
+it receives), or had an older lighthouse name one that isn't its own, gets one message 2 (up to
+about 40 kB with the largest algorithms) sent there per Punch,
 for a message 1 of at least one fragment: no more often than the lighthouse's limit on Punches
 allows for the requester and for the target (see Hole Punching), and the requester is a node the
 lighthouse has a tunnel with, whose certificate can be blocked. Only a Punch's `addr` counts, never
-its `addrs`, which are whatever the requester reported. When there is no Punch (static addresses, an
-older lighthouse, a Punch beyond the limit) or the responder sees another endpoint (behind a
+its `addrs`, which are whatever the requester reported or sent from. When there is no Punch or it has no `addr` (static addresses, an
+older lighthouse, a Punch beyond the limit, an endpoint the requester hasn't shown the lighthouse
+that it receives at) or the responder sees another endpoint (behind a
 symmetric NAT), only the amplification limit applies, and the rest of message 2 waits for the
 token: one more round trip on first contact. Without this, a hidden handshake would usually hit
 the limit, since its message 1 has no certificate in it and is a fraction of message 2. If that
@@ -1621,8 +1625,8 @@ endpoint. The answer is a keepalive if the Probe has no `seq`, and a ProbeAck wi
 otherwise. Either way it is small, however large the Probe was (Probes may be padded, see Path
 MTU), so Probes can't be used to make a node send more than it receives. Receiving a Probe never
 moves the endpoint either (see Roaming); the answer moves the prober's endpoint like any other
-packet. Neither Probes nor ProbeAcks count as data (see Lifecycle). See Path Migration and Path
-MTU for how Probes are used.
+packet. Neither Probes nor ProbeAcks count as data (see Lifecycle). See Path Migration, Path
+MTU and Hole Punching (what a lighthouse vouches for) for how Probes are used.
 
 RelayTooBig tells a node that the relay's tunnel to the node `overlay` takes less than before, or
 less than a datagram the node sent through it; `size` is the largest inner datagram the relay can
@@ -1804,7 +1808,7 @@ when a lighthouse answers a Query for a node it has a tunnel to, it also sends t
 `overlay` and `addrs` are the requester's overlay address and its addresses (as in an Answer),
 `contact_key` its contact key, if it reported one, and `addr` the endpoint of the requester's
 tunnel to the lighthouse, as the lighthouse sees it (left out if the tunnel is relayed or uses a
-WebSocket path). The node then sends a few PUNCH packets to each address (recommended: 3, one second apart). They open
+WebSocket path, or if the requester hasn't shown that it receives there, see below). The node then sends a few PUNCH packets to each address (recommended: 3, one second apart). They open
 its NAT for the requester's handshake, which the requester retransmits in the meantime; the
 requester's own NAT is already open, since it sent message 1 to the node first.
 
@@ -1823,13 +1827,37 @@ The node takes the lighthouse's word for `addr` for one handshake, for a short w
 Tokens): the requester is about to send it message 1 from there, if its NAT keeps the mapping it
 has towards the lighthouse, and the node can answer with all of message 2 at once instead of
 waiting for a token. Unlike `addrs`, the requester doesn't report it: it is where the lighthouse
-saw the requester's authenticated packets come from. That is still not proof that the requester
-receives there: a requester that can spoof source addresses can send its Query from any address,
-and the tunnel's endpoint follows it (see Roaming). So the node sends one copy of message 2 there
-on that word, once per Punch, and nothing more until the address is proven the usual way. Nodes
-only accept Punch messages from lighthouses, and limit how many addresses they punch at once.
+saw the requester's authenticated packets come from. Nodes only accept Punch messages from
+lighthouses, and limit how many addresses they punch at once.
 
-A Punch makes its target send to addresses the requester reported, which needn't be its own: so a
+That the requester's packets come from an address doesn't show that the requester receives there:
+a requester that can spoof source addresses can send its Query from any address, and the tunnel's
+endpoint follows it (see Roaming). So a lighthouse must only put an endpoint into `addr` that the
+requester showed it receives at, not long ago (recommended: within 2 minutes), in one of two ways:
+
+- The requester completed a handshake with the lighthouse as its initiator from there: message 3
+  only counts with the token the lighthouse sent to that address (see Tokens). A handshake the
+  lighthouse initiated shows nothing: the responder echoes no token.
+- The requester answered a Probe that the lighthouse sent to that address through the tunnel,
+  with a ProbeAck that has the Probe's `seq`. The lighthouse chooses that `seq` at random for each
+  such Probe, so that only who received the Probe can answer it, and takes the answer for a short
+  while only (recommended: 5 s). Where the ProbeAck comes from doesn't matter. The lighthouse
+  sends such a Probe when a Report or a Query that leads to a Punch arrives over a tunnel whose
+  UDP endpoint the requester hasn't shown this way, or not recently (recommended: not within the
+  last minute), unless one to that endpoint is still waiting for its answer. So a node that moved
+  has shown its new endpoint one round trip after its next Report, and a node that stays where it
+  is shows it again about once a minute; a spoofed Report or Query makes the lighthouse send one
+  small Probe to the address, and no more while that one waits.
+
+The lighthouse remembers one such endpoint per node. A Query that arrives before the endpoint is
+shown still gets its Punch, without `addr`: the node then punches as usual, and message 2 waits
+for the token. This needs nothing new on the wire: nodes answer these Probes like those for the
+path MTU (a node too old to send ProbeAcks is only vouched for where it completed a handshake),
+and a node that gets a Punch can't tell which kind of lighthouse sent it, so it sends one copy of
+message 2 on a lighthouse's word, once per Punch, and nothing more until the address is proven the
+usual way.
+
+A Punch makes its target send PUNCH packets to addresses the requester reported or sent from, which needn't be its own: so a
 lighthouse limits the Punches each requester may cause, whoever they go to, and those each target
 gets, whoever they are for (recommended: a token bucket of 64, refilled by 4 a second, each). A
 Query beyond the limit is answered without a Punch: connecting may then take longer, or fail

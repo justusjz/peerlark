@@ -1,7 +1,7 @@
 //! Contact keys and the lighthouses' part in hidden handshakes (see
 //! "Hidden Handshake" and "Tokens" in docs/wire-format.md): our own keys,
-//! the peers' from the lighthouses, the Query before a rekey, and the
-//! endpoints a lighthouse vouched for.
+//! the peers' from the lighthouses, the Query before a rekey, the endpoints
+//! a lighthouse vouched for, and what a lighthouse vouches for.
 
 use std::{
     collections::HashMap,
@@ -36,6 +36,12 @@ const VOUCHED_FOR: Duration = Duration::from_secs(10);
 /// Endpoints vouched for that we remember at most: Punches are limited by
 /// the lighthouses, this only bounds memory.
 const MAX_VOUCHED: usize = 1024;
+
+/// How long a lighthouse vouches for an endpoint after the node showed
+/// that it receives there: about as long as a token is good for.
+const PROVEN_FOR: Duration = Duration::from_secs(120);
+/// How long the answer to a Probe that asks for that counts.
+const PROOF_WAIT: Duration = Duration::from_secs(5);
 
 /// Our contact keys, newest first. Never stored: a restarted node has new
 /// ones. Wiped when they go, like the initiator's copy of a peer's: the
@@ -109,11 +115,82 @@ fn same_addr(a: SocketAddr, b: SocketAddr) -> bool {
     canonical(a.ip()) == canonical(b.ip()) && a.port() == b.port()
 }
 
+/// Lighthouse: where a node showed that it receives (see "Hole Punching"
+/// in docs/wire-format.md). The endpoint of its tunnel to us alone shows
+/// nothing: that follows the node's packets, which it can send from an
+/// address it only spoofs.
+#[derive(Default)]
+pub(super) struct Proven {
+    /// The address, and when the node showed it.
+    at: Option<(SocketAddr, Instant)>,
+    /// The Probe we sent to ask, if its answer still counts.
+    asked: Option<Asked>,
+}
+
+struct Asked {
+    addr: SocketAddr,
+    /// What only who received the Probe can answer with.
+    seq: u32,
+    sent: Instant,
+}
+
+impl Proven {
+    /// The node received at `addr`: it echoed a handshake's token from
+    /// there, or answered our Probe to it.
+    pub(super) fn shown(&mut self, addr: SocketAddr, now: Instant) {
+        self.at = Some((addr, now));
+    }
+
+    /// Whether the node showed recently that it receives at `addr`.
+    pub(super) fn holds(&self, addr: SocketAddr, now: Instant) -> bool {
+        self.fresh(addr, now, PROVEN_FOR)
+    }
+
+    fn fresh(&self, addr: SocketAddr, now: Instant, within: Duration) -> bool {
+        self.at
+            .is_some_and(|(shown, at)| same_addr(shown, addr) && now < at + within)
+    }
+
+    /// The sequence number of a Probe to send to `addr`, the node's
+    /// endpoint, if it's time to ask: nothing shows that the node receives
+    /// there, or not for much longer, and no Probe is on its way.
+    pub(super) fn ask(&mut self, addr: SocketAddr, now: Instant) -> Option<u32> {
+        let asking = self
+            .asked
+            .as_ref()
+            .is_some_and(|a| same_addr(a.addr, addr) && now < a.sent + PROOF_WAIT);
+        if asking || self.fresh(addr, now, PROVEN_FOR / 2) {
+            return None;
+        }
+        let mut seq = [0u8; 4];
+        aws_lc_rs::rand::fill(&mut seq).expect("system randomness unavailable");
+        let seq = u32::from_le_bytes(seq);
+        let sent = now;
+        self.asked = Some(Asked { addr, seq, sent });
+        Some(seq)
+    }
+
+    /// A ProbeAck with `seq` arrived. Returns whether it answers the Probe
+    /// we asked with: the node receives where that went.
+    pub(super) fn answered(&mut self, seq: u32, now: Instant) -> bool {
+        match self.asked.take() {
+            Some(asked) if asked.seq == seq && now < asked.sent + PROOF_WAIT => {
+                self.shown(asked.addr, now);
+                true
+            }
+            asked => {
+                self.asked = asked;
+                false
+            }
+        }
+    }
+}
+
 /// Endpoints lighthouses vouched for recently, by when. Each Punch is good
-/// for one handshake (see `take`): the requester can have the lighthouse
-/// name an address that isn't its own (see "Tokens" in
-/// docs/wire-format.md), so what one Punch makes us send there is one
-/// message 2.
+/// for one handshake (see `take`): an older lighthouse names an
+/// address without knowing that the requester receives there (see
+/// "Tokens" in docs/wire-format.md), so what one Punch makes us send
+/// there is one message 2.
 #[derive(Default)]
 pub(super) struct Vouched {
     addrs: HashMap<SocketAddr, Instant>,
@@ -266,6 +343,44 @@ impl Control<'_, '_> {
         }
     }
 
+    /// Lighthouse: the UDP endpoint of `node`'s tunnel to us (none if
+    /// relayed, or a WebSocket path).
+    fn udp_endpoint(&self, node: Ipv6Addr) -> Option<SocketAddr> {
+        let endpoint = self.shared.table.with_overlay(&node, |t| t.endpoint());
+        match endpoint {
+            Some(Endpoint::Udp(udp)) => Some(udp.remote),
+            _ => None,
+        }
+    }
+
+    /// Lighthouse: have `node` show that it receives at the endpoint of
+    /// its tunnel to us, if nothing recent does: with a Probe to there,
+    /// whose sequence number only who receives it can send back.
+    pub(super) fn ask_for_proof(&mut self, node: Ipv6Addr, now: Instant) {
+        let Some(addr) = self.udp_endpoint(node) else {
+            return;
+        };
+        let asked = self.peers.get_mut(&node).map(|p| p.proven.ask(addr, now));
+        if let Some(Some(seq)) = asked {
+            self.send_through(node, &[addr], &Message::Probe { seq: Some(seq) }, now);
+        }
+    }
+
+    /// Lighthouse: the endpoint of `node`'s tunnel to us, if we vouch for
+    /// it in a Punch: only while the node showed that it receives there.
+    pub(super) fn vouched_endpoint(&self, node: Ipv6Addr, now: Instant) -> Option<SocketAddr> {
+        let addr = self.udp_endpoint(node)?;
+        let proven = &self.peers.get(&node)?.proven;
+        proven.holds(addr, now).then_some(addr)
+    }
+
+    /// Lighthouse: whether `node`'s ProbeAck answers the Probe we asked it
+    /// with (see `ask_for_proof`).
+    pub(super) fn proof_answered(&mut self, node: Ipv6Addr, seq: u32, now: Instant) -> bool {
+        let peer = self.peers.get_mut(&node);
+        peer.is_some_and(|p| p.proven.answered(seq, now))
+    }
+
     /// A lighthouse vouched for `addr` (a Punch's `addr`): one handshake
     /// from there gets its message 2 without waiting for the token. The
     /// newest one in progress (an older one more likely has its token
@@ -330,6 +445,38 @@ mod tests {
         // the newest three, newest first
         assert_eq!(keys.accepted(true)[..], all[..CONTACT_KEYS_KEPT]);
         assert_eq!(keys.next_rotation(), at + CONTACT_KEY_ROTATION);
+    }
+
+    #[test]
+    fn proof_of_an_endpoint() {
+        let now = Instant::now();
+        let (here, there): (SocketAddr, SocketAddr) = (
+            "192.0.2.1:4242".parse().unwrap(),
+            "192.0.2.2:4242".parse().unwrap(),
+        );
+        let mut proven = Proven::default();
+        assert!(!proven.holds(here, now));
+        // one Probe at a time, and only its answer counts, in time
+        let seq = proven.ask(here, now).unwrap();
+        assert_eq!(proven.ask(here, now + PROOF_WAIT / 2), None);
+        assert!(!proven.answered(seq.wrapping_add(1), now));
+        assert!(!proven.holds(here, now));
+        assert!(proven.answered(seq, now));
+        assert!(!proven.answered(seq, now));
+        assert!(proven.holds(here, now) && !proven.holds(there, now));
+        let late = proven.ask(there, now).unwrap();
+        assert!(!proven.answered(late, now + PROOF_WAIT));
+        assert!(!proven.holds(there, now + PROOF_WAIT));
+        // asked again before it runs out, and gone without an answer
+        assert_eq!(proven.ask(here, now + PROVEN_FOR / 2 - PROOF_WAIT), None);
+        let again = proven.ask(here, now + PROVEN_FOR / 2).unwrap();
+        assert!(proven.holds(here, now + PROVEN_FOR - PROOF_WAIT));
+        assert!(!proven.holds(here, now + PROVEN_FOR));
+        assert!(proven.answered(again, now + PROVEN_FOR / 2 + PROOF_WAIT / 2));
+        assert!(proven.holds(here, now + PROVEN_FOR));
+        // another address replaces it
+        proven.shown(there, now);
+        assert!(proven.holds(there, now) && !proven.holds(here, now));
     }
 
     #[test]
