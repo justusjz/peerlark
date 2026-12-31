@@ -592,12 +592,14 @@ also uses locally, e.g. its LAN's.
 
 A pending enrollment expires after 30 minutes (error `expired` after that). Anyone can start
 one, so a server limits how many it keeps: the reference server keeps 64 per client (an IPv4
-address, or an IPv6 /64), and 4096 in all. Beyond either, a new one takes the place of one nobody
+address, or an IPv6 /64), and 4096 in all; expired ones don't count, whether someone signed in
+for them or not. Beyond either, a new one takes the place of one nobody
 signed in for yet: for a client's 65th, that client's oldest (others may share its address, and
-aren't kept out by whoever fills its share); when all 4096 are reached, an expired one, or else
+aren't kept out by whoever fills its share); when all 4096 are reached,
 the oldest of whoever has the most (per IPv4 address or IPv6 /48): a few clients that fill the
 table lose their own enrollments, and don't keep others from enrolling. From enough addresses,
-someone still can. The answer is `busy` only when users signed in for all that could make room.
+someone still can. The answer is `busy` only when users signed in for all that could make room,
+and none of those expired: one that a user signed in for is never dropped before it expires.
 
 The key that started an enrollment is the only one that can complete it: a hand-back code is
 worthless without it.
@@ -705,9 +707,15 @@ from before the change goes on everyone else's blocklist one `poll_interval` aft
 still has the old groups. So do the device's earlier keys whose certificates haven't expired: a
 certificate is renewed halfway through its lifetime, so the one before it is still valid, and has
 the old groups too. A device that couldn't renew by then can't reach its peers until it
-does. Such keys stay on the blocklist until their certificates expire, and a few minutes longer
-(the reference server: the 5 minutes of clock difference it allows): a peer whose clock is behind
-still accepts the certificate then. A removed device's keys, and its addresses, are kept as long.
+does. Such keys stay on the blocklist until their certificates expire, and a while longer
+(the reference server: 1 hour): a peer whose clock is behind
+still accepts the certificate then. Peers compare a certificate's `not_after` with their own
+clock, without any tolerance, so this is how far behind the server's a peer's clock may be: one
+that is more than 1 hour behind accepts a revoked or removed device's certificate from the time
+the server drops the entry until its own clock reaches `not_after`. (It is more than the 5
+minutes allowed for requests: a device with a clock further off learns the difference from the
+`time` error and still gets its bundles, but checks its peers' certificates by its own clock.)
+A removed device's keys, and its addresses, are kept as long.
 
 Groups are a set: the same ones in another order (an identity provider may list them differently
 each time) are no change. And since every change can leave a key on everyone's blocklist for a

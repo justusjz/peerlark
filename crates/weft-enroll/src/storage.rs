@@ -357,6 +357,17 @@ pub trait Transaction {
         Ok(Vec::new())
     }
 
+    /// Forget the pending enrollments started before `started`, of any
+    /// kind and whether someone signed in for them or not: the expired
+    /// ones (`clean`'s, without the nonces). Only called when there are
+    /// as many pending enrollments as the server allows, before it counts
+    /// again. With the default, nothing: then expired ones that users
+    /// signed in for count until `clean` drops them.
+    fn drop_pending_before(&self, started: u64) -> Result<()> {
+        let _ = started;
+        Ok(())
+    }
+
     // nonces, by key and nonce
 
     /// The nonces seen with `fingerprint`'s key.
@@ -708,6 +719,10 @@ impl Transaction for MemoryTx<'_> {
         })
     }
 
+    fn drop_pending_before(&self, started: u64) -> Result<()> {
+        self.with(|c| c.pending.retain(|_, p| p.started >= started))
+    }
+
     fn nonces(&self, fingerprint: &Fingerprint) -> Result<Vec<Vec<u8>>> {
         self.with(|c| {
             c.nonces
@@ -1033,6 +1048,21 @@ pub fn conformance<S: Storage>(mut open: impl FnMut() -> S) {
             (b"p4".to_vec(), v6("2001:db8:0:1::1"), 105),
         ]
     );
+    // the expired ones go, signed in for or not, and of either kind
+    let mut old = signed_in.clone();
+    old.started = 99;
+    tx.put_pending(b"p6", &old).unwrap();
+    let mut old = reauth.clone();
+    old.started = 98;
+    tx.put_pending(b"p7", &old).unwrap();
+    tx.put_pending(b"p8", &new(&key2, 97, Some(ip))).unwrap();
+    tx.drop_pending_before(100).unwrap();
+    for id in [b"p6", b"p7", b"p8"] {
+        assert!(tx.pending(id).unwrap().is_none());
+    }
+    for id in [b"p1", b"p2", b"p3", b"p4", b"p5"] {
+        assert!(tx.pending(id).unwrap().is_some());
+    }
     tx.delete_pending(b"p5").unwrap();
     assert!(tx.has_pending(&key2).unwrap());
     tx.delete_pending_of(&key1).unwrap();

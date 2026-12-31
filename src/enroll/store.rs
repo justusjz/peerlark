@@ -1110,6 +1110,13 @@ impl Transaction for Tx<'_> {
         Ok(pending)
     }
 
+    /// Forget pending enrollments started before `started`.
+    fn drop_pending_before(&self, started: u64) -> Result<()> {
+        self.0
+            .execute("DELETE FROM pending WHERE started < ?1", [int(started)])?;
+        self.drop_orphaned_sign_ins()
+    }
+
     /// Forget pending enrollments started before `started`, and nonces
     /// seen before `seen`.
     fn clean(&self, started: u64, seen: u64) -> Result<()> {

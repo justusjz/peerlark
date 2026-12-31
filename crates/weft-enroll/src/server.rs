@@ -45,7 +45,8 @@ const NONCE_LIFETIME: u64 = 2 * MAX_CLOCK_SKEW;
 /// How long a pending enrollment lasts.
 const PENDING_LIFETIME: u64 = 30 * 60;
 /// Pending enrollments of new devices at most (Enroll needs no account,
-/// only a fresh key), and from one client (see `client_network`). Beyond
+/// only a fresh key), and from one client (see `client_network`). Expired
+/// ones don't count (see `Transaction::drop_pending_before`). Beyond
 /// either, one that nobody signed in for makes room: the client's own
 /// oldest, or one of whoever has the most (see `Op::make_room`), so that
 /// whoever fills the table (or shares an address with others) doesn't keep
@@ -71,8 +72,15 @@ const HANDBACK_LIFETIME: u64 = 10 * 60;
 const HANDBACK_TRIES: u32 = 5;
 /// How long a key stays blocked, and a removed device's addresses taken,
 /// after its certificate's `not_after`: a peer whose clock is behind still
-/// accepts the certificate then.
-const EXPIRY_GRACE: u64 = MAX_CLOCK_SKEW;
+/// accepts the certificate then. Peers check `not_after` against their own
+/// clock with no tolerance (`Certificate::verify`), so this is how far
+/// behind the server's a peer's clock may be and still refuse a revoked
+/// certificate. Not `MAX_CLOCK_SKEW`: a device with a clock further off
+/// still gets its bundles (it learns the difference from the `time`
+/// error), but meets its peers by its own clock. An hour covers a clock
+/// that drifted or was set by hand, and costs little: the entries are
+/// small, and go then.
+const EXPIRY_GRACE: u64 = 60 * 60;
 /// How long after a device's last bundle a request's other `ca_version`
 /// counts: a device that alternates between versions would otherwise have
 /// the CA sign a new bundle for every request.
@@ -1146,8 +1154,8 @@ where
     /// effect (see `set_groups`), it makes every bundle stale: they're in
     /// the blocklist from then on. Without it, expired pending
     /// enrollments and nonces pile up (new ones still get in: expired
-    /// ones make room, and don't count for a key's limit, as far as the
-    /// storage tells, see `Transaction::nonces_since`), and devices whose
+    /// ones don't count for the limits, as far as the storage tells, see
+    /// `Transaction::drop_pending_before` and `nonces_since`), and devices whose
     /// groups changed stay in the network with the old ones.
     pub fn maintain(&mut self, now: u64) -> Result<()> {
         self.op(|op| {
@@ -1570,7 +1578,18 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
         // anyone can start one: so many at once, and from one client,
         // whose oldest makes room for another one (others may share its
         // address, and would get nothing while someone keeps it full)
-        let (new, from_ip) = self.tx.count_new_pending(ctx.ip)?;
+        let full = |(new, from_ip): (usize, usize)| {
+            new >= MAX_PENDING || (ctx.ip.is_some() && from_ip >= MAX_PENDING_PER_IP)
+        };
+        let mut counts = self.tx.count_new_pending(ctx.ip)?;
+        if full(counts) {
+            // expired ones don't count, not even those that users signed
+            // in for (which nothing below drops)
+            self.tx
+                .drop_pending_before(ctx.now.saturating_sub(PENDING_LIFETIME))?;
+            counts = self.tx.count_new_pending(ctx.ip)?;
+        }
+        let (new, from_ip) = counts;
         let room = match ctx.ip {
             Some(ip) if from_ip >= MAX_PENDING_PER_IP => self.make_room_of(ip)?,
             _ => new < MAX_PENDING || self.make_room(ctx.ip, ctx.now)?,
@@ -1623,8 +1642,8 @@ impl<D: Directory<T>, T: Transaction> Op<'_, D, T> {
     }
 
     /// Drop a pending enrollment of a new device that nobody signed in for
-    /// yet, for one from `ip`: an expired one (which `maintain` hasn't
-    /// dropped yet), or else the oldest of whoever has the most (see
+    /// yet, for one from `ip`: an expired one (if the storage kept it, see
+    /// `Transaction::drop_pending_before`), or else the oldest of whoever has the most (see
     /// `pending_origin`), so someone who fills the table loses their own,
     /// and a few clients can't push out what others started. False if
     /// there's none: then users signed in for all of them.
@@ -3491,14 +3510,17 @@ mod tests {
         assert_ne!(address(&second), address(&first));
         // just expired (at 520): a peer whose clock is behind still takes
         // the certificate, so nobody else gets the address yet
-        let Answer::Ok { bundle } = enroll_at(&mut server, &SigningKey::generate(), "dave", 600)
+        let last = 520 + EXPIRY_GRACE;
+        let within = last - 100;
+        let Answer::Ok { bundle } = enroll_at(&mut server, &SigningKey::generate(), "dave", within)
         else {
             panic!()
         };
         let meanwhile = SignedBundle::decode(&bundle).unwrap();
         assert_ne!(address(&meanwhile), address(&first));
         // expired: the same one
-        let Answer::Ok { bundle } = enroll_at(&mut server, &SigningKey::generate(), "carol", 1000)
+        let Answer::Ok { bundle } =
+            enroll_at(&mut server, &SigningKey::generate(), "carol", last + 1)
         else {
             panic!()
         };
@@ -4102,6 +4124,67 @@ mod tests {
         assert_eq!(network.dns_forward, settings.dns_forward);
         settings.hostname_zone = Some("Internal".into());
         assert!(server.set_settings(settings).unwrap().is_err());
+    }
+
+    /// Nobody gets another device's name by enrolling. Devices that sign
+    /// in don't choose theirs, and the server's choice avoids every name
+    /// and hostname there is, whatever its case; an enrollment code's name
+    /// has to be free when the admin makes it. Two codes made with the
+    /// same name both enroll, but only the first device gets the hostname:
+    /// names resolve by the certificates' `hostnames`, never by `name`.
+    #[test]
+    fn enrolling_takes_no_other_devices_name() {
+        let (mut server, _) = server();
+        server.settings.hostname_zone = Some("internal".into());
+        let names = |bundle: &SignedBundle| {
+            let tbs = bundle.bundle().network.as_ref().unwrap().certificate.tbs();
+            (tbs.name.clone(), tbs.hostnames.clone())
+        };
+        let hostname = |name: &str| vec![name.to_string()];
+        // the name alice's first device would get, in another case
+        let coded = enroll_with_code(&mut server, &SigningKey::generate(), "Alice-Linux-1", 100);
+        assert_eq!(
+            names(&coded),
+            ("Alice-Linux-1".into(), hostname("alice-linux-1"))
+        );
+        // (the device asks for "laptop")
+        let first = enroll(&mut server, &SigningKey::generate(), "alice");
+        assert_eq!(
+            names(&first),
+            ("alice-linux-2".into(), hostname("alice-linux-2"))
+        );
+        // and no code for a name that a device has
+        for taken in ["alice-linux-2", "ALICE-LINUX-1"] {
+            let refused = server.create_code(grant(taken), 100).unwrap();
+            assert_eq!(refused, Err(format!("the name {taken} is taken")));
+        }
+        // two codes for one name, made while it was free
+        let mut codes = Vec::new();
+        for _ in 0..2 {
+            codes.push(server.create_code(grant("nas"), 100).unwrap().unwrap());
+        }
+        let mut enrolled = Vec::new();
+        for code in codes {
+            let body = Body::Enroll {
+                name: "nas".into(),
+                platform: "linux".into(),
+                code: Some(code),
+                machine: false,
+            };
+            let key = SigningKey::generate();
+            let Answer::Ok { bundle } = send(&mut server, &key, None, body, 110) else {
+                panic!()
+            };
+            enrolled.push(names(&SignedBundle::decode(&bundle).unwrap()));
+        }
+        assert_eq!(enrolled[0], ("nas".into(), hostname("nas")));
+        assert_eq!(enrolled[1], ("nas".into(), vec![]));
+        assert!(
+            server
+                .audit()
+                .iter()
+                .any(|(_, text)| text == "nas gets no name in DNS: invalid, or taken")
+        );
     }
 
     #[test]
@@ -5108,6 +5191,49 @@ mod tests {
         let later = 221 + PENDING_LIFETIME;
         server.maintain(later).unwrap();
         start(&mut server, later).unwrap();
+    }
+
+    /// Expired pending enrollments that users signed in for don't count
+    /// towards a client's limit, even before `maintain` drops them; those
+    /// that haven't expired stay, and still keep new ones out.
+    #[test]
+    fn expired_signed_in_enrollments_make_room() {
+        let (mut server, _) = server();
+        let start = |server: &mut TestServer, t| {
+            let key = SigningKey::generate();
+            match send(server, &key, None, enroll_body(), t) {
+                Answer::Pending { enrollment, .. } => Ok(enrollment),
+                answer => Err(answer),
+            }
+        };
+        // half of them a second later than the others
+        let mut pending = Vec::new();
+        for i in 0..MAX_PENDING_PER_IP {
+            let id = start(&mut server, 100 + (i % 2) as u64).unwrap();
+            server.signed_in(&id, user("alice"), 110).unwrap();
+            pending.push(id);
+        }
+        let there = |server: &mut TestServer, id: &[u8]| server.with_tx(|tx| tx.pending(id));
+        let count = |server: &mut TestServer| server.with_tx(|tx| Ok(tx.pending_ids()?.len()));
+        // none expired yet (at exactly the lifetime)
+        let answer = start(&mut server, 100 + PENDING_LIFETIME).unwrap_err();
+        assert!(
+            matches!(
+                answer,
+                Answer::Error {
+                    error: ErrorCode::Busy,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        assert_eq!(count(&mut server), MAX_PENDING_PER_IP);
+        // the older half expired: they go, the others stay
+        let newest = start(&mut server, 101 + PENDING_LIFETIME).unwrap();
+        assert_eq!(count(&mut server), MAX_PENDING_PER_IP / 2 + 1);
+        assert!(there(&mut server, &pending[0]).is_none());
+        assert!(there(&mut server, &pending[1]).is_some());
+        assert!(there(&mut server, &newest).is_some());
     }
 
     /// A few clients that fill the table of pending enrollments don't
