@@ -23,6 +23,31 @@ Helpful things to include:
 You'll get a reply once the report has been read. We'll then agree on a fix and a disclosure
 date together.
 
+## Known and accepted
+
+What reviews keep finding, and why it is as it is. A report about one of these is welcome if it
+shows more than what's written here.
+
+- **ICMP errors and IP fragments after the first pass the firewall without a rule or a tracked
+  connection**, between the two ends of a tunnel only. Without them, path MTU discovery and large
+  UDP datagrams break. What a peer gains is bounded: errors only count for traffic through its own
+  tunnel, fragments that could change the header the rules saw are dropped, and fragments that
+  never complete cost what they cost from any sender. Tracking them was considered and left out:
+  see the list under [Firewall](configuration.md#firewall).
+- **The systemd unit lets Peerlark write to `/etc`** (`ReadWritePaths=/etc`, with
+  `ProtectSystem=strict` otherwise). Without `systemd-resolved`, Peerlark replaces
+  `/etc/resolv.conf` and keeps the original next to it, and a file can only be replaced by who may
+  write its directory. This only concerns the privileged process, which reads no packets: the
+  node itself runs in Peerlark's own sandbox, without access to any file. With
+  `systemd-resolved`, the line can go (see the unit).
+- **A removed device's name and host name can be given to a later device**, of another user if
+  the identity provider gives both the same name. The names of an enrollment server's users are
+  the identity provider's, which is trusted for who they are anyway.
+- **Memory isn't locked on Windows**, where nothing locks all of a process's memory: see
+  `lock_memory` in the [settings](configuration.md#identity-and-network).
+- **An attacker who controls the local network's DHCP can route traffic around a full tunnel**
+  (TunnelVision). There is no kill switch yet: see [Full Tunnel](configuration.md#full-tunnel).
+
 ## Supported versions
 
 Until Peerlark reaches 1.0, only the latest commit on `main` receives security fixes.

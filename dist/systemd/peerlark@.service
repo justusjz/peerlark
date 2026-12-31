@@ -81,6 +81,8 @@ ProtectSystem=strict
 # replaced, by others too), or has resolvconf do it, or sets up
 # NetworkManager's dnsmasq. With systemd-resolved, this line can go
 # (systemctl edit peerlark@: ReadWritePaths= with nothing, then those needed)
+# This is known and accepted (docs/SECURITY.md): only the privileged process
+# can use it, the node itself has no access to files.
 ReadWritePaths=/etc -/run/resolvconf -/run/dnsmasq
 ProtectHome=yes
 PrivateTmp=yes
