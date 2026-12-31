@@ -27,9 +27,9 @@ so the proofs follow the code, not a description of it.
   properties, with nodes that run every combination of sending, accepting
   and requiring the PSK. They are separate since following the PSK
   branches of the code makes every query slower.
-- `hidden.pv` has the hidden handshake: its own roles (the certificate of
-  message 3 is verified between `open_message_3` and `check_message_3`, as
-  the caller does) and the core properties for them.
+- `hidden.pv` and `hidden_agreement.pv` have the core properties for the
+  hidden handshake, whose roles verify the certificate of message 3
+  between `open_message_3` and `check_message_3`, as the caller does.
 - `check.sh` runs ProVerif on both and compares the verdicts with the
   expected ones.
   `split.py` puts the extracted type declarations first, since `weft.pvl`
@@ -86,10 +86,10 @@ key as every node's contact key, which the attacker has):
 - **Secrecy with forward secrecy** and **injective agreement** for the
   responder, as above: the initiator is the one in the certificate of
   message 3. **No AEAD downgrade**, and both roles can complete.
-- Not checked: that the responder signed what the initiator accepted
-  (agreement on message 1 and the body of message 2). ProVerif doesn't
-  finish on that query here, within three quarters of an hour; the
-  initiator's secrecy, which depends on the same signature, is proved.
+- **Agreement** for the initiator, as above (`hidden_agreement.pv`): the
+  responder at the address it asked for signed message 1 and the body of
+  message 2. ProVerif takes about 40 minutes for this query, so check.sh
+  only runs it when asked to (see Running).
 - Not modelled: what the encryption is for, hiding who talks to whom (an
   equivalence), and contact keys the attacker doesn't have.
 
@@ -99,7 +99,8 @@ signed) are checked without the PSK.
 
 The mutants each make the affected queries fail: no check of the responder's
 signature (the initiator's secrecy and agreement, and the AEAD), no check of
-the initiator's signature (the responder's secrecy and agreement), no check
+the initiator's signature (the responder's secrecy and agreement; both of
+these in the hidden handshake too), no check
 that the responder's certificate holds the requested address (as for the
 responder's signature), and an initiator that ignores that it requires the
 PSK (PSK required).
@@ -174,3 +175,4 @@ The extraction takes about a minute (it builds the crate with hax's
 toolchain), ProVerif about a minute and a half for the three analyses
 (`ANALYSES=core` runs one); the mutants take about seven minutes, as each
 one is extracted again in a temporary worktree.
+`ANALYSES=hidden_agreement TIMEOUT=3600` runs the slow one.

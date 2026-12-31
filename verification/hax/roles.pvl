@@ -117,3 +117,69 @@ let Insider =
   event Reveal(evil_addr);
   in(c, pk: bitstring);
   out(c, ca_certify(ca, evil_addr, pk)).
+
+(* ---------------------------------------------------- Hidden handshakes *)
+
+(* Every node's contact key is the open key, which the attacker has:
+   nothing relies on the encryption of messages 1 and 2. *)
+const open_key: bitstring.
+
+(* the responder's address, message 1 and the body of message 2 as it
+   signed them: it doesn't know the initiator yet *)
+event RRunningHidden(bitstring, bitstring, bitstring).
+
+let HiddenInitiator(addr: bitstring, sk: bitstring) =
+  in(c, (peer: bitstring, tunnel_id: bitstring, ts: bitstring, now: bitstring));
+  let identity = node_identity(addr, sk,
+    weft__controlplane__psk__PskConfig__PskConfig(None(), nopsk, False())) in
+  let rust_primitives__hax__Tuple2__Tuple2(st, sent_1) =
+    weft__controlplane__handshake__Impl_1__start_hidden(
+      identity, suite, peer, tunnel_id, ts, open_key) in
+  out(c, sent_1);
+  in(c, sent_2: bitstring);
+  let checked =
+    weft__controlplane__handshake__Impl_1__check_message_2(st, identity, sent_2, now) in
+  (* message 2 as it was decrypted *)
+  let body = weft__controlplane__handshake__Message2__Message2__body(
+    weft__controlplane__handshake__CheckedMessage2__CheckedMessage2__message_2(checked)) in
+  let rust_primitives__hax__Tuple2__Tuple2(sent_3, est) =
+    weft__controlplane__handshake__Impl_1__accept(st, checked) in
+  let m1 = weft__controlplane__handshake__Initiator__Initiator__message_1(st) in
+  let aead = weft__controlplane__handshake__Established__Established__aead(est) in
+  let offered = weft__controlplane__handshake__Initiator__Initiator__offered(st) in
+  ( (if aead <> pick(offered) then event Downgrade(addr, peer))
+  | ( event IAcceptSigned(addr, peer, m1, body);
+      event IAccept(addr, peer,
+        weft__controlplane__handshake__Established__Established__transcript_hash(est),
+        weft__controlplane__handshake__Established__Established__send_key(est),
+        weft__controlplane__handshake__Established__Established__recv_key(est),
+        weft__controlplane__handshake__Established__Established__psk(est));
+      out(c, sent_3) ) ).
+
+let HiddenResponder(addr: bitstring, sk: bitstring) =
+  in(c, (sent_1: bitstring, now: bitstring, policy: bitstring));
+  let identity = node_identity(addr, sk,
+    weft__controlplane__psk__PskConfig__PskConfig(None(), nopsk, False())) in
+  (* respond_hidden: the contact key that opens message 1 *)
+  let Some(m1) = weft__controlplane__handshake__wire__open(
+    open_key, weft__controlplane__handshake__AD_MESSAGE_1(), sent_1) in
+  let rust_primitives__hax__Tuple2__Tuple2(policy_1,
+        rust_primitives__hax__Tuple2__Tuple2(st, sent_2)) =
+    weft__controlplane__handshake__respond_hidden_with(identity, open_key, m1, now, policy) in
+  let m2 = weft__controlplane__handshake__Responder__Responder__message_2(st) in
+  event RRunningHidden(addr, m1, weft__controlplane__handshake__Message2__Message2__body(m2));
+  out(c, sent_2);
+  in(c, sent_3: bitstring);
+  let opened = weft__controlplane__handshake__Impl_2__open_message_3(st, sent_3) in
+  (* the caller's part, between the two: the certificate of message 3 is
+     one of the CA's (an Err ends the trace) *)
+  let peer = weft__controlplane__handshake__OpenedMessage3__OpenedMessage3__peer(opened) in
+  let tbs = weft__weft_enroll__cert__Impl_3__verify(peer, spk(ca), now) in
+  let mkcert(peer_addr, peer_pk, s) = peer in
+  let checked = weft__controlplane__handshake__Impl_2__check_message_3(st, opened) in
+  let est = weft__controlplane__handshake__Impl_2__accept(st, checked) in
+  event RAccept(addr, peer_addr,
+    weft__controlplane__handshake__Established__Established__transcript_hash(est),
+    weft__controlplane__handshake__Established__Established__recv_key(est),
+    weft__controlplane__handshake__Established__Established__send_key(est),
+    weft__controlplane__handshake__Established__Established__psk(est)).

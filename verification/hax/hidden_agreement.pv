@@ -1,0 +1,19 @@
+(* The initiator's agreement in the hidden handshake (see hidden.pv): when
+   it accepts, the responder at the address it asked for signed this
+   message 1 and body of message 2. On its own, and not among check.sh's
+   default analyses: ProVerif takes about 40 minutes for it. *)
+query a: bitstring, b: bitstring, m1: bitstring, body: bitstring, i: time, j: time;
+  event(IAcceptSigned(a, b, m1, body))@i ==>
+      event(RRunningHidden(b, m1, body)) || (event(Reveal(b))@j && j < i).
+
+let Node =
+  new addr: bitstring;
+  new sk: bitstring;
+  out(c, addr);
+  ( !HiddenInitiator(addr, sk)
+  | !HiddenResponder(addr, sk)
+  | (event Reveal(addr); out(c, sk)) ).
+
+process
+  out(c, spk(ca));
+  ( !Node | !Insider )

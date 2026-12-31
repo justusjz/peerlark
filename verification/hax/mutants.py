@@ -28,6 +28,8 @@ CORE = "src/controlplane/handshake.rs"
 # message 2 (false: malleable signatures), reachability (I, R); psk.pv: PSK
 # agreement (I, R), secrecy with the PSK (I: both keys, R: both keys), PSK
 # required, PSK downgrade without signatures (false), reachability (I, R).
+# hidden.pv: secrecy (I: both keys, R: both keys), the responder's injective
+# agreement, no AEAD downgrade, reachability (I, R).
 CORE_VERDICTS = "true true true true true true true false false false"
 MUTANTS = {
     "original": (None, None, {"core": CORE_VERDICTS}),
@@ -41,7 +43,8 @@ MUTANTS = {
         }
 """,
         "        let _ = (context, &signed, &outer.signature);\n",
-        {"core": "false false true true false true false false false false"},
+        {"core": "false false true true false true false false false false",
+         "hidden": "false false true true true false false false"},
     ),
     "responder_no_signature_check": (
         """        if !opened
@@ -54,7 +57,8 @@ MUTANTS = {
         }
 """,
         "        let _ = (&opened.signed, &opened.signature);\n",
-        {"core": "true true false false true false true false false false"},
+        {"core": "true true false false true false true false false false",
+         "hidden": "true true false false false true false false"},
     ),
     "initiator_no_address_check": (
         """        if !peer.tbs().has_address(self.peer) {
