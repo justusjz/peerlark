@@ -74,7 +74,7 @@ mod tests {
             let status = Command::new(&exe)
                 .args([
                     "--exact",
-                    "sys::windows::memory::tests::dump_child",
+                    "sys::imp::memory::tests::dump_child",
                     "--nocapture",
                 ])
                 .env("WEFT_DUMP_PROBE", mode)
