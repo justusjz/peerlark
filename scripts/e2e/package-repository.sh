@@ -50,7 +50,9 @@ for version in 0.0.1 0.0.2; do
   tools "$scripts/package-metadata.sh" "v$version" "$www/releases/v$version" "$work/$version.tar.gz"
 done
 
-tools "$scripts/package-index.sh" "$work/repository.tar.gz" "$work"/0.0.*.tar.gz
+# with relative paths, as in release.yml
+relative=$(realpath --relative-to=. "$work")
+KEYS_DIR="$relative/keys/public" tools .github/scripts/package-index.sh "$relative/repository.tar.gz" "$relative"/0.0.*.tar.gz
 tar -xzf "$work/repository.tar.gz" -C "$www/pages"
 cp -r "$work/keys/public" "$www/pages/keys"
 # a release's SHA512SUMS, as the README checks it

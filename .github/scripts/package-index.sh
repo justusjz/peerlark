@@ -70,10 +70,10 @@ Description: Peerlark's releases
 Acquire-By-Hash: yes
 SHA256:
 EOF
-    cd "$dist"
-    for file in main/binary-*/Packages main/binary-*/Packages.gz; do
+    # (in a subshell: the arguments and docs/keys can be relative paths)
+    (cd "$dist" && for file in main/binary-*/Packages main/binary-*/Packages.gz; do
         echo " $(sha256sum "$file" | cut -d' ' -f1) $(stat -c %s "$file") $file"
-    done
+    done)
 } > "$work/Release"
 clearsign_rsa "$work/Release" "$dist/InRelease"
 # (a tab before the type)
